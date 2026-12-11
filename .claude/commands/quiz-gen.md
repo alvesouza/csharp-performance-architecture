@@ -17,6 +17,11 @@ Always ask about, at minimum:
 2. **Degree of math complexity / difficulty** — easy / medium / hard (see calibration in Step 4). This is the axis of how INTERTWINED topics are and how COMPLEX the math is.
 3. **Math-intensive ratio** — confirm the 30–45% split; for non-math topics, whether to include math-intensive questions at all (see Step 3). Do **not** ask whether to use numbers: math questions are always symbolic (see "Symbolic, not numerical" in Step 4).
 4. **Generation mode** — file-content / file-subject / topic-focused (see Step 1).
+5. **Foundations — always ask whether to include them** (never assume): a dedicated
+   *foundations quiz*, an *opening foundations block*, or *none* (see "Foundations first" in
+   Step 4). Recommend the dedicated quiz when the quizzes directory has no earlier quiz on this
+   topic, otherwise the opening block. Foundations questions are always **medium** difficulty,
+   whatever difficulty is chosen for the rest of the quiz.
 
 Only after the user confirms (or overrides) these do you proceed to Step 1. The one exception: if the user explicitly says "use defaults" / "don't ask", honor that for this run. The default posture is always to ask.
 
@@ -68,6 +73,54 @@ Write questions in the MD format below. Follow these rules:
 - **Write quizzes in English** — question stems, options, explanations and the `quiz:` title. This overrides any project-level language default (e.g. a CLAUDE.md setting Portuguese for generated content); quizzes are the exception.
 - Keep technical terms in the form the course uses them; in a finance course they are usually already English (*stochastic discount factor*, *mean–variance frontier*, *security market line*).
 - Use another language only if the user asks for it explicitly for that quiz.
+
+**Foundations first (the first quizzes of every topic):**
+
+Applications come after the student can state the problem formally and say what "solved" means in
+it. Whether foundations are included is **always asked in Step 0**. When they are, the **first
+quiz on a topic is a foundations quiz** (at least 70% foundations) and later quizzes **open with
+a foundations block** (`## foundations`, the first section, at least 20% of the questions, never
+fewer than 2). Foundations questions are **medium** difficulty: they connect the definition, the
+conditions and the result, and are never pure recall. They test five things:
+
+1. **The formal definition of the problem.** The primitives written as the course writes them: for
+   a game, players, actions or strategies, information and types, timing, and payoffs; for a
+   market or contract model, agents, endowments or technologies, preferences, constraints and
+   what each agent chooses; for a stochastic model, the probability space, filtration, dynamics
+   (SDE) and the payoff or objective. Ask which formulation is correct, which primitive is
+   missing, or what changes if one is altered.
+2. **The equilibrium (solution) conditions.** The concept used — competitive equilibrium, Nash,
+   subgame perfection, Bayesian Nash, perfect Bayesian, rational-expectations pricing,
+   no-arbitrage — and the conditions a solution must satisfy: first-order conditions, market
+   clearing, break-even of competitive investors, participation (IR) and incentive-compatibility
+   (IC) constraints, belief consistency and sequential rationality, the martingale condition under
+   the pricing measure. Include the efficiency benchmark (Pareto, first-best vs second-best) where
+   the course uses one.
+3. **The common assumptions used to solve problems, and what each one buys.** Information
+   structure and timing, common knowledge, rationality, risk neutrality, limited liability,
+   commitment, verifiability, competitive capital supply, complete markets, frictionless trading,
+   Lipschitz/growth conditions. Ask what breaks when one is dropped. Canonical case: investors
+   buying new equity in a firm that may take a project price it at the expected value of the claim
+   *conditional on the firm's equilibrium decision* (and on what the decision to issue reveals), not
+   at the no-project value, not at the value with the project for certain, not with insiders'
+   information; those wrong pricing rules are the distractors.
+4. **How results are stated formally.** The result written as the course states it, as in game
+   theory: "a strategy profile $\sigma^*$ is a subgame-perfect equilibrium if and only if…", "in any
+   PBE, the high type chooses…", "under $\mathbb{Q}$, $e^{-rt}S_t$ is a martingale, hence
+   $V_0 = \mathbb{E}^{\mathbb{Q}}[e^{-rT}g(S_T)]$". Ask which statement is correct and complete
+   (quantifiers, conditions, the object being characterised), and what each hypothesis is needed for.
+5. **How the result is measured and tested empirically.** What data identify the parameters, the
+   estimator or calibration used, the testable prediction and the test that would reject it, and
+   the usual threats (endogeneity, selection, measurement error, look-ahead bias, overfitting).
+   Example: how a pecking-order prediction, a risk-neutral density, an implied risk-free rate or a
+   term-structure model is estimated and tested.
+
+Each foundations explanation names the definition, condition or assumption at work and what breaks
+without it. Outside economics and finance the same five items apply to the course's own models (the
+C abstract machine and its defined-behaviour rules, a memory model's ordering guarantees, an
+algorithm's preconditions and complexity claims, an agent's tool contract) and to how claims about
+them are measured (benchmarks, tests, evals). Foundations questions count toward the conceptual
+share and may be symbolic.
 
 **Distribution:**
 - 30-45% math-intensive (derivations, comparative statics, proofs) — if applicable

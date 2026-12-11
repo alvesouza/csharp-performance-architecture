@@ -1,0 +1,385 @@
+Class 07. Data-Oriented Layout and Value Types. A narrated listening version.
+
+High-Performance C sharp through Computer Architecture. A self-study course.
+
+How to listen.
+
+This is the spoken version of class 07, built from the unit rules file for data-oriented layout and from the class 07 slide deck. Nothing is read as code. Types are described by their fields and sizes; methods are described by what they read, what they write, and in what order. Formulas are spoken in words.
+
+There are eight teaching parts: the useful-bytes idea, the layout of objects and structs, alignment and padding, struct layout attributes and the struct-or-class decision, avoiding copies and boxing, equality and inline arrays, arrays of structures against structures of arrays with a worked example, and in-place updates with data-oriented techniques and the lab. Then the support parts: pitfalls, a spoken formula sheet, the routines, the reading route, a self-test with pauses, a glossary, and the whole topic in five lines.
+
+One scope note from the deck: no backbone model course has a dedicated lecture on this topic. The closest are the CMU 15-213 machine-level programming lectures 3 to 6, which cover CS:APP section 3.9 on structures and alignment. The main text is Fabian, Data-Oriented Design.
+
+Part one. Where this sits: how much of each line do you use?
+
+The previous class covered caches, lines, strides and pointer chasing. This class chooses the shape of your data so that every loaded cache line is mostly useful: objects against structs, padding, boxing, and arrays of structures against structures of arrays. The next class, class 08, is virtual memory, allocators and allocation-free C sharp.
+
+The learning goals. Draw the memory layout of a dot NET object, a struct, a boxed value, and arrays of each on 64-bit. Compute struct sizes with alignment and padding, and use the struct layout attribute deliberately. Decide between class and struct, and among readonly struct, record struct and ref struct, from the access pattern rather than from habit. Use readonly, in and ref to avoid copies. Find and remove boxing on hot paths, using generic constraints instead of interfaces or object. Compute the useful-bytes ratio of a loop for both layouts and convert between them. And apply hot-cold splitting and existential processing from data-oriented design.
+
+The motivation. A cache miss brings 64 bytes. If your loop uses 8 of them, seven eighths of the memory bandwidth is wasted.
+
+Object-oriented modelling groups data by entity: a particle, an order. Loops process data by operation: update all positions. Data-oriented design, Fabian chapter 1, says to lay data out for the operations that run most, not for the nouns in the domain.
+
+The deck defines the useful-bytes ratio: the bytes the loop reads or writes per element, divided by the bytes brought into cache per element.
+
+The key idea: when a loop is memory-bound, class 06, its speed is roughly the bandwidth times the useful-bytes ratio. Layout is the lever.
+
+Checklist for part one. You should be able to define the useful-bytes ratio and explain why it predicts the speed of a memory-bound loop.
+
+Part two. Objects and structs in memory.
+
+Two point one, a reference-type object on x64.
+
+The deck draws three adjacent boxes. First the object header, 8 bytes, at offset minus 8. Then the method-table pointer, 8 bytes, at offset 0. Then the fields, from offset 8 onward, in an order the runtime chooses. A reference, drawn off to the side, points at the method-table pointer, not at the header.
+
+So every object pays 16 bytes of overhead: the header and the method-table pointer. The minimum object size on 64-bit is 24 bytes. The header, from Kokosa chapter 4, holds the sync-block index, the hash code or thin-lock bits, and sits just before the address the reference holds.
+
+Class fields use auto layout: the runtime reorders them to reduce padding, references first. You do not control the order.
+
+Arrays hold the method-table pointer, the length, and then the elements; from class 03, the first element is at offset 16. An array of references holds 8-byte references to objects elsewhere.
+
+Every object is separately allocated and tracked by the garbage collector; classes 08 and 09.
+
+A self-check: how many bytes does an object with one int field occupy on x64? Header 8, method-table pointer 8, the int 4, which makes 20, but the minimum is 24, so 24 bytes.
+
+Two point two, value types live inline.
+
+The deck draws two arrays. The first is an array of ParticleClass: a header followed by four references, and each reference has an arrow to a separate object, drawn at scattered positions, each with its own header, method-table pointer and fields. The second is an array of ParticleStruct: a header followed by the values themselves, back to back.
+
+A struct is stored where it is declared: in a local, which may be a register or the stack; in a field of the containing object; or as an array element. No header, no method-table pointer, no separate garbage-collected object.
+
+A struct array is one allocation, contiguous and prefetcher-friendly. A class array is n plus 1 allocations and a dependent load per element. A list of class instances traverses the same way: load a reference, then jump to the object, one dependent cache miss per element in the worst case.
+
+The price of structs: assignment and parameter passing copy the whole value.
+
+Boxing, converting a struct to object or to a non-generic interface, allocates a heap object with a header, a method-table pointer and a copy of the value. Unboxing copies it back.
+
+Checklist for part two. You should be able to draw an object with its header, method-table pointer and fields, state the 24-byte minimum, contrast the two arrays, and define boxing.
+
+Part three. Alignment and padding.
+
+The rule, CS:APP section 3.9.3: each primitive field is aligned to its size; the struct's alignment is that of its largest field; and padding is inserted between fields and at the end, so arrays of the struct stay aligned.
+
+The deck's example. A struct called Bad declares a byte A, then a long B, then a byte C. A struct called Good declares the long B first, then the bytes A and C. The managed size of Bad is 24; of Good, 16.
+
+The deck draws both on a byte ruler from 0 to 24. Bad: A at byte 0, then 7 bytes of padding, then B from 8 to 16, then C at byte 16, then 7 more bytes of padding to 24. Good: B from 0 to 8, A at 8, C at 9, then 6 bytes of padding to 16. Bad wastes 14 of its 24 bytes. An array of one million Bad structs is 8 megabytes larger than one of Good.
+
+C sharp structs default to sequential layout: declaration order is kept, so order fields largest first.
+
+Two worked self-checks. The rules' struct: a byte a, a long b, a byte c, an int d. In declared order: a at 0, padding to 8, b from 8 to 16, c at 16, padding to 20, d from 20 to 24: 24 bytes. Reordered largest first, long, int, byte, byte: 8 plus 4 plus 1 plus 1 is 14, padded to a multiple of 8, so 16 bytes.
+
+The deck's struct: an int a, a long b, a short c. In declared order: a at 0, padding to 8, b from 8 to 16, c from 16 to 18, padding to 24: 24 bytes. Best order, long, int, short: 14 bytes, padded to 16.
+
+Checklist for part three. You should be able to state the alignment rule and compute sizes in declared and best order.
+
+Part four. Struct layout attributes, and struct or class.
+
+Four point one, the struct layout attribute and friends.
+
+The deck shows four structs. With layout kind Auto, the same byte, long, byte struct lets the runtime reorder fields. With layout kind Sequential and Pack equal to 1, it becomes 10 bytes, with B misaligned, so access to B is slower. With layout kind Explicit, a struct named DoubleBits places a double D and a ulong U both at field offset 0: a union, the same 8 bytes seen two ways. And with Sequential and Size equal to 64, a padded counter holding one long is padded to a full cache line, which class 11 uses against false sharing.
+
+Pack and Explicit exist mainly for interop and binary formats; Size exists for padding. Overlapping a reference with another field in explicit layout is rejected when the type loads.
+
+The sequential guarantee is about the unmanaged, marshalled layout. For structs that contain references, the runtime may not honour sequential order for the managed layout. Measure with the unsafe SizeOf routine; do not assume. The rules also mention ObjectLayoutInspector, Sergey Teplyakov's tool, to print field offsets, flagged as an unverified address.
+
+The rules' wire-header example: sequential with Pack 1, a byte version followed by a uint length, 5 bytes, with unaligned access to the length.
+
+Four point two, struct or class?
+
+Struct when: it is a small value, and the dot NET design guidelines suggest under 16 bytes as a rule of thumb, or it is stored in large arrays; it has value semantics, no identity, ideally immutable, Wagner item 3; it is rarely boxed; and its default, all zeros, is a valid value, Wagner item 5.
+
+Class when: it has identity, or is shared and mutated through several references; it is large and passed around a lot, so copies would dominate; it participates in polymorphism through virtual methods; or its lifetime is long and independent.
+
+Large structs are fine in arrays when you access them by ref; the cost is copying, not storing. That is Wagner item 4, and Kokosa chapter 4.
+
+The rules add ref struct, such as span, which can only live on the stack: no boxing, no fields in classes, no capture in lambdas or async state; class 08.
+
+Checklist for part four. You should be able to describe Auto, Pack, Explicit and Size and what each is for, and apply the struct-or-class checklist.
+
+Part five. Avoiding copies and boxing.
+
+Five point one, readonly, in and ref.
+
+The deck defines two structs, each with three doubles X, Y and Z and a length method returning the square root of the sum of their squares. Vec3 is an ordinary struct. RVec3 is a readonly struct with readonly fields.
+
+Method A takes a Vec3 as an in parameter, a read-only reference, and calls its length method. Because the compiler cannot know that the length method will not mutate the struct, and the reference is read-only, it makes a defensive copy before the call.
+
+Method B takes an RVec3 as an in parameter and calls its length method. No copy, because a readonly struct cannot mutate.
+
+Then a ref local: take a reference to element i of a particle array, and update its X by its velocity times the time step. No copy; the write goes straight into the array.
+
+So an in parameter passes a read-only reference, and calling a non-readonly member on it forces a hidden copy, Kokosa chapter 13, Readonly Ref and in Parameters. Two fixes: make the struct readonly, or mark the member readonly. That is the answer to the self-check on defensive copies.
+
+Pass large structs by reference: in for read-only, ref readonly, or ref. A copy of a 64-byte struct per call can cost more than the work.
+
+A for-each over a struct array copies each element into the loop variable; use ref iteration for large structs.
+
+The rules' readonly record struct example: Vec3 as a positional readonly record struct with X, Y and Z, which implements typed equality, and a static Dot method taking two in parameters and returning the sum of the products of their components.
+
+Five point two, boxing: the hidden allocation.
+
+The deck lists boxing sites. Assigning an int of 42 to an object variable boxes: a heap allocation and a copy. Assigning it to a variable of the generic comparable interface type also boxes: a struct seen through an interface. Putting a struct shape, CircleS, into a list of the shape interface boxes it.
+
+A comparison method that takes its first argument as the interface makes every caller box. A generic comparison method, with T constrained to the generic comparable interface, does not box.
+
+A boxed struct is a full object, header, method table and value: the allocation, the garbage-collector work and the pointer chase all return.
+
+Generic methods constrained to an interface get a specialised copy per struct type, with direct, inlinable calls and no boxing: the constrained call from class 03.
+
+The rules list the usual sources of boxing: non-generic collections, such as ArrayList and Hashtable; non-generic interfaces, such as the plain comparable interface; object parameters; params arrays of object; and enums used through object.
+
+Find boxing with the memory diagnoser, where Allocated is above zero, and in the IL, by looking for box instructions.
+
+The rules' self-check: which of these box? Assigning 5 to an object, yes. Assigning 5 to the plain comparable interface, yes. Calling a generic compare method constrained to the generic comparable interface with an int, no. And an interpolated string containing 5, in C sharp 10 and later: no, because the interpolated string handler appends the value through a generic method.
+
+Checklist for part five. You should be able to explain the defensive copy and its two fixes, list boxing sites, and say how generic constraints avoid boxing.
+
+Part six. Equality, hashing, and inline arrays.
+
+Six point one, equality and record struct.
+
+The slow key: a struct with an int X and a string Name, and nothing else. In a dictionary it falls back to the default value-type Equals and GetHashCode, which can use reflection and boxing when the struct has references or padding.
+
+The fast key: a readonly struct implementing the typed equatable interface. It has the same two readonly fields and a constructor. Its typed Equals compares X and Name. Its object Equals checks that the argument is this key type and then calls the typed Equals. Its GetHashCode combines X and Name with the HashCode combine routine. No boxing in a dictionary.
+
+Or let the compiler generate all of it: a readonly record struct with X and Name.
+
+Struct keys in hash tables need the typed equatable interface; record struct generates it.
+
+Six point two, inline arrays.
+
+A struct named Int8 carries the InlineArray attribute with length 8 and declares one private int field. The runtime turns it into 8 consecutive ints: 32 bytes stored inline.
+
+A struct named SmallPath holds a Count and an Int8 called Nodes: no separate int array object, no pointer.
+
+You can create a SmallPath, set element 0 of its Nodes to 42, and take a span of int over the Nodes, indexable like any span.
+
+This is C sharp 12 and dot NET 8: a struct with one field and the InlineArray attribute of N becomes N consecutive elements of any element type. It replaces small arrays inside value types: one fewer object, one fewer dependent load, and no unsafe code. The older alternative is a fixed-size buffer in an unsafe struct, for primitive types only, Hejlsberg chapter 18.
+
+The rules' example is the same idea for floats, an eight-float buffer usable as a span of float. And the self-check, what does an inline array give that a float array field does not: the elements live inside the struct, so there is no separate heap object, no reference to follow, and no garbage-collector tracing.
+
+Checklist for part six. You should be able to describe a fast struct key and why the slow one is slow, and describe the inline array and its advantage.
+
+Part seven. Arrays of structures against structures of arrays.
+
+Seven point one, the picture.
+
+The deck draws an array of structs, a Particle array with eight 4-byte fields each: X, Y, Z, VX, VY, VZ, M and Id. Two particles fill one 64-byte line. The fields an update uses, X, Y, VX and VY, are highlighted; the others are not. The update uses 16 of each 32 bytes.
+
+Below, a structure of arrays: one array per field, X, Y, VX and VY drawn as four rows of sixteen elements, all highlighted. Every byte loaded is used; unit stride; ready for SIMD, class 10.
+
+Array of structures is right when an operation uses most fields of one entity, such as random lookups by id. Structure of arrays is right when an operation uses few fields of many entities. Hybrids, arrays of structures of arrays, and hot-cold splitting sit in between.
+
+The rules give the rate: if a hot loop reads 2 of 8 fields, the array-of-structures layout fetches four times more bytes than it uses. The self-check: a loop reads X and Vx of one million particles with eight float fields each. Array of structures: 32 bytes fetched per particle for 8 useful, so 4 bytes fetched per useful byte. Structure of arrays: 1.
+
+Seven point two, worked example: three particle layouts.
+
+ParticleC is a class with seven floats, X, Y, Z, VX, VY, VZ and Mass, and an int Id. ParticleS is a struct with the same fields: 32 bytes. ParticlesSoA is a sealed class holding one float array per field.
+
+StepClass takes the class array and a time step. For each particle, it follows the reference to the object, adds VX times the step to X, and VY times the step to Y.
+
+StepStruct takes the struct array. It iterates by ref over a span of the array, so there are no copies, and does the same two updates in place.
+
+StepSoA takes the structure of arrays. It takes spans over X and Y, and read-only spans over VX and VY. Then for each index i it adds VX at i times the step to X at i, and VY at i times the step to Y at i.
+
+The rules' lab version uses four-field particles, X, Y, Vx and Vy, and a structure-of-arrays step that runs two separate loops: one over X with Vx, one over Y with Vy, each stride 1 and vectorisable by hand in class 10. The rules' self-check for that version: a ParticleC object occupies 8 header plus 8 method-table pointer plus 16 field bytes, 32 bytes, plus the 8-byte reference in the array; a ParticleS occupies 16 bytes inside an array.
+
+Seven point three, useful-bytes arithmetic for the step.
+
+The deck walks three layouts.
+
+The class array: per particle, 8 bytes for the reference, plus 16 for the header and method-table pointer, plus 32 for the fields, 56 bytes in memory. Bytes used: 16. Ratio about 0.29.
+
+The struct array: 32 bytes in memory, 16 used. Ratio 0.5.
+
+The structure of arrays, with four arrays used: 16 bytes in memory, 16 used. Ratio 1.0.
+
+The arithmetic is identical in all three. When memory-bound, the ratio predicts the ranking; the class version adds a dependent load per particle, and its objects may be scattered. The ratio is a prediction, not a result: the lab measures it. Expect the gap to be smaller when everything fits in level 1. And the structure-of-arrays step has simple, unit-stride loops: easy bounds-check removal and the natural input for SIMD.
+
+A self-check: the ratio of StepStruct if the update also reads Mass. Used bytes become 16 plus 4, which is 20, out of 32: a ratio of 0.625.
+
+Checklist for part seven. You should be able to describe both layouts, the three step routines, and compute the three ratios.
+
+Part eight. Updating in place, data-oriented techniques, and the lab.
+
+Eight point one, updating structs in place.
+
+Create a list of ParticleS with capacity n. Trying to add 1 to the X of element i through the list's indexer does not compile, error CS1612, because the indexer returns a copy. And copying element i of an array into a local and changing the local's X silently changes nothing in the array.
+
+The fix: get a span view of the list's backing array with the CollectionsMarshal AsSpan routine, then iterate it by ref and update each particle's X in place. Do not add or remove while holding the span: the backing array may be replaced.
+
+With structs, where you hold the value matters: a copy, a ref to the array element, or a span. Prefer an array or a span over the storage in hot loops; list indexers return copies. Ref locals and ref returns let APIs hand out references into arrays without copying, Kokosa chapter 13.
+
+Eight point two, hot-cold splitting and existential processing.
+
+The deck splits an entity into a hot struct, Motion, with X, Y, VX and VY, used every frame, and a cold class, Info, with a Name string and a Spawned date-time, used only by the user interface. The program keeps a Motion array and an Info array, where the same index means the same entity, and an int array of the indices of the entities that are burning.
+
+Hot-cold split: keep rarely used fields out of the arrays the hot loop streams.
+
+Existential processing, Fabian chapter 3: instead of a Boolean IsBurning tested in every iteration, keep a list of the entities that are burning. No branch, no wasted bytes, and the loop length is the work. That answers the self-check: it replaces a per-element flag test, and it saves the branch, the flag bytes, and the iterations over entities that do nothing.
+
+Component-based objects, Fabian chapter 4, the entity-component-system pattern: an entity is an index; each component type lives in its own dense array; systems loop over the arrays they need.
+
+The rules add two more ideas. Indices instead of references: an int handle is 4 bytes instead of 8, it survives compaction, and the garbage collector does not trace it; class 09. That helps the cache, with smaller and denser data, and the garbage collector, with fewer references to scan. And helping the compiler, Fabian chapter 9: avoid aliasing through fields, keep loop bodies simple, and give the optimiser local values.
+
+Eight point three, the lab brief.
+
+In the lab folder lab-07-data-oriented-layout: a particle update loop over one million particles, from class array of structures, to struct array of structures, to structure of arrays with float arrays x, y, vx and vy. BenchmarkDotNet with the memory diagnoser.
+
+The target: structure of arrays at least three times the throughput of the class array of structures, and zero bytes allocated per frame.
+
+Compute the useful-bytes ratio of each layout and compare its prediction with the measured ratios.
+
+Extension: shuffle the class objects' allocation order and measure again, pointer chasing from class 06.
+
+Record the CPU and cache sizes; repeat with a particle count that fits in level 2.
+
+Checklist for part eight. You should be able to mutate a list of structs in place safely, describe hot-cold splitting, existential processing and components, explain why indices beat references, and state the lab target.
+
+Support part one. Pitfalls.
+
+The error is large mutable structs passed by value. The correction: copies dominate; use in or ref and readonly struct.
+
+The error is mutating a copy: a for-each variable, a list indexer, a readonly field, or a local copied from an array element. The correction: the update is lost; use ref locals, ref iteration or a span.
+
+The error is calling a method on a non-readonly struct through an in parameter. The correction: make the struct or the member readonly, or a hidden copy happens on every call.
+
+The error is structs stored as object or as an interface. The correction: boxing brings back allocation and indirection; use generic constraints.
+
+The error is struct dictionary keys without the typed equatable interface. The correction: implement it or use a record struct, or every lookup boxes and may use reflection.
+
+The error is field order that wastes bytes to padding, or Pack equal to 1 to save memory. The correction: order largest first; Pack 1 gives misaligned access.
+
+The error is converting everything to structs. The correction: a struct with reference fields still causes pointer chasing, and shared mutable state needs a class.
+
+The error is structure of arrays everywhere. The correction: operations on a whole entity become awkward and scattered across arrays; lay out for the hot loops only.
+
+The error is measuring structure of arrays with a loop that touches every field. The correction: for that access pattern the array of structures was already optimal.
+
+Support part two. Spoken formula sheet.
+
+Formula one, the useful-bytes ratio. Pause. Bytes the loop reads or writes per element, divided by bytes brought into cache per element.
+
+Formula two, memory-bound speed. Pause. Roughly bandwidth times the useful-bytes ratio.
+
+Formula three, object overhead. Pause. 8 bytes of header plus 8 of method-table pointer; minimum object 24 bytes on 64-bit.
+
+Formula four, alignment. Pause. Each field aligned to its size; the struct aligned to its largest field; size a multiple of that alignment.
+
+Formula five, Bad and Good. Pause. Byte, long, byte is 24 bytes; long, byte, byte is 16.
+
+Formula six, the step ratios. Pause. Class array, 16 over 56, about 0.29. Struct array, 16 over 32, 0.5. Structure of arrays, 16 over 16, 1.0.
+
+Formula seven, two of eight float fields. Pause. Array of structures fetches 4 bytes per useful byte; structure of arrays fetches 1.
+
+Support part three. Implementation, described.
+
+Routine one, the three layouts: a sealed class with four floats, a struct with four floats of 16 bytes, and a sealed class holding four float arrays allocated to n. Trap: the class version allocates n objects.
+
+Routine two, the struct step: iterate by ref over a span of the struct array, adding velocity times step to position. Trap: a plain for-each copies and loses the update.
+
+Routine three, the structure-of-arrays step: spans over each pair of arrays, one stride-1 loop per coordinate. Trap: none in the loop; the cost is elsewhere, when a whole entity is needed.
+
+Routine four, the readonly record struct with in-parameter Dot. Trap: a non-readonly struct through in copies.
+
+Routine five, layout control: a Pack-1 wire header of 5 bytes, an eight-float inline array used as a span, and the managed size of the particle struct read with the unsafe SizeOf routine, 16. Trap: assuming sequential layout for structs with references.
+
+Routine six, in-place list mutation: get the backing span with CollectionsMarshal, then index and update. Trap: adding or removing while holding the span.
+
+Support part four. Reading route and exercises.
+
+Core: Fabian, Data-Oriented Design, chapter 1, Data-Oriented Design; chapter 4, Component Based Objects; chapter 8, Optimisations; chapter 9, Helping the compiler; and optionally chapter 3, Existential Processing, and chapter 15, Hardware.
+
+Dot NET: Kokosa and others, Pro dot NET Memory Management, second edition, chapter 4, dot NET Fundamentals, on the type system, boxing and data locality; and chapter 13, Miscellaneous Topics, on managed pointers, readonly and ref structs, inline arrays and layout. Richter, CLR via C sharp, fourth edition, chapter 5, Primitive, Reference, and Value Types. Wagner, More Effective C sharp, second edition, items 3 to 5: Prefer Immutability for Value Types; Distinguish Between Value Types and Reference Types; Ensure That 0 Is a Valid State for Value Types. Alls, High-Performance Programming in C sharp and dot NET, chapter 3, Predefined Data Types and Memory Allocations. Watson, second edition, chapter 5, General Coding and Class Design.
+
+Language: Hejlsberg and others, The C sharp Programming Language, fourth edition, chapter 11, Structs.
+
+Architecture: CS:APP third edition, section 3.9, Heterogeneous Data Structures, especially 3.9.3 on alignment.
+
+The inline array language proposal for C sharp 12, flagged in the rules as not fetched.
+
+Exercises: the lab in Labs, lab-07-data-oriented-layout.
+
+Support part five. Self-test.
+
+Question one. How many bytes does an object with one int field occupy on x64? Pause. 24: 16 bytes of overhead plus 4, rounded up to the minimum.
+
+Question two. How many bytes does a four-float ParticleC object occupy, and a ParticleS in an array? Pause. 32 for the object, plus an 8-byte reference; 16 for the struct.
+
+Question three. Reorder a struct of byte, long, byte, int to minimise its size. Pause. 24 bytes as declared; 16 as long, int, byte, byte.
+
+Question four. Size of int, long, short, and of its best order? Pause. 24, and 16.
+
+Question five. Which box: object assigned 5; the plain comparable interface assigned 5; a constrained generic compare with an int; an interpolated string with 5 in C sharp 10 or later? Pause. The first two box; the last two do not.
+
+Question six. When does a method call on an in parameter copy, and how do you prevent it? Pause. When the struct and the member are not readonly; make the struct readonly or mark the member readonly.
+
+Question seven. Where does boxing happen in a list of the shape interface holding a struct, and how does a constraint avoid it? Pause. When the struct is added to the list; a generic method constrained to the interface takes the struct directly with no box.
+
+Question eight. Bytes fetched per useful byte for X and Vx of particles with eight float fields? Pause. 4 for array of structures, 1 for structure of arrays.
+
+Question nine. The StepStruct ratio if Mass is also read? Pause. 20 over 32, 0.625.
+
+Question ten. When is the array of structures better? Pause. When an operation uses most fields of one entity, such as random lookups by id.
+
+Question eleven. Why do int indices beat object references? Pause. They are smaller, survive compaction, and the garbage collector does not trace them.
+
+Question twelve. What does existential processing replace, and what does it save? Pause. A per-element flag test; it saves the branch, the flag bytes and the wasted iterations.
+
+Question thirteen. What does an inline array give that a float array field does not? Pause. The elements are stored inline: no separate object, no dependent load, no tracing.
+
+Support part six. Glossary.
+
+Object header: the 8 bytes before an object holding hash code and lock state.
+
+Method-table pointer: the first word of an object, identifying its type.
+
+Value type: a struct, stored inline and copied on assignment.
+
+Boxing: copying a value type into a new heap object.
+
+Alignment: placing a field at an address that is a multiple of its size.
+
+Padding: unused bytes inserted to keep fields and array elements aligned.
+
+Auto layout: field reordering chosen by the runtime.
+
+Sequential layout: declaration order, guaranteed for the unmanaged layout.
+
+Explicit layout: fields placed at given offsets.
+
+Defensive copy: a hidden copy made to protect a read-only struct from mutation.
+
+In parameter: a read-only reference argument.
+
+Ref local: a local that refers to storage elsewhere, such as an array element.
+
+Ref struct: a stack-only struct, such as span.
+
+Record struct: a struct with compiler-generated value equality.
+
+Inline array: a struct of N consecutive elements declared with one field.
+
+Array of structures: each entity's fields stored together.
+
+Structure of arrays: each field stored in its own array.
+
+Useful-bytes ratio: used bytes over fetched bytes per element.
+
+Hot-cold splitting: moving rarely used fields out of the hot data.
+
+Existential processing: keeping only the entities that need an operation in that operation's collection.
+
+Entity component system: entities as indices, components in dense arrays, systems as loops.
+
+Support part seven. The whole topic in five lines.
+
+One. Objects cost a header, a method-table pointer, an allocation and a pointer per access, while structs are stored inline.
+
+Two. Alignment adds padding, so order fields largest first, and keep the struct layout attribute for interop and deliberate padding.
+
+Three. Structs avoid allocation but copy on assignment, so use readonly, in, ref and spans.
+
+Four. Boxing silently turns a struct back into an object, so use generic constraints and typed equality.
+
+Five. Choose the array of structures or the structure of arrays by the useful-bytes ratio of your hot loops, split hot from cold, and process only what exists.

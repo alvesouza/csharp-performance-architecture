@@ -1,0 +1,443 @@
+% =============================================================================
+% L13 --- The OS, I/O and Async: exercise list with answer key (one source, two PDFs).
+%   List:       pdflatex -interaction=nonstopmode -halt-on-error lista-L13-os-io-async.tex            (2x)
+%   Answer key: pdflatex -interaction=nonstopmode -halt-on-error -jobname=lista-L13-os-io-async-gabarito "\def\buildkey{}\input{lista-L13-os-io-async.tex}"  (2x)
+% Numbers: python Listas/check/L13-check.py ; programs: Listas/check/L13/ (dotnet run -c Release).
+% =============================================================================
+\documentclass[11pt,a4paper]{article}
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage{lmodern}   % Type 1 vector fonts (replaces PK bitmaps)
+\usepackage{cmap}      % ToUnicode CMap -> copyable text and accents
+\usepackage[english]{babel}
+\usepackage{amsmath,amssymb,amsfonts}
+\usepackage[a4paper,margin=2.2cm]{geometry}
+\usepackage{enumitem}
+\usepackage{fancyhdr}
+\usepackage{comment}
+% One cut file per job: parallel builds in one folder would otherwise share comment.cut and
+% swap solutions. Redefine DefaultCutFileName; overriding CommentCutFile alone is reset by comment.sty.
+\def\DefaultCutFileName{\def\CommentCutFile{\jobname.cut}}
+\usepackage{needspace}
+\usepackage{xcolor}
+\usepackage{microtype}
+\usepackage{booktabs}
+\usepackage{array}
+\usepackage{listings}
+\usepackage[hidelinks]{hyperref}
+
+\lstset{basicstyle=\ttfamily\footnotesize,columns=fullflexible,keepspaces=true,breaklines=true,
+  frame=single,framesep=2pt,xleftmargin=4pt,xrightmargin=4pt,showstringspaces=false,
+  upquote=true,literate={≤}{{$\le$}}1 {≥}{{$\ge$}}1 {→}{{$\to$}}1}
+\lstdefinelanguage{CSharp}[Sharp]{C}{morekeywords={var,async,await,record,init,nint,nuint,stackalloc,ref,readonly,unsafe,fixed,in,out,is,not,and,or,when,static,sealed,using,namespace,yield,lock,volatile,checked,unchecked,partial,required,scoped}}
+
+% ====================== CONFIGURATION ======================
+\newif\ifsolucoes
+\ifdefined\buildkey\solucoestrue\else\solucoesfalse\fi
+
+\newcommand{\disciplina}{Writing Efficient C\#/.NET by Leveraging Computer Architecture}
+\newcommand{\listatema}{L13 --- The OS, I/O and Async}
+\newcommand{\espacoresol}{4.5cm}   % height of the solving space in the blank list
+
+% ====================== MACHINERY ======================
+\ifsolucoes\includecomment{sol}\else\excludecomment{sol}\fi
+
+\pagestyle{fancy}\fancyhf{}
+\lhead{\footnotesize\disciplina}
+\rhead{\footnotesize List L13\ifsolucoes{} --- Solutions\fi}
+\cfoot{\footnotesize\thepage}
+\renewcommand{\headrulewidth}{0.3pt}
+\setlength{\headheight}{14pt}
+
+\setlist{topsep=2pt,itemsep=2pt}
+\newcounter{questao}
+\renewcommand{\theequation}{Q\thequestao.\arabic{equation}}
+
+\newcommand{\bloco}[3]{\bigskip\noindent
+  {\large\bfseries\color{blue!55!black}Block #1 --- #2}\hfill\textit{(#3)}\par
+  \noindent\rule{\linewidth}{0.3pt}\smallskip}
+\newcommand{\questao}[1]{\refstepcounter{questao}\setcounter{equation}{0}\medskip\needspace{5\baselineskip}\noindent
+  \textbf{Question \thequestao.}~#1\par}
+\newcommand{\fonte}[1]{\par\noindent{\small\textit{Source:} #1}\par\smallskip}
+\newcommand{\origem}[1]{\par\noindent{\small\sloppy\textit{Origin:} #1\par}\smallskip}
+\newenvironment{refmaterial}{\par\smallskip\noindent\begingroup\small\textbf{Referenced material.}~}{\endgroup\par\smallskip}
+\newenvironment{notacao}{\par\smallskip\noindent\textbf{Notation.}\begin{itemize}[leftmargin=1.4em,topsep=1pt,itemsep=0pt]\small}{\end{itemize}}
+\allowdisplaybreaks
+\newcommand{\resolespaco}{\ifsolucoes\else\par\textit{Solution:}\vspace{\espacoresol}\par\fi}
+\newcommand{\passo}[2]{\par\smallskip\noindent\textbf{Step #1.}~#2}
+\newcommand{\refbib}[1]{\par\smallskip\noindent{\footnotesize\color{black!60}\textbf{Ref:} #1}}
+
+% =============================================================================
+\begin{document}
+\sloppy
+\begin{center}
+  {\Large\bfseries \disciplina}\\[2pt]
+  {\large Exercise list: \listatema}\ifsolucoes\\[2pt]\textit{Solutions}\fi
+\end{center}
+\vspace{2pt}
+
+{\footnotesize\noindent\textbf{Instructions.} Class 13 scope: system calls, interrupts and context switches, the Unix I/O model and
+kernel file tables, blocking vs readiness vs completion I/O, the async state machine, \texttt{ValueTask}, thread-pool starvation and
+\texttt{System.IO.Pipelines} (\texttt{rules/13\_os-io-async.md}). Questions 1--6 are book exercises (CS:APP 3e ch.~10; Tanenbaum--Bos
+MOS 4e ch.~2 and 5), statements reproduced verbatim with what they refer to; Questions 7--10 are original, because Richter, Watson
+and Albahari have no exercises on these APIs. \texttt{Listas/check/L13-check.py} reproduces every number in the key;
+\texttt{Listas/check/L13/csapp-io} runs the C programs of Questions 1--2 and \texttt{Listas/check/L13/AsyncIo} the C\# programs of
+Questions 7 and 10. Show your steps.\par}
+
+% =============================================================================
+\bloco{1}{Book exercises: Unix I/O, threads, interrupts}{Questions 1--6}
+
+% ---------------------------------------------------------------- Q1
+\questao{The lowest free descriptor (basic).}
+\fonte{Bryant and O'Hallaron, \textit{Computer Systems: A Programmer's Perspective}, 3rd ed., Ch.~10, \S10.3,
+Practice Problem 10.1, printed p.~931 [PDF p.~931]; answer at the chapter end (printed p.~951).}
+
+What is the output of the following program?
+\begin{lstlisting}[language=C,numbers=left,numberstyle=\tiny]
+#include "csapp.h"
+
+int main()
+{
+    int fd1, fd2;
+
+    fd1 = Open("foo.txt", O_RDONLY, 0);
+    Close(fd1);
+    fd2 = Open("baz.txt", O_RDONLY, 0);
+    printf("fd2 = %d\n", fd2);
+    exit(0);
+}
+\end{lstlisting}
+
+\begin{refmaterial}
+Summary of CS:APP \S8.3 and Appendix A: \texttt{csapp.h} declares error-handling wrappers (\texttt{Open}, \texttt{Read}, \texttt{Close},
+\texttt{Dup2}, \texttt{Fork}, \texttt{Wait}, \dots) that call the Unix function of the same lower-case name and terminate the program if it
+fails. CS:APP \S10.3, printed p.~929: ``The descriptor returned is always the smallest descriptor that is not currently open in the process.''
+\end{refmaterial}
+\resolespaco
+\begin{sol}
+\passo{1}{A process starts with descriptors 0, 1, 2 open (stdin, stdout, stderr). \texttt{Open("foo.txt")} returns the lowest free one, 3.}
+\passo{2}{\texttt{Close(fd1)} frees 3; the next \texttt{Open} again returns the lowest free descriptor, 3.}
+\par\textbf{Answer.} \texttt{fd2 = 3}. Agrees with the book's solution (p.~951) and with a run of the program, built with MinGW-w64 against a
+minimal \texttt{csapp.h} stand-in (the Windows C runtime follows the same lowest-free rule): observed \texttt{fd2 = 3}.
+\par\textit{Why it matters here.} Descriptors (Windows: handles) are small kernel-side indices to open-file objects; every \texttt{FileStream}, \texttt{Socket}
+and \texttt{SafeHandle} in .NET wraps one, and leaking them (no \texttt{Dispose}) exhausts a per-process table.
+\refbib{CS:APP 3e \S10.3; \texttt{rules/13\_os-io-async.md}, ``I/O path''.}
+\end{sol}
+
+% ---------------------------------------------------------------- Q2
+\questao{Who owns the file position? (medium).}
+\fonte{Bryant and O'Hallaron, \textit{Computer Systems: A Programmer's Perspective}, 3rd ed., Ch.~10, \S10.8--10.9,
+Practice Problems 10.2, 10.3 and 10.5, printed pp.~944--946 [PDF pp.~944--946]; answers at the chapter end (printed pp.~951--952).}
+
+\textbf{10.2.} Suppose the disk file \texttt{foobar.txt} consists of the six ASCII characters \texttt{foobar}.
+Then what is the output of the following program?
+\begin{lstlisting}[language=C,numbers=left,numberstyle=\tiny]
+#include "csapp.h"
+
+int main()
+{
+    int fd1, fd2;
+    char c;
+
+    fd1 = Open("foobar.txt", O_RDONLY, 0);
+    fd2 = Open("foobar.txt", O_RDONLY, 0);
+    Read(fd1, &c, 1);
+    Read(fd2, &c, 1);
+    printf("c = %c\n", c);
+    exit(0);
+}
+\end{lstlisting}
+\textbf{10.3.} As before, suppose the disk file \texttt{foobar.txt} consists of the six ASCII characters
+\texttt{foobar}. Then what is the output of the following program?
+\begin{lstlisting}[language=C,numbers=left,numberstyle=\tiny]
+#include "csapp.h"
+
+int main()
+{
+    int fd;
+    char c;
+
+    fd = Open("foobar.txt", O_RDONLY, 0);
+    if (Fork() == 0) {
+        Read(fd, &c, 1);
+        exit(0);
+    }
+    Wait(NULL);
+    Read(fd, &c, 1);
+    printf("c = %c\n", c);
+    exit(0);
+}
+\end{lstlisting}
+\textbf{10.5.} Assuming that the disk file \texttt{foobar.txt} consists of the six ASCII characters
+\texttt{foobar}, what is the output of the following program?
+\begin{lstlisting}[language=C,numbers=left,numberstyle=\tiny]
+#include "csapp.h"
+
+int main()
+{
+    int fd1, fd2;
+    char c;
+
+    fd1 = Open("foobar.txt", O_RDONLY, 0);
+    fd2 = Open("foobar.txt", O_RDONLY, 0);
+    Read(fd2, &c, 1);
+    Dup2(fd2, fd1);
+    Read(fd1, &c, 1);
+    printf("c = %c\n", c);
+    exit(0);
+}
+\end{lstlisting}
+
+\begin{refmaterial}
+Summary of CS:APP \S10.8 (printed pp.~942--944): the kernel uses three tables: a per-process \emph{descriptor table} whose entries point
+to entries of the system-wide \emph{open file table} (each holding the current file position, a reference count and a pointer to the
+\emph{v-node} entry of the file). Each \texttt{open} creates a new open-file-table entry; a child created by \texttt{fork} gets a copy of
+the parent's descriptor table, so parent and child share the same open-file-table entries. CS:APP \S10.9, printed p.~945: ``The \texttt{dup2}
+function copies descriptor table entry \texttt{oldfd} to descriptor table entry \texttt{newfd}, overwriting the previous contents of descriptor table entry
+\texttt{newfd}. If \texttt{newfd} was already open, then \texttt{dup2} closes \texttt{newfd} before it copies \texttt{oldfd}.'' The \texttt{csapp.h}
+wrappers are described in Question 1.
+\end{refmaterial}
+\resolespaco
+\begin{sol}
+\passo{1 (10.2)}{Two \texttt{open} calls create two open-file-table entries, each with its own position. Reading through \texttt{fd2} reads byte 0 regardless of
+the read through \texttt{fd1}: \texttt{c = f}.}
+\passo{2 (10.3)}{The child inherits \texttt{fd}, pointing at the \emph{same} open-file-table entry. The child's read advances the shared position to 1; the parent,
+after \texttt{Wait}, reads byte 1: \texttt{c = o}.}
+\passo{3 (10.5)}{After reading through \texttt{fd2} its entry's position is 1. \texttt{Dup2(fd2, fd1)} makes \texttt{fd1} point to \texttt{fd2}'s entry; the read
+through \texttt{fd1} reads byte 1: \texttt{c = o}.}
+\par\textbf{Answer.} 10.2: \texttt{c = f}; 10.3: \texttt{c = o}; 10.5: \texttt{c = o}. Agrees with the book's solutions (pp.~951--952). Runs
+(\texttt{Listas/check/L13/csapp-io/run.ps1}, MinGW-w64): observed \texttt{c = f} for 10.2 and \texttt{c = o} for 10.5. 10.3 was not run: \texttt{fork} does not
+exist on Windows.
+\par\textit{In .NET.} Two \texttt{FileStream}s on one file are two kernel file objects with independent positions; positioned I/O with
+\texttt{RandomAccess.Read(handle, buffer, offset)} avoids the shared-position question altogether, which is why concurrent readers use it.
+\refbib{CS:APP 3e \S10.8--10.9; \texttt{rules/13\_os-io-async.md}, ``Pipelines'' and the \texttt{RandomAccess} pattern.}
+\end{sol}
+
+% ---------------------------------------------------------------- Q3
+\questao{What threads buy a server that blocks on disk (medium).}
+\fonte{Tanenbaum and Bos, \textit{Modern Operating Systems}, 4th ed., Ch.~2, Problem 17, printed p.~175 [PDF p.~206]; no answer in the book;
+the on-disk MOS 3rd-ed. solutions manual solves the same problem with other numbers (its Ch.~2 Problem 13).}
+
+In this problem you are to compare reading a file using a single-threaded file server and a multithreaded server. It takes 12 msec
+to get a request for work, dispatch it, and do the rest of the necessary processing, assuming that the data needed are in the block
+cache. If a disk operation is needed, as is the case one-third of the time, an additional 75 msec is required, during which time the
+thread sleeps. How many requests/sec can the server handle if it is single threaded? If it is multithreaded?
+\resolespaco
+\begin{sol}
+\begin{notacao}
+\item Service time per request: 12 ms of CPU, plus 75 ms of sleeping with probability $1/3$.
+\end{notacao}
+\passo{1 (single-threaded)}{The thread sleeps through every disk wait: mean time per request $12 + \tfrac13 \cdot 75 = 37$ ms, so $1000/37 = 27.0$ requests/s.}
+\passo{2 (multithreaded)}{While one thread sleeps on the disk, others use the CPU; with enough threads (and a disk that can keep up) all waiting overlaps and only
+the 12 ms of CPU per request remain: $1000/12 = 83.3$ requests/s.}
+\par\textbf{Answer.} About 27 requests/s single-threaded, $83\tfrac13$ requests/s multithreaded. The manual's 3rd-edition version (15 ms and 90 ms) gives
+40 ms, 25 and $66\tfrac23$ requests/s by the same method: agrees.
+\par\textit{In .NET.} \texttt{async} reaches the multithreaded figure without one blocked thread per waiting request: the 75 ms become an incomplete \texttt{await}
+and the thread returns to the pool. It does not make the 12 ms shorter.
+\refbib{MOS 4e \S2.2.1; \texttt{rules/13\_os-io-async.md}, ``I/O models''.}
+\end{sol}
+
+% ---------------------------------------------------------------- Q4
+\questao{How many interrupts per second? (basic).}
+\fonte{Tanenbaum and Bos, \textit{Modern Operating Systems}, 4th ed., Ch.~5, Problem 8, printed p.~430 [PDF p.~461]; no answer in the book;
+the on-disk MOS 3rd-ed. solutions manual solves it with a 10-nsec word (its Ch.~5 Problem 5).}
+
+Suppose that a computer can read or write a memory word in 5 nsec. Also suppose that when an interrupt occurs, all 32 CPU registers,
+plus the program counter and PSW are pushed onto the stack. What is the maximum number of interrupts per second this machine can process?
+\resolespaco
+\begin{sol}
+\passo{1}{Entry pushes $32 + 2 = 34$ words; returning from the interrupt pops the same 34 words: $68 \times 5 = 340$ ns of memory traffic per interrupt.}
+\passo{2}{Even with no work in the handler: at most $10^9/340 \approx 2.94$ million interrupts/s.}
+\par\textbf{Answer.} About $2.9\times10^6$ interrupts/s (an upper bound: real handlers also do work, and modern CPUs pay far more for the mode switch, cache and TLB effects).
+The manual's 3rd-edition version (10 ns/word) gives 680 ns and 1.47 million by the same method: agrees.
+\refbib{MOS 4e \S5.1.5; \texttt{rules/13\_os-io-async.md}, ``Exceptional control flow''.}
+\end{sol}
+
+% ---------------------------------------------------------------- Q5
+\questao{Interrupt-driven I/O for a slow device (basic).}
+\fonte{Tanenbaum and Bos, \textit{Modern Operating Systems}, 4th ed., Ch.~5, Problem 12, printed p.~430 [PDF p.~461]; no answer in the book;
+the on-disk MOS 3rd-ed. solutions manual answers the same problem as its Ch.~5 Problem 9.}
+
+A typical printed page of text contains 50 lines of 80 characters each. Imagine that a certain printer can print 6 pages per minute and that
+the time to write a character to the printer's output register is so short it can be ignored. Does it make sense to run this printer using
+interrupt-driven I/O if each character printed requires an interrupt that takes 50 $\mu$sec all-in to service?
+\resolespaco
+\begin{sol}
+\passo{1}{Rate: $50 \times 80 \times 6 = 24{,}000$ characters/min $= 400$ characters/s.}
+\passo{2}{CPU cost: $400 \times 50\ \mu\text{s} = 20$ ms per second $= 2\,\%$ of the CPU; the other 98\,\% runs other work. Programmed I/O (busy waiting) would instead burn 100\,\% of the CPU for the whole job.}
+\par\textbf{Answer.} Yes: the interrupts cost only 2\,\% of the CPU. Agrees with the 3rd-ed. manual.
+\par\textit{The general rule.} Per-event overhead $\times$ event rate is the CPU share. The same arithmetic shows why a 10\,GbE NIC cannot interrupt per packet (millions/s): NICs coalesce
+interrupts, and IOCP/epoll deliver completions in batches.
+\refbib{MOS 4e \S5.2.3--5.2.4; \texttt{rules/13\_os-io-async.md}.}
+\end{sol}
+
+% ---------------------------------------------------------------- Q6
+\questao{Copies, interrupts and wire time on a LAN (hard).}
+\fonte{Tanenbaum and Bos, \textit{Modern Operating Systems}, 4th ed., Ch.~5, Problem 15, printed pp.~430--431 [PDF pp.~461--462]; no answer in the book;
+the on-disk MOS 3rd-ed. solutions manual answers the same problem as its Ch.~5 Problem 12.}
+
+A local area network is used as follows. The user issues a system call to write data packets to the network. The operating system then
+copies the data to a kernel buffer. Then it copies the data to the network controller board. When all the bytes are safely inside the
+controller, they are sent over the network at a rate of 10 megabits/sec. The receiving network controller stores each bit a microsecond
+after it is sent. When the last bit arrives, the destination CPU is interrupted, and the kernel copies the newly arrived packet to a kernel
+buffer to inspect it. Once it has figured out which user the packet is for, the kernel copies the data to the user space. If we assume that
+each interrupt and its associated processing takes 1 msec, that packets are 1024 bytes (ignore the headers), and that copying a byte takes
+1 $\mu$sec, what is the maximum rate at which one process can pump data to another? Assume that the sender is blocked until the work is
+finished at the receiving side and an acknowledgement comes back. For simplicity, assume that the time to get the acknowledgement back is
+so small it can be ignored.
+\resolespaco
+\begin{sol}
+\begin{notacao}
+\item Per packet of 1024 B, with nothing overlapped (the sender waits for the acknowledgement).
+\end{notacao}
+\passo{1 (copies)}{User$\to$kernel, kernel$\to$controller (sender), controller$\to$kernel, kernel$\to$user (receiver): $4 \times 1024 \times 1\ \mu\text{s} = 4.096$ ms.}
+\passo{2 (wire)}{$1024 \times 8 = 8192$ bits at $10^7$ bit/s $= 0.8192$ ms, plus 1 $\mu$s for the last bit to be stored.}
+\passo{3 (interrupts)}{The receiver is interrupted when the packet arrives (1 ms); the acknowledgement must also wake the blocked sender, which takes an interrupt on the sending
+machine (1 ms). Total 2 ms.}
+\passo{4}{Per packet $4.096 + 0.8192 + 0.001 + 2 = 6.9162$ ms, so the rate is $1024/6.9162\text{ ms} \approx 148{,}058$ B/s $\approx 1.18$ Mbit/s, 11.8\,\% of the
+link. (If only the receiver's interrupt is counted: 5.916 ms and 173,084 B/s.)}
+\par\textbf{Answer.} About 148 KB/s, under 12\,\% of the 10 Mbit/s link. Agrees with the 3rd-ed. manual (4 copies, 2 interrupts, 0.83 ms on the wire: 6.93 ms and 147,763 B/s, the
+difference being rounding).
+\par\textit{Lesson for the course.} The wire accounts for 12\,\% of the time; copies and interrupts for the rest. This is why fast I/O stacks remove copies (scatter/gather,
+registered buffers in \texttt{io\_uring}, pooled buffers in Pipelines) and amortize kernel transitions over many operations.
+\refbib{MOS 4e \S5.1--5.3; \texttt{rules/13\_os-io-async.md}, ``I/O path'' and ``Pipelines''.}
+\end{sol}
+
+% =============================================================================
+\bloco{2}{Original exercises: async, \texttt{ValueTask}, the thread pool and Pipelines}{Questions 7--10}
+
+% ---------------------------------------------------------------- Q7
+\questao{What does an \texttt{async} method allocate? (medium).}
+\origem{original exercise on the async state machine, built on \texttt{rules/13\_os-io-async.md} ``The async state machine'' and ``\texttt{ValueTask}'';
+deck slides ``\texttt{async}'' (state machine), ``\texttt{ValueTask<T>}'' and ``Pooling the asynchronous path too''.}
+
+\begin{lstlisting}[language=CSharp]
+static async ValueTask<int> VtSync(int x)   { await new ValueTask(); return x + 1000; }
+static async Task<int>      TaskSync(int x) { await Task.CompletedTask; return x; }
+static async Task<int>      TaskSuspend(int x) { await Task.Yield(); return x + 1000; }
+\end{lstlisting}
+For each call below predict whether it allocates on the managed heap, and what: (a) \texttt{VtSync(i)}; (b) \texttt{TaskSync(5)}; (c) \texttt{TaskSync(1000 + i)};
+(d) \texttt{TaskSuspend(i)}. Then explain why the measured bytes per call of (d) are much larger than those of (c), and name two ways to cut (d)'s cost when
+suspension is common and the method is hot.
+\resolespaco
+\begin{sol}
+\passo{1 (a)}{Every \texttt{await} completes synchronously, so the state machine (a struct) runs to the end on the caller's stack and is never boxed; the result is returned
+inside the \texttt{ValueTask<int>} struct: no allocation.}
+\passo{2 (b)}{Same synchronous path, but the method must return a \texttt{Task<int>}. For a few small values (here 5) the runtime returns a cached, already completed
+task: no allocation.}
+\passo{3 (c)}{Synchronous path again, but the result is not cached: one completed \texttt{Task<int>} object per call.}
+\passo{4 (d)}{At the first incomplete \texttt{await} the state machine and its builder are boxed onto the heap (with the captured \texttt{ExecutionContext} reference), the returned
+task is allocated, and the continuation is queued to the thread pool when the awaited operation completes.}
+\passo{5 (observed)}{\texttt{Listas/check/L13/AsyncIo}, $10^5$ calls each after warm-up, \texttt{GC.GetTotalAllocatedBytes(precise: true)}: (a) 0.0, (b) 0.0, (c) 72.0, (d) 191.9 B/call
+(.NET 10.0.1 x64). The program asserts (a) $= 0$, (b) $= 0$, (c) $\ge 64$ and (d) $>$ (c); the exact byte counts are runtime-version dependent.}
+\passo{6 (reducing d)}{(i) Return \texttt{ValueTask<T>} and back it with a reusable \texttt{IValueTaskSource<T>} (\texttt{ManualResetValueTaskSourceCore<T>}), as sockets do; (ii) annotate the method with
+\texttt{[AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder<>))]} to pool the boxes. Or batch: suspend once per buffer, not once per item.}
+\par\textbf{Answer.} (a) none; (b) none; (c) one \texttt{Task<int>}; (d) the boxed state machine plus the task (and scheduling). Suspension, not the \texttt{async} keyword, is what costs.
+\refbib{\texttt{rules/13\_os-io-async.md}; Richter 4e ch.~28; Watson 2e ch.~4.}
+\end{sol}
+
+% ---------------------------------------------------------------- Q8
+\questao{Four ways to misuse a \texttt{ValueTask} (medium).}
+\origem{original exercise on \texttt{ValueTask} consumption rules, built on \texttt{rules/13\_os-io-async.md} ``\texttt{ValueTask} / \texttt{ValueTask<T>}'' and pitfalls;
+deck slide ``\texttt{ValueTask<T>}''.}
+
+\texttt{socket.ReceiveAsync(Memory<byte>)} returns a \texttt{ValueTask<int>} that may be backed by a single reusable \texttt{IValueTaskSource} per socket. For each snippet say
+what can go wrong and give the fix.
+\begin{lstlisting}[language=CSharp]
+// (a)
+ValueTask<int> vt = socket.ReceiveAsync(buf);
+int n = await vt;
+if (n == 0) n = await vt;
+// (b)
+int n = socket.ReceiveAsync(buf).Result;
+// (c)
+ValueTask<int> r1 = s1.ReceiveAsync(b1), r2 = s2.ReceiveAsync(b2);
+await Task.WhenAll(r1, r2);
+// (d)
+public async ValueTask<Order> LoadOrderAsync(int id) =>   // always hits the database
+    await _db.QuerySingleAsync<Order>("...", new { id });
+\end{lstlisting}
+\resolespaco
+\begin{sol}
+\passo{1 (a)}{Awaiting twice: after the first \texttt{await} the source may have been reset and reused by the next receive, so the second await can observe another operation's result,
+throw, or hang. Await once; store the \texttt{int}.}
+\passo{2 (b)}{\texttt{.Result} on a \texttt{ValueTask} that has not completed is not supported (an \texttt{IValueTaskSource} need not support blocking), and blocking a thread on I/O is sync-over-async
+(Question 9). Use \texttt{await}; if a blocking API is unavoidable, call \texttt{.AsTask()} first.}
+\passo{3 (c)}{\texttt{Task.WhenAll} takes \texttt{Task}s, so this does not compile; converting with \texttt{.AsTask()} is the fix: \texttt{await Task.WhenAll(r1.AsTask(), r2.AsTask())}
+(or await them one after the other --- each is consumed exactly once).}
+\passo{4 (d)}{Not a bug, but no gain: a method that almost always suspends allocates its state machine box anyway, and \texttt{ValueTask} adds a wrapper and restrictions for callers.
+Return \texttt{Task<Order>} unless measurements show frequent synchronous completion (a cache hit path).}
+\par\textbf{Answer.} (a) double await; (b) blocking/\texttt{.Result} before completion; (c) needs \texttt{.AsTask()}; (d) use \texttt{Task<T>} when the method nearly always suspends.
+\refbib{\texttt{rules/13\_os-io-async.md}, ``\texttt{ValueTask}'' rules and pitfalls.}
+\end{sol}
+
+% ---------------------------------------------------------------- Q9
+\questao{Diagnosing and quantifying thread-pool starvation (hard).}
+\origem{original exercise on sync-over-async and thread-pool starvation, built on \texttt{rules/13\_os-io-async.md} ``Thread pool and starvation''; deck slide
+``Thread-pool starvation''.}
+
+An ASP.NET Core service on a 6-core/12-thread machine (pool minimum: 12 worker threads) handles each request with
+\texttt{var data = httpClient.GetStringAsync(url).Result;}; the downstream call takes $W = 50$ ms. Assume that when every worker is blocked the pool injects one
+extra thread every 0.5 s, and ignore CPU time.
+\begin{enumerate}[label=(\alph*)]
+\item Using Little's law ($L = \lambda W$), how many worker threads are blocked at 200 requests/s? At 600 requests/s? What request rate can 12 blocked-style threads sustain?
+\item A traffic step from 0 to 600 requests/s arrives. How long until the pool has enough threads, and how many requests queue up meanwhile (capacity grows linearly as threads are injected)?
+\item \texttt{dotnet-counters monitor --counters System.Runtime} during the incident shows:
+\begin{center}\small
+\begin{tabular}{lrrrr}\toprule
+Time (s) & 0 & 5 & 10 & 15\\\midrule
+ThreadPool Thread Count & 12 & 22 & 32 & 33\\
+ThreadPool Queue Length & 0 & 1,380 & 1,640 & 0\\
+CPU Usage (\%) & 3 & 6 & 9 & 9\\
+Requests/s served & 0 & 440 & 600 & 600\\\bottomrule
+\end{tabular}
+\end{center}
+Which numbers identify starvation rather than CPU saturation? Why can it be worse than this table, even a permanent stall, when the continuation of \texttt{GetStringAsync} itself needs a pool thread?
+\item Give the fix and the number of pool threads the fixed version needs at 600 requests/s.
+\end{enumerate}
+\resolespaco
+\begin{sol}
+\begin{notacao}
+\item $\lambda$: arrival rate; $W$: time each request holds a thread; $L = \lambda W$: threads busy (blocked) on average.
+\end{notacao}
+\passo{1 (a)}{$200 \times 0.05 = 10$ threads (fits in 12); $600 \times 0.05 = 30$ threads. Twelve threads sustain $12/0.05 = 240$ requests/s.}
+\passo{2 (b)}{18 missing threads at 2 per second: 9 s. Capacity $c(t) = (12 + 2t)/0.05 = 240 + 40t$ requests/s, so the backlog at $t = 9$ s is
+$\int_0^9 (600 - 240 - 40t)\,dt = 3240 - 1620 = 1620$ requests, about 2.7 s of extra wait at 600 requests/s, and it still has to drain.}
+\passo{3 (c)}{Thread count rising by $\approx 2$/s with a long queue while CPU stays below 10\,\%: the threads exist but are blocked, not computing. CPU saturation would show high CPU and a
+stable thread count. Worse case: the HTTP response completion must run a continuation on a pool thread to complete the task that \texttt{.Result} waits on; if every thread is blocked in \texttt{.Result},
+those continuations sit in the same queue, so requests complete only as fast as new threads are injected, and with a cap (\texttt{SetMaxThreads}, container CPU quota) the service can stall completely.}
+\passo{4 (d)}{Make the handler async end to end: \texttt{var data = await httpClient.GetStringAsync(url);}. A waiting request then holds no thread; at 600 requests/s the pool needs only enough threads for the CPU work
+(a few, here well under the 12 minimum) and the latency is $W$ again.}
+\par\textbf{Answer.} (a) 10 and 30 threads; 240 requests/s with 12. (b) 9 s and about 1,620 queued requests. (c) Growing threads + queue with low CPU. (d) \texttt{await} instead of \texttt{.Result}; no blocked threads needed.
+\refbib{\texttt{rules/13\_os-io-async.md}, ``Thread pool and starvation''; MS Learn \emph{dotnet-counters}.}
+\end{sol}
+
+% ---------------------------------------------------------------- Q10
+\questao{Short reads and partial messages (hard).}
+\origem{original exercise on short counts and \texttt{PipeReader.AdvanceTo}, built on \texttt{rules/13\_os-io-async.md} ``I/O path'' (short counts), ``Pipelines'' and pitfalls;
+deck slides ``System.IO.Pipelines'' and ``Worked example: a line protocol with Pipelines''; CS:APP 3e \S10.4--10.5 (short counts, Rio).}
+
+\begin{enumerate}[label=(\alph*)]
+\item A stream returns at most 3 bytes per \texttt{Read} (a socket under load behaves like this). \texttt{stream.Read(buf, 0, 10)} returns 3. Is that an error? How do you read
+exactly 10 bytes, and what do you do if the stream ends first?
+\item A line protocol arrives in three packets: \texttt{"alpha\textbackslash nbe"}, \texttt{"ta\textbackslash ngam"}, \texttt{"ma\textbackslash n"}. The reader loop parses every complete line in
+\texttt{result.Buffer} and then calls either \texttt{reader.AdvanceTo(buffer.Start, buffer.End)} (where \texttt{buffer} is what remains after the last newline) or
+\texttt{reader.AdvanceTo(result.Buffer.End)}. Which lines does each version produce? Explain the two arguments of \texttt{AdvanceTo}.
+\item Why is the Pipelines version cheaper than \texttt{StreamReader.ReadLineAsync} in a server hot path?
+\end{enumerate}
+\resolespaco
+\begin{sol}
+\passo{1 (a)}{Not an error: \texttt{Read} returns between 1 and \texttt{count} bytes (0 only at end of stream); a short count is normal for sockets, pipes and terminals (CS:APP \S10.4).
+Loop until done, or call \texttt{stream.ReadExactly(buf)} (.NET 7+), which loops and throws \texttt{EndOfStreamException} if the stream ends first; \texttt{ReadAtLeast(buf, min, throwOnEndOfStream: false)}
+returns what it got. Observed in \texttt{AsyncIo}: \texttt{Read} returned 3; \texttt{ReadExactly} filled all 10 bytes.}
+\passo{2 (b)}{\texttt{AdvanceTo(consumed, examined)}: data before \texttt{consumed} is released back to the pool; data up to \texttt{examined} has been looked at, so the next
+\texttt{ReadAsync} will not return until \emph{more} data arrives. Correct version: after packet 1 it consumes \texttt{"alpha\textbackslash n"} and keeps \texttt{"be"}; packet 2 joins it into
+\texttt{"beta\textbackslash ngam"}; and so on: \texttt{alpha, beta, gamma}. Buggy version: \texttt{AdvanceTo(result.Buffer.End)} releases the partial \texttt{"be"} and \texttt{"gam"}: \texttt{alpha, ta, ma}.
+Both outputs are asserted in \texttt{Listas/check/L13/AsyncIo}.}
+\passo{3 (c)}{\texttt{ReadLineAsync} allocates a \texttt{string} per line and copies bytes through a decoder and its own buffer; Pipelines hand out pooled buffers as a \texttt{ReadOnlySequence<byte>}, let the
+parser work on spans in place (\texttt{Utf8Parser}, \texttt{SequenceReader<byte>}), never copy partial messages (they stay in the pipe) and give backpressure through the writer's pause threshold.}
+\par\textbf{Answer.} (a) Not an error; use \texttt{ReadExactly}/\texttt{ReadAtLeast} or a loop. (b) Correct: \texttt{alpha, beta, gamma}; buggy: \texttt{alpha, ta, ma}. (c) No per-line allocation or copy, pooled buffers, backpressure.
+\refbib{\texttt{rules/13\_os-io-async.md}, ``Pipelines'' and pitfalls on short reads and \texttt{AdvanceTo}; CS:APP 3e \S10.4--10.5.}
+\end{sol}
+
+\end{document}

@@ -1,0 +1,577 @@
+% =============================================================================
+% L05 --- exercise list with answer key, one source file.
+% Preamble and macros follow the MPE list template (econometria-avancada-01-mpe,
+% Listas/lista-L05-book-exercises.tex), plus listings for code.
+%
+% TWO BUILDS (run from Listas/, each twice):
+%   pdflatex -interaction=nonstopmode -halt-on-error lista-L05-branch-prediction.tex
+%   pdflatex -interaction=nonstopmode -halt-on-error -jobname=lista-L05-branch-prediction-gabarito "\def\buildkey{}\input{lista-L05-branch-prediction.tex}"
+% Check: pdffonts on both PDFs -> Type 1 only, uni = yes.
+% Numbers: python Listas/check/L05-check.py ; C#/C programs: Listas/check/L05/
+% =============================================================================
+\documentclass[11pt,a4paper]{article}
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage{lmodern}   % Type 1 vector fonts (replaces PK bitmaps)
+\usepackage{cmap}      % ToUnicode CMap -> copyable text and accents
+\usepackage[english]{babel}
+\usepackage{amsmath,amssymb,amsfonts}
+\usepackage[a4paper,margin=2.2cm]{geometry}
+\usepackage{enumitem}
+\usepackage{fancyhdr}
+\usepackage{comment}
+% One cut file per job: parallel builds in one folder would otherwise share comment.cut and
+% swap solutions. Redefine DefaultCutFileName; overriding CommentCutFile alone is reset by comment.sty.
+\def\DefaultCutFileName{\def\CommentCutFile{\jobname.cut}}
+\usepackage{needspace}
+\usepackage{xcolor}
+\usepackage{microtype}
+\usepackage{booktabs}
+\usepackage{array}
+\usepackage{textcomp}
+\usepackage{listings}
+\usepackage{xurl}
+\usepackage[hidelinks]{hyperref}
+
+% ====================== CONFIGURATION ======================
+\newif\ifsolucoes
+\ifdefined\buildkey\solucoestrue\else\solucoesfalse\fi
+
+\newcommand{\disciplina}{Writing Efficient C\#/.NET by Leveraging Computer Architecture}
+\newcommand{\listatema}{L05 --- Branch prediction and control flow}
+\newcommand{\espacoresol}{4.5cm}   % height of the solving space in the blank list
+
+% ====================== MACHINERY ======================
+\ifsolucoes\includecomment{sol}\else\excludecomment{sol}\fi
+
+\pagestyle{fancy}\fancyhf{}
+\lhead{\footnotesize\disciplina}
+\rhead{\footnotesize List L05\ifsolucoes{} --- Solutions\fi}
+\cfoot{\footnotesize\thepage}
+\renewcommand{\headrulewidth}{0.3pt}
+\setlength{\headheight}{14pt}
+
+\setlist{topsep=2pt,itemsep=2pt}
+\newcounter{questao}
+\renewcommand{\theequation}{Q\thequestao.\arabic{equation}}
+
+% Question (automatic numbering; resets the equation counter)
+\newcommand{\questao}[1]{\refstepcounter{questao}\setcounter{equation}{0}\medskip\needspace{5\baselineskip}\noindent
+  \textbf{Question \thequestao.}~#1\par}
+% Source line that opens every real exercise
+\newcommand{\fonte}[1]{\par\noindent{\small\textit{Source:} #1}\par\smallskip}
+% Origin line that opens every original exercise (never a book source line)
+\newcommand{\origem}[1]{\par\noindent{\small\sloppy\textit{Origin:} #1\par}\smallskip}
+% What a statement refers to outside itself (figure, table, earlier problem, code)
+\newenvironment{refmaterial}{\par\smallskip\noindent\begingroup\small\textbf{Referenced material.}~}{\endgroup\par\smallskip}
+
+% Notation list that opens a solution
+\newenvironment{notacao}{\par\smallskip\noindent\textbf{Notation.}\begin{itemize}[leftmargin=1.4em,topsep=1pt,itemsep=0pt]\small}{\end{itemize}}
+\allowdisplaybreaks
+
+% Solving space in the blank list
+\newcommand{\resolespaco}{\ifsolucoes\else\par\textit{Solution:}\vspace{\espacoresol}\par\fi}
+
+% Solution step (use inside sol)
+\newcommand{\passo}[2]{\par\smallskip\noindent\textbf{Step --- #1.}~#2}
+\newcommand{\intuicao}[1]{\par\smallskip\noindent\textit{Intuition.}~#1}
+\newcommand{\refbib}[1]{\par\smallskip\noindent{\footnotesize\color{black!60}\textbf{Ref:} #1}}
+\newcommand{\resposta}[1]{\par\smallskip\noindent\textbf{Answer.}~#1}
+
+% Code
+\lstset{basicstyle=\ttfamily\small,columns=fullflexible,keepspaces=true,breaklines=true,
+  upquote=true,showstringspaces=false,frame=single,framerule=0.3pt,rulecolor=\color{black!30},
+  xleftmargin=0.5em,xrightmargin=0.5em,aboveskip=4pt,belowskip=4pt,
+  keywordstyle=\color{blue!55!black}\bfseries,commentstyle=\color{black!55}\itshape}
+\lstdefinelanguage{CSharp}[Sharp]{C}{morekeywords={var,readonly,record,init,nameof,unchecked,checked,stackalloc,ref,in,out,sealed,static,unsafe,fixed,where}}
+\lstdefinelanguage{asm}{morecomment=[l]{;},morecomment=[l]{\#},sensitive=false}
+
+% =============================================================================
+\begin{document}
+\begin{center}
+  {\Large\bfseries \disciplina}\\[2pt]
+  {\large Exercise list: \listatema}\ifsolucoes\\[2pt]\textit{Solutions}\fi
+\end{center}
+\vspace{2pt}
+\sloppy
+
+{\footnotesize\noindent\textbf{Instructions.} Scope: \texttt{rules/05\_branch-prediction.md} and the
+deck \texttt{Aula/class-05/class-05-branch-prediction.pdf}. Questions 1--5 are real textbook exercises:
+Bryant and O'Hallaron, \textit{Computer Systems: A Programmer's Perspective}, 3rd ed.\ (CS:APP),
+Hennessy and Patterson, \textit{Computer Architecture: A Quantitative Approach}, 6th ed.\ (H\&P), and
+Stallings, \textit{Computer Organization and Architecture}, 8th ed. Their statements are reproduced
+from the book PDFs; what a statement refers to follows it in a \emph{Referenced material} block.
+Questions 6--10 are original C\# exercises. \texttt{Listas/check/L05-check.py} reproduces the numbers;
+\texttt{Listas/check/L05/} holds the C program of Question 3 (gcc 15.2, MSYS2) and the C\# program of
+Questions 7, 9 and 10 (.NET 10), whose disassembly was printed with \texttt{DOTNET\_JitDisasm}. Show
+your steps.\par}
+
+\bigskip
+% ---------------------------------------------------------------- Q1
+\questao{Inferring the misprediction penalty (basic).}
+\fonte{Bryant and O'Hallaron, \textit{Computer Systems: A Programmer's Perspective}, 3rd ed.\ (2015),
+Ch.~3, \S3.6.6, Practice Problem 3.19, printed p.~252 [PDF p.~252]; solution in the book at the chapter
+end (pp.~368--369).}
+
+Running on a new processor model, our code required around 45 cycles when the branching pattern was
+random, and around 25 cycles when the pattern was highly predictable.
+\begin{enumerate}[label=\Alph*.]
+\item What is the approximate miss penalty?
+\item How many cycles would the function require when the branch is mispredicted?
+\end{enumerate}
+\begin{refmaterial}
+``Our code'' is the \texttt{absdiff} example of \S3.6.6 (compute \texttt{y-x} or \texttt{x-y} depending
+on \texttt{x < y}). The book: ``we found that the function requires around 8 clock cycles per call when
+the branching pattern is easily predictable, and around 17.50 clock cycles per call when the branching
+pattern is random. From this, we can infer that the branch misprediction penalty is around 19 clock
+cycles.'' Aside \emph{How did you determine this penalty?}: ``Assume the probability of misprediction is
+$p$, the time to execute the code without misprediction is $T_{OK}$, and the misprediction penalty is
+$T_{MP}$. Then the average time to execute the code as a function of $p$ is
+$T_{avg}(p)=(1-p)T_{OK}+p(T_{OK}+T_{MP})=T_{OK}+pT_{MP}$. We are given $T_{OK}$ and $T_{ran}$, the average
+time when $p=0.5$, and we want to determine $T_{MP}$. Substituting into the equation, we get
+$T_{ran}=T_{avg}(0.5)=T_{OK}+0.5T_{MP}$, and therefore $T_{MP}=2(T_{ran}-T_{OK})$. So, for $T_{OK}=8$ and
+$T_{ran}=17.5$, we get $T_{MP}=19$.''
+\end{refmaterial}
+\resolespaco
+\begin{sol}
+\begin{notacao}
+\item $T_{OK}=25$: cycles when predicted; $T_{ran}=45$: average at $p=0.5$; $T_{MP}$: penalty.
+\end{notacao}
+\passo{A}{$T_{MP}=2(T_{ran}-T_{OK})=2(45-25)=40$ cycles.}
+\passo{B}{A mispredicted call costs $T_{OK}+T_{MP}=25+40=65$ cycles.}
+\resposta{A: about 40 cycles. B: about 65 cycles (the book's solution). Fog's measured penalties on
+current cores (15--20 cycles) are smaller, but the method is the one to use with your own measurements:
+time the same code on sorted and on random data.}
+\refbib{CS:APP 3e \S3.6.6; \texttt{rules/05\_branch-prediction.md}, ``Expected cost''.}
+\end{sol}
+
+% ---------------------------------------------------------------- Q2
+\questao{A conditional move that implements a division (medium).}
+\fonte{Bryant and O'Hallaron, \textit{CS:APP}, 3rd ed.\ (2015), Ch.~3, \S3.6.6, Practice Problem 3.20,
+printed p.~255 [PDF p.~255]; solution in the book at the chapter end (p.~369).}
+
+In the following C function, we have left the definition of operation \texttt{OP} incomplete:
+\begin{lstlisting}[language=C]
+#define OP          /* Unknown operator */
+
+short arith(short x) {
+      return x OP 16;
+}
+\end{lstlisting}
+When compiled, \textsc{gcc} generates the following assembly code:
+\begin{lstlisting}[language=asm]
+   short arith(short x)
+   x in %rdi
+arith:
+   leaq    15(%rdi), %rbx
+   testq   %rdi, %rdi
+   cmovns  %rdi, %rbx
+   sarq    $4, %rbx
+   ret
+\end{lstlisting}
+\begin{enumerate}[label=\Alph*.]
+\item What operation is \texttt{OP}?
+\item Annotate the code to explain how it works.
+\end{enumerate}
+\begin{refmaterial}
+\S2.3.7: dividing a signed value by $2^k$ with an arithmetic right shift rounds toward $-\infty$; C
+division rounds toward zero, so for negative $x$ the compiler first adds the bias $2^k-1$:
+$x/2^k=(x+2^k-1)\gg k$ for $x<0$ and $x\gg k$ for $x\ge 0$. \texttt{cmovns} moves when the sign flag is
+clear (the tested value is nonnegative).
+\end{refmaterial}
+\resolespaco
+\begin{sol}
+\passo{A}{\texttt{OP} is \texttt{/}: the code is signed division by $16=2^4$ with the bias $2^4-1=15$.}
+\passo{B, annotation}{
+\begin{tabular}[t]{@{}ll@{}}
+\texttt{leaq 15(\%rdi), \%rbx} & $t\gets x+15$ (bias, needed if $x<0$)\\
+\texttt{testq \%rdi, \%rdi} & flags from $x$\\
+\texttt{cmovns \%rdi, \%rbx} & if $x\ge 0$: $t\gets x$\\
+\texttt{sarq \$4, \%rbx} & $t\gets t\gg 4=x/16$, rounded toward 0\\
+\end{tabular}\\
+Both candidates are computed and one is selected: there is no branch to predict, so the cost is the
+same for any sign pattern. As printed, the result is left in \texttt{\%rbx}, while x86-64 returns values
+in \texttt{\%rax}; read \texttt{\%rbx} as the result register (the book's own annotated solution uses the
+same listing).}
+\resposta{Division by 16; a \texttt{cmov} selects between $x+15$ and $x$ before the shift. The check
+script confirms $(x<0\,?\,x+15:x)\gg 4=x/16$ (truncated) for all 65,536 \texttt{short} values. The C\#
+JIT emits the same bias for \texttt{x / 16} on an \texttt{int} (unit 02).}
+\refbib{CS:APP 3e \S2.3.7, \S3.6.6; \texttt{rules/02\_data-representation.md}, ``Integer arithmetic'';
+\texttt{rules/05\_branch-prediction.md}, ``Conditional moves''.}
+\end{sol}
+
+% ---------------------------------------------------------------- Q3
+\questao{Branch-free merge (medium).}
+\fonte{Bryant and O'Hallaron, \textit{CS:APP}, 3rd ed.\ (2015), Ch.~5, \S5.11.2, Practice Problem 5.9,
+printed p.~589 [PDF p.~589]; solution in the book at the chapter end (pp.~612--613).}
+
+The traditional implementation of the merge step of mergesort requires three loops [98]:
+\begin{lstlisting}[language=C,numbers=left,numberstyle=\tiny]
+void merge(long src1[], long src2[], long dest[], long n) {
+    long i1 = 0;
+    long i2 = 0;
+    long id = 0;
+    while (i1 < n && i2 < n) {
+        if (src1[i1] < src2[i2])
+            dest[id++] = src1[i1++];
+        else
+            dest[id++] = src2[i2++];
+    }
+    while (i1 < n)
+        dest[id++] = src1[i1++];
+    while (i2 < n)
+        dest[id++] = src2[i2++];
+}
+\end{lstlisting}
+The branches caused by comparing variables \texttt{i1} and \texttt{i2} to \texttt{n} have good prediction
+performance---the only mispredictions occur when they first become false. The comparison between values
+\texttt{src1[i1]} and \texttt{src2[i2]} (line 6), on the other hand, is highly unpredictable for typical
+data. This comparison controls a conditional branch, yielding a CPE (where the number of elements is
+$2n$) of around 15.0 when run on random data.
+
+Rewrite the code so that the effect of the conditional statement in the first loop (lines 6--9) can be
+implemented with a conditional move.
+\resolespaco
+\begin{sol}
+\passo{1, idea}{Turn the control dependency into data: load both candidates, compute the comparison as a
+0/1 value, select the value, and advance both indices arithmetically.}
+\begin{lstlisting}[language=C]
+while (i1 < n && i2 < n) {
+    long v1 = src1[i1];
+    long v2 = src2[i2];
+    long take1 = v1 < v2;            /* 0 or 1 */
+    dest[id++] = take1 ? v1 : v2;    /* select: cmov */
+    i1 += take1;
+    i2 += 1 - take1;
+}
+\end{lstlisting}
+\passo{2, verification}{\sloppy Compiled with \texttt{gcc -O2} (MSYS2, 15.2) in
+\texttt{Listas/check/L05/\allowbreak merge.c}: on 20 random sorted pairs the rewrite produced exactly the
+book version's output (\texttt{L05 merge.c: all checks passed}). In \texttt{gcc -O2 -S} the book's loop
+keeps \texttt{cmpl \%eax, \%r11d; jl .L17} on the two values, while the rewritten loop has
+\texttt{cmovle} for the value, \texttt{setl}/\texttt{setge} for the two increments, and only the loop
+test \texttt{jg .L20} as a branch. (On Windows \texttt{long} is 32-bit, hence the \texttt{l} suffixes.)}
+\resposta{The loop above. The book's solution is the same code and reports a CPE of about 12.0 instead of
+15.0: the misprediction is gone, but the select and the index updates now sit on the loop-carried chain
+of \texttt{i1}/\texttt{i2}.}
+\refbib{CS:APP 3e \S5.11.2 ``Write Code Suitable for Implementation with Conditional Moves'';
+\texttt{rules/05\_branch-prediction.md}, ``Branch-free formulations''.}
+\end{sol}
+
+% ---------------------------------------------------------------- Q4
+\questao{What a branch-target buffer buys (medium).}
+\fonte{Hennessy and Patterson, \textit{Computer Architecture: A Quantitative Approach}, 6th ed.\ (2017),
+Ch.~3, Exercise 3.18, printed p.~278 [PDF p.~310]; no answer in the book; a solution is in the on-disk
+\textit{Solutions Manual} (Chapter 3 Solutions).}
+
+Suppose we have a deeply pipelined processor, for which we implement a branch-target buffer for the
+conditional branches only. Assume that the misprediction penalty is always four cycles and the buffer
+miss penalty is always three cycles. Assume a 90\% hit rate, 90\% accuracy, and 15\% branch frequency.
+How much faster is the processor with the branch-target buffer versus a processor that has a fixed
+two-cycle branch penalty? Assume a base clock cycle per instruction (CPI) without branch stalls of one.
+\resolespaco
+\begin{sol}
+\begin{notacao}
+\item Frequencies are per instruction; stalls are cycles per instruction added to the base CPI of 1.
+\end{notacao}
+\passo{1, without the BTB}{Every branch pays 2 cycles: stalls $=0.15\times 2=0.30$, CPI $=1.30$.}
+\passo{2, with the BTB}{
+\begin{tabular}[t]{@{}lll@{}}
+BTB miss & $0.15\times 0.10=0.015$ & penalty 3\\
+hit, correct & $0.15\times 0.90\times 0.90=0.1215$ & penalty 0\\
+hit, incorrect & $0.15\times 0.90\times 0.10=0.0135$ & penalty 4\\
+\end{tabular}\\
+Stalls $=0.015\times 3+0.0135\times 4=0.045+0.054=0.099$, CPI $=1.099$.}
+\passo{3, speedup}{\begin{equation}
+S=\frac{1.30}{1.099}\approx 1.18.
+\end{equation}}
+\resposta{About $1.18\times$ faster. The Solutions Manual gets the same table and rounds to
+``1.2''; its denominator is printed as $1.0+0.097$, a rounding slip: the stalls are exactly $0.099$
+($1.30/1.097\approx 1.185$ against $1.30/1.099\approx 1.183$, the same to two digits).}
+\intuicao{The predictor pays off because the expected penalty per branch drops from 2 to
+$0.099/0.15=0.66$ cycles. In software terms: a well-predicted branch is almost free, a frequently
+mispredicted one is not (Question 6).}
+\refbib{H\&P 6e \S3.9 (branch-target buffers); \texttt{rules/05\_branch-prediction.md}, ``Predictors''.}
+\end{sol}
+
+% ---------------------------------------------------------------- Q5
+\questao{How often does a branch go to its target? (basic).}
+\fonte{Stallings, \textit{Computer Organization and Architecture: Designing for Performance}, 8th ed.\
+(2010), Ch.~12, Problem 12.16 and Table 12.5, printed p.~479 [PDF p.~502]; no answer given (no
+solutions manual on disk).}
+
+Table 12.5 summarizes statistics from [MACD84] concerning branch behavior for various classes of
+applications. With the exception of type 1 branch behavior, there is no noticeable difference among the
+application classes. Determine the fraction of all branches that go to the branch target address for the
+scientific environment. Repeat for commercial and systems environments.
+\begin{refmaterial}
+Table 12.5, Branch Behavior in Sample Applications:
+\begin{center}\small
+\begin{tabular}{lccc}
+\toprule
+\multicolumn{4}{l}{\textbf{Occurrence of branch classes:}}\\
+Type 1: Branch & 72.5\% & & \\
+Type 2: Loop control & 9.8\% & & \\
+Type 3: Procedure call, return & 17.7\% & & \\
+\midrule
+\textbf{Type 1 branch: where it goes} & \textbf{Scientific} & \textbf{Commercial} & \textbf{Systems}\\
+Unconditional---100\% go to target & 20\% & 40\% & 35\%\\
+Conditional---went to target & 43.2\% & 24.3\% & 32.5\%\\
+Conditional---did not go to target (inline) & 36.8\% & 35.7\% & 32.5\%\\
+\midrule
+\multicolumn{4}{l}{\textbf{Type 2 branch (all environments)}}\\
+That go to target & 91\% & & \\
+That go inline & 9\% & & \\
+\midrule
+\multicolumn{4}{l}{\textbf{Type 3 branch}}\\
+100\% go to target & & & \\
+\bottomrule
+\end{tabular}
+\end{center}
+\end{refmaterial}
+\resolespaco
+\begin{sol}
+\begin{notacao}
+\item $u_e$, $c_e$: fractions of type 1 branches that are unconditional, conditional-taken in
+environment $e$.
+\end{notacao}
+\passo{1, formula}{$P(\text{target})=0.725\,(u_e+c_e)+0.098\times 0.91+0.177\times 1
+=0.725\,(u_e+c_e)+0.26618$.}
+\passo{2, the three environments}{Scientific: $0.725\times 0.632+0.26618=0.7244$. Commercial:
+$0.725\times 0.643+0.26618=0.7324$. Systems: $0.725\times 0.675+0.26618=0.7556$.}
+\resposta{About 72.4\% (scientific), 73.2\% (commercial), 75.6\% (systems). Roughly three branches in
+four are taken, which is why a static ``predict not taken'' rule is poor and why the BTB must supply
+targets.}
+\refbib{Stallings 8e \S12.4 (dealing with branches); \texttt{rules/05\_branch-prediction.md},
+``Predictors''.}
+\end{sol}
+
+% ---------------------------------------------------------------- Q6
+\questao{What a random branch costs per element (basic).}
+\origem{original exercise on the expected cost of mispredictions, built on
+\texttt{rules/05\_branch-prediction.md}, ``Why prediction exists'' and ``Expected cost'' (self-check
+question 1); deck class 05, slide ``Cost model and worked example''; Fog, \textit{The microarchitecture of
+Intel, AMD and VIA CPUs}, \S3.8 and \S3.13.}
+
+The lab sums the elements $\ge 128$ of a \texttt{byte[]} of $n=2^{20}$ values with a branch. Assume a
+misprediction penalty $P=17$ cycles (inside Fog's 15--20 for recent Intel cores) and a clock of 4.0 GHz.
+\begin{enumerate}[label=(\alph*)]
+\item On uniform random bytes, what is the misprediction rate $p$, and how many extra cycles, extra ns per
+element and extra milliseconds does the loop pay?
+\item After \texttt{Array.Sort}, what is $p$ approximately? Why?
+\item If the branchy loop otherwise runs at about 1 cycle per element, what fraction of its random-data
+time is misprediction?
+\item With $p=1\%$ instead, what is the extra time?
+\end{enumerate}
+\resolespaco
+\begin{sol}
+\begin{notacao}
+\item Extra cycles $\approx n\,p\,P$; extra time $=n\,p\,P/f$ with $f=4.0\times 10^9$ Hz.
+\end{notacao}
+\passo{a}{Bytes $\ge 128$ have probability exactly $1/2$ and are independent, so no history helps:
+$p\approx 0.5$. Extra cycles $=2^{20}\times 0.5\times 17=8{,}912{,}896$, i.e.\ $8.5$ cycles $=2.125$ ns per
+element, $2.23$ ms in total.}
+\passo{b}{Sorted, the condition is false for the first half and true for the second: one switch point,
+so a few mispredictions in $2^{20}$ branches: $p\approx 0$.}
+\passo{c}{Per element about $1+8.5=9.5$ cycles, of which $8.5/9.5\approx 89\%$ is misprediction.}
+\passo{d}{$2^{20}\times 0.01\times 17/(4\times 10^9)=44.6\,\mu$s.}
+\resposta{(a) $p\approx 0.5$; 8.5 cycles, 2.1 ns per element, about 2.2 ms. (b) $p\approx 0$. (c) about
+90\% of the time. (d) about $45\,\mu$s.}
+\refbib{\texttt{rules/05\_branch-prediction.md}, ``Expected cost''; Fog MA \S3.}
+\end{sol}
+
+% ---------------------------------------------------------------- Q7
+\questao{A branch-free mask: when is it correct? (medium).}
+\origem{original exercise on branch-free formulations, built on \texttt{rules/05\_branch-prediction.md},
+``Branch-free formulations'' and ``Code patterns'' (self-check question 5); deck class 05, slide
+``Branch-free C\#''. Program run in \texttt{Listas/check/L05/}.}
+
+\begin{lstlisting}[language=CSharp]
+static long BranchFree(byte[] d)
+{
+    long sum = 0;
+    foreach (byte b in d) { int mask = (127 - b) >> 31; sum += b & mask; }
+    return sum;
+}
+\end{lstlisting}
+\begin{enumerate}[label=(\alph*)]
+\item Show that \texttt{mask} is $-1$ when $b\ge 128$ and $0$ otherwise, for every byte.
+\item The same code is reused for an \texttt{int} parameter \texttt{x}. Give an input for which the mask
+is wrong, and the exact range of inputs that fail.
+\item How do you test that \texttt{Branchy}, \texttt{BranchFree} and \texttt{Ternary} compute the same
+thing, and why test on both random and sorted data?
+\end{enumerate}
+\resolespaco
+\begin{sol}
+\passo{a}{For $b\in[0,255]$, $127-b\in[-128,127]$: no overflow. It is negative exactly when $b\ge 128$,
+and \texttt{>> 31} on an \texttt{int} copies the sign bit into all 32 bits: $-1$ (all ones) or $0$. Then
+\texttt{b \& -1} $=b$ and \texttt{b \& 0} $=0$. The program checks all 256 values.}
+\passo{b}{$127-x$ overflows when $127-x>2^{31}-1$, i.e.\ $x\le 127-(2^{31}-1)-1=-2{,}147{,}483{,}521$. Then
+it wraps to a negative number and the mask says ``$x\ge 128$''. Example observed in the program: for
+$x=$ \texttt{int.MinValue}, $127-x$ wraps to $-2{,}147{,}483{,}521$ and \texttt{mask = -1}.}
+\passo{c}{Assert equality of the three results in \texttt{[GlobalSetup]} or a test. The program got
+100,281,218 from all three on $2^{20}$ random bytes (seed 42) and the same value after sorting. Random
+data exercise both outcomes in an unpredictable order; sorted data check that a correct but
+prediction-friendly input gives the same answer (and is the input on which the branchy version should
+become as fast as the branch-free one).}
+\resposta{(a) $127-b$ never overflows for bytes and its sign is the condition. (b) Fails for
+$x\le -2{,}147{,}483{,}521$, e.g.\ \texttt{int.MinValue}. (c) Assert equal sums on random and sorted
+data.}
+\refbib{\texttt{rules/05\_branch-prediction.md}, ``Branch-free formulations'', ``Code patterns'';
+\texttt{rules/02\_data-representation.md}, ``Integer arithmetic''.}
+\end{sol}
+
+% ---------------------------------------------------------------- Q8
+\questao{When a conditional move loses (medium).}
+\origem{original exercise on the trade-off between branches and conditional moves, built on
+\texttt{rules/05\_branch-prediction.md}, ``Conditional moves'' and pitfalls (self-check question 3);
+deck class 05, slide ``When is branch-free better?''; CS:APP 3e \S3.6.6 and \S5.11.2.}
+
+For each case, say whether a \texttt{cmov}/branch-free version is likely to beat a branch, and why.
+\begin{enumerate}[label=(\alph*)]
+\item \texttt{if (x < lo) x = lo;} in a loop where \texttt{x} is below \texttt{lo} in 0.1\% of the
+iterations, randomly.
+\item \texttt{best = a[i] > best ? a[i] : best;} (a running maximum) over random data.
+\item \texttt{v = cond ? Expensive(x) : 0;} with an unpredictable \texttt{cond} true 5\% of the time.
+\item \texttt{node = key < node.Key ? node.Left : node.Right;} in a binary-tree search.
+\end{enumerate}
+\resolespaco
+\begin{sol}
+\passo{a}{Branch. $p\approx 0.001$: expected cost $0.001\times 17\approx 0.02$ cycles per iteration,
+while a \texttt{cmov} adds work every time. Prediction already makes the branch almost free.}
+\passo{b}{Usually the branch. On random data the running maximum changes rarely (about $\ln n$ times
+in $n$ elements), so the branch is well predicted. A \texttt{cmov} puts the select on the loop-carried
+chain of \texttt{best}: each iteration waits for compare + select (about 2 cycles of latency), whereas
+with a predicted branch the chain is broken by speculation. On \emph{increasing-then-random} or
+alternating data the answer flips.}
+\passo{c}{Branch. A \texttt{cmov} requires computing both operands, i.e.\ calling \texttt{Expensive}
+every time; the branch pays $\approx 0.05\times$ penalty but skips 95\% of the work.}
+\passo{d}{It depends, and it is the classic case for branch-free search. The direction is unpredictable
+(about 50/50), so the branch mispredicts often; but with a \texttt{cmov} the next load address depends on
+the select, so each level waits for the load and compare (no speculation into the next node). For trees
+that do not fit in cache the load latency dominates either way, and a branch's speculation can at least
+prefetch one path. Measure both.}
+\resposta{(a) branch; (b) usually branch (the select lengthens the chain); (c) branch (both sides would
+run); (d) measure: unpredictable, but the select serializes dependent loads.}
+\refbib{\texttt{rules/05\_branch-prediction.md}, ``Conditional moves'', pitfalls;
+\texttt{rules/04\_pipelines-ilp.md}, ``Two bounds''; CS:APP 3e \S3.6.6.}
+\end{sol}
+
+% ---------------------------------------------------------------- Q9
+\questao{Exceptions are not control flow (medium).}
+\origem{original exercise on exceptions on the hot path, built on \texttt{rules/05\_branch-prediction.md},
+``Exceptions'' and ``Code patterns'' (self-check question 7); deck class 05, slide ``Exceptions are not
+control flow''; Richter 4e ch.~20. Program run in \texttt{Listas/check/L05/}.}
+
+A log parser reads integers; about 40\% of the fields are malformed.
+\begin{lstlisting}[language=CSharp]
+foreach (string s in fields)
+{
+    try { sum += int.Parse(s); }
+    catch (FormatException) { errors++; }
+    catch (OverflowException) { errors++; }
+}
+\end{lstlisting}
+\begin{enumerate}[label=(\alph*)]
+\item Why is this slow when errors are common, and nearly free when they are rare?
+\item Rewrite it with \texttt{TryParse}. For the inputs \texttt{"12", "x7", "40", "", "-3",
+"9999999999", "5"}, what are \texttt{sum} and \texttt{errors} in both versions?
+\item The method below must stay small and inlinable. Why is the \texttt{throw} moved into a separate
+method, and what does \texttt{[DoesNotReturn]} tell the compiler?
+\end{enumerate}
+\begin{lstlisting}[language=CSharp]
+static int Doubled(int x) { if (x < 0) ThrowNegative(x); return x * 2; }
+[DoesNotReturn] static void ThrowNegative(int x) =>
+    throw new ArgumentOutOfRangeException(nameof(x), x, null);
+\end{lstlisting}
+\resolespaco
+\begin{sol}
+\passo{a}{A \texttt{try} block costs nothing when nothing is thrown: the runtime uses tables, not
+instructions on the normal path. A \texttt{throw} allocates the exception, captures a stack trace and
+unwinds in two passes through the runtime: thousands of times the cost of a failed parse. With 40\%
+errors the loop is dominated by throwing.}
+\passo{b}{The rewrite, built and run in the check program:}
+\begin{lstlisting}[language=CSharp]
+foreach (string s in fields)
+{
+    if (int.TryParse(s, out int v)) sum += v; else errors++;
+}
+\end{lstlisting}
+\noindent Both versions gave \texttt{sum} $=12+40-3+5=54$ and \texttt{errors} $=3$ (\texttt{"x7"} and
+\texttt{""} are format errors; \texttt{"9999999999"} overflows \texttt{int}).
+\passo{c}{A method containing a \texttt{throw} is a poor inlining candidate (larger body, exception
+setup), so the cold code is moved out and \texttt{Doubled} stays a compare, a call on the cold path and a
+shift. \texttt{[DoesNotReturn]} tells the compiler's flow analysis that the call never returns (nullable
+analysis, definite assignment); the JIT already treats blocks that end in a call to a throwing helper as
+cold and lays them out of line. The program checks \texttt{Doubled(21) == 42} and that
+\texttt{Doubled(-1)} throws \texttt{ArgumentOutOfRangeException}.}
+\resposta{(a) Throwing is very expensive, \texttt{try} is free. (b) \texttt{TryParse}; both give sum 54,
+3 errors. (c) To keep the hot method small and inlinable, with the cold path out of line.}
+\refbib{\texttt{rules/05\_branch-prediction.md}, ``Exceptions'', ``Block layout and PGO''; Richter 4e
+ch.~20; Watson 2e ch.~5; \texttt{rules/03\_machine-code-jit.md}, ``Inlining''.}
+\end{sol}
+
+% ---------------------------------------------------------------- Q10
+\questao{Did the JIT emit \texttt{cmov}? Read the disassembly (hard).}
+\origem{original exercise on if-conversion in RyuJIT, built on \texttt{rules/05\_branch-prediction.md},
+``Conditional moves'' and pitfalls (self-check question 4); deck class 05, slide ``Machine level:
+conditional jump vs.\ conditional move''. Listings from .NET 10, x64, \texttt{DOTNET\_TieredCompilation=0}
+(FullOpts), run in \texttt{Listas/check/L05/}.}
+
+\begin{lstlisting}[language=CSharp]
+static long Ternary(byte[] d) { long sum = 0; foreach (byte b in d) sum += b >= 128 ? b : 0; return sum; }
+static int MaxOf(int x, int y) => x > y ? x : y;
+\end{lstlisting}
+The JIT printed (loop body of \texttt{Ternary}, then all of \texttt{MaxOf}):
+\begin{lstlisting}[language=asm]
+G_M000_IG03:                          ; Ternary
+       movzx    r10, byte  ptr [rcx+rdx+0x10]
+       cmp      r10d, 128
+       jl       SHORT G_M000_IG05
+G_M000_IG04:
+       jmp      SHORT G_M000_IG06
+G_M000_IG05:
+       xor      r10d, r10d
+G_M000_IG06:
+       movsxd   r10, r10d
+       add      rax, r10
+       inc      edx
+       cmp      r8d, edx
+       jg       SHORT G_M000_IG03
+
+G_M000_IG02:                          ; MaxOf
+       cmp      ecx, edx
+       mov      eax, edx
+       cmovg    eax, ecx
+       ret
+\end{lstlisting}
+\begin{enumerate}[label=(\alph*)]
+\item Which of the two was if-converted? Point to the instruction that decides it.
+\item What will \texttt{Ternary} cost on random bytes compared with the mask version of Question 7, whose
+loop body is \texttt{neg/add/sar/and} with no conditional jump?
+\item Which DOTNET environment variables produce such listings, and why read the Tier1 or FullOpts
+listing rather than Tier0?
+\end{enumerate}
+\resolespaco
+\begin{sol}
+\passo{a}{\texttt{MaxOf} was if-converted: \texttt{cmovg eax, ecx} selects $x$ when $x>y$, with no jump.
+\texttt{Ternary} was not: \texttt{cmp r10d, 128; jl} is a data-dependent conditional jump inside the
+loop. Even this simple ternary stayed a branch because it sits in a loop body (the rule file warns that
+loops and complex conditions may stay as branches).}
+\passo{b}{On random bytes the \texttt{jl} mispredicts about half the time, so \texttt{Ternary} behaves
+like \texttt{Branchy}: about $P/2\approx 8$--$10$ extra cycles per element (Question 6). The mask version
+has a fixed cost of a few ALU instructions per element and no misprediction; on sorted data the branchy
+versions catch up. Only a measurement on your machine gives the ratio.}
+\passo{c}{\texttt{DOTNET\_JitDisasm="Ternary MaxOf"} (wildcards allowed, e.g.\ \texttt{"*Ternary*"}
+for local functions), optionally \texttt{DOTNET\_JitStdOutFile} to save it; BDN's
+\texttt{[DisassemblyDiagnoser]} does the same inside a benchmark. Tier0 code is unoptimized and is
+replaced after warm-up, so conclusions about if-conversion must come from the Tier1 (or, with
+\texttt{DOTNET\_TieredCompilation=0}, FullOpts) listing, the code that runs in steady state.}
+\resposta{(a) Only \texttt{MaxOf} (\texttt{cmovg}); \texttt{Ternary} keeps \texttt{jl}. (b) It pays the
+misprediction penalty on random data; the mask version does not. (c) \texttt{DOTNET\_JitDisasm} (+
+\texttt{DOTNET\_JitStdOutFile}); read the optimized tier.}
+\refbib{\texttt{rules/05\_branch-prediction.md}, ``Conditional moves'', pitfalls;
+\texttt{rules/03\_machine-code-jit.md}, ``Reading tools''.}
+\end{sol}
+
+\end{document}

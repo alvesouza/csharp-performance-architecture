@@ -1,0 +1,239 @@
+Class 13. The operating system, input and output, and async. A narrated script for listening.
+
+How to listen.
+
+This is the listening version of class 13 of the course on efficient C sharp and dot net through computer architecture. It carries the content of the slides and the unit rules file. Code is never read aloud: you hear what each routine takes, what it does step by step, and the trap that breaks it. Tables become spoken lists. Input and output is often shortened to I O.
+
+There are seven teaching parts: user mode, kernel mode and system calls, with exceptional control flow; threads, scheduling and context switches; the three I O models and the anatomy of an awaited socket read; what the compiler makes of an async method, value tasks and pooling; thread-pool starvation; pipelines and async streams; and files, the page cache and random access, with the lab. Then come pitfalls, a spoken formula sheet, the implementation patterns, the reading route, a self-test with pauses, a glossary, and the whole topic in five lines.
+
+The course rule: every change is measured — requests per second, allocations per request, thread-pool counters — against the first version, with the operating system recorded.
+
+Part one. Where this sits, and system calls.
+
+Class 12 was about threads that compute. This class is about threads that wait: system calls, context switches, how the operating system reports I O completion, and how async and await, value tasks and pipelines map onto it. Class 14 is the capstone: AOT, startup and profiling.
+
+Model courses: Carnegie Mellon 15-213 lecture 16, Processes, lecture 17, Exceptional Control Flow, lecture 18, System-Level I O and File Systems, and lectures 19 and 20, Network Programming one and two; Cornell CS 3410 weeks 10 and 11, Processes and System calls; and the Harvard CS 61 kernel unit, WeensyOS, process control, and the Shell problem set.
+
+By the end you can explain what a system call and a context switch cost, directly and indirectly; compare blocking, readiness-based and completion-based I O; trace an await on a socket read from the operating system's completion back to your continuation; say where an async method allocates and when a value task removes the allocation; detect and fix thread-pool starvation caused by sync-over-async; and parse a byte stream with pipelines and stream results with async enumerables.
+
+Exceptional control flow, CS APP chapter 8. Exceptions transfer control to the kernel, and there are four kinds. Interrupts are asynchronous, from devices: a network card finishing a receive, a timer. Traps are intentional: system calls, such as the read behind a stream read. Faults are recoverable errors: a page fault on first touch of fresh memory, from class 08. Aborts are unrecoverable: a hardware error that kills the process.
+
+Picture two bands: user mode above, kernel mode below. A line of user work runs, then a syscall arrow drops into kernel mode, kernel work runs, and a return arrow climbs back to user mode, where user work continues.
+
+A system call is a controlled exception into the kernel: save state, switch privilege, run kernel code, return. The direct cost is the mode switch and the kernel work; it costs far more than a function call. The indirect cost is that kernel code and data evict your cache lines and TLB entries, and side-channel security mitigations raised the cost further. Interrupts take the same path without being asked.
+
+The key idea: batch work per system call. One read of 64 kibibytes beats 64 reads of 1 kibibyte. Buffered streams, pipelines and vectored I O exist for this reason.
+
+Checklist for part one. Classify interrupt, trap, fault and abort, with an example each. State the direct and indirect costs of a system call.
+
+Part two. Threads, scheduling, context switches.
+
+A process is an address space plus threads, as Tanenbaum chapter 2 describes. The scheduler time-slices runnable threads over cores. Picture three thread states. Ready goes to running when scheduled. Running goes back to ready when preempted. Running goes to blocked when it waits for I O. Blocked goes to ready when the I O is done.
+
+A context switch saves one thread's registers and stack pointer and loads another's; between processes it also switches page tables, as in class 08. The indirect cost: the new thread finds caches, the TLB and branch predictors full of someone else's state. That is why a context switch costs more than the register save and restore itself. And each operating system thread reserves stack memory and a kernel object, so thousands of blocked threads are expensive to hold and to schedule.
+
+The key idea: a thread blocked on I O does no work but still costs memory and scheduling. Async frees the thread while the device works.
+
+Checklist for part two. Recite the state transitions. Explain the indirect cost of a context switch.
+
+Part three. The I O path, the three I O models, and an awaited socket read.
+
+The I O path, CS APP chapter 10 and Tanenbaum chapter 5. Read and write copy between user buffers and the kernel's page cache. The device works in blocks, and the kernel reads ahead on sequential access. Small unbuffered reads pay one system call each, so buffer in user space — CS APP's RIO package, or dot net's file stream and buffered stream — and read in large chunks. Short counts are normal and must be looped on: a stream read may return fewer bytes than asked, so use read-exactly or read-at-least when you need a full count.
+
+The three models, each with how the program learns about data, and examples.
+
+Blocking: the call returns when data is there, and the thread sleeps meanwhile. Examples: the read system call, and the stream read method. One thread per in-flight operation.
+
+Readiness: "this socket is ready now", then a non-blocking call copies the data. Examples: epoll on Linux, kqueue on BSD and macOS.
+
+Completion: "your operation finished, and the data is in your buffer". Examples: Windows IO completion ports, IOCP, and Linux io uring.
+
+Dot net sockets use IOCP on Windows, epoll on Linux and kqueue on macOS, behind the same socket and network stream API. With completion I O, the buffer is owned by the operating system until completion, so it must not move: pinned, or from the pinned object heap of class 09. Regular files are always "ready" to epoll, so readiness does not help for disk files; async file I O on Linux and other Unix-like systems is performed by blocking calls on thread-pool threads. Async does not make one operation faster; it lets few threads serve many concurrent operations.
+
+The anatomy of an awaited socket receive, in six steps.
+
+Step one: a pool thread calls receive-async.
+
+Step two: the operating system starts the receive, and there is no data yet.
+
+Step three: the method returns an incomplete task, and the thread goes back to the pool.
+
+Step four: data arrives; the network card raises an interrupt; the operating system completes the I O.
+
+Step five: the IOCP or epoll thread sees the event.
+
+Step six: the continuation is queued, and a pool thread runs the rest of the method.
+
+Between steps three and six, no thread is blocked on this operation. That is the scalability win of async. If data is already buffered at step two, the operation completes synchronously and steps three to six disappear — the case value tasks optimize.
+
+Checklist for part three. Contrast readiness and completion, and say what dot net does on Linux for sockets and for files. Recite the six steps and say where no thread is blocked.
+
+Part four. What the compiler makes of an async method, value tasks, and pooling. Richter chapter 28; Watson chapter 4.
+
+The example method counts bytes from a stream into a memory buffer: start a total at zero; loop, awaiting a read into the buffer, while the count read is greater than zero, adding it to the total; return the total. Each await is a possible suspension.
+
+The compiler emits a state machine struct implementing the async-state-machine interface, with fields for the stream, the buffer, the total, the count, the state number and the awaiter. Its move-next method is a switch on the state.
+
+If every await completes synchronously, the method runs straight through on the caller's stack with no state-machine allocation; only the returned task of int may be allocated, and it is cached for some common values.
+
+At the first await that must suspend, the state machine is boxed to the heap, together with its builder, the task it will complete, and the captured execution context. The continuation is queued when the awaited operation completes. Cost per suspended call: at least one allocation plus scheduling.
+
+Runtime async. In dot net 11 the runtime itself, not the compiler, can implement suspension, aiming to cut the allocation and overhead of suspended calls, per Stephen Toub's dot net 11 post and the Book of the Runtime's runtime-async code generation document. This course targets dot net 10; treat runtime async as evolving, its details and defaults subject to change, and state the runtime version with every lab result.
+
+Value tasks. A value task is a struct that wraps either a result, for synchronous completion with no allocation, or a task, or a value-task source.
+
+The slide's routine reads a byte. If the position is less than the buffered length, return a new value task holding the buffered byte at the position, and advance the position: the common case, no allocation. Otherwise call a private async refill method: await a read from the stream into the buffer, setting the length; if the length is zero, throw an end-of-stream exception; set the position to 1 and return the first byte. That is the rare case that goes to the operating system.
+
+The rules file's version is a read into a memory destination: if bytes are buffered, copy the smaller of the buffered length and the destination length into the destination, slice the buffered region past them, and return a value task of that count; otherwise call a pooled async method that awaits the inner stream's read into storage, without capturing context, sets the buffered region to what was read, and recurses into the read.
+
+The four usage rules, each preventing a bug. Await it once: a second await can observe a recycled source. Never await it concurrently: two waiters on one reusable source corrupt each other. Never read its result, or get-awaiter get-result, before it completes: a value task is not a blocking handle. And if you need any of those, call as-task once and use the task. Also, never store a value task in a field for later, and do not return a value task from methods that almost always suspend, since there is no gain over a task.
+
+Pooling the asynchronous path too. The pooling async value-task method builder, since dot net 6, applied through the async-method-builder attribute, reuses state-machine boxes from a pool instead of allocating one per suspension. The slide's example is a receive-message method that awaits a socket receive into a buffer and decodes the received bytes. The library does the same internally through value-task sources: the socket's receive into memory returns a value task backed by a reusable object, built on the manual-reset value-task source core, one object per connection. Pooling costs bookkeeping and only pays off on hot, frequently suspending methods: benchmark with the memory diagnoser before and after.
+
+Contexts. Await captures the current synchronization context or task scheduler and resumes on it. Configure-await false resumes on any pool thread, avoiding a post, and the classic UI or legacy ASP.NET deadlock. Use it in library code used by UI apps. ASP.NET Core has no synchronization context, so adding it there does not change throughput.
+
+Checklist for part four. Say when an async method allocates and what exactly is allocated at the first incomplete await. State the four value-task rules and the bug each prevents. Say when pooling pays.
+
+Part five. Thread-pool starvation.
+
+Picture four pool threads, each blocked on result. Beside them, a growing work queue: the continuations that would unblock them wait there.
+
+Work items run on a pool of worker threads. The pool adds threads with a hill-climbing heuristic and injects new ones only slowly when all are blocked. Sync-over-async — result, wait, or get-awaiter get-result on a pending task — blocks a pool thread until an I O completes. But the completion's continuation needs a pool thread too. Under load, the queue grows faster than threads arrive: latency explodes while CPU stays low. That is why it can starve even with idle cores: the cores are free, but the pool will not create threads fast enough, and every existing thread is parked waiting.
+
+The slide's example is a minimal-API endpoint for a user by id. The bad version calls the database's get-user-async and takes its result, blocking. The good version is an async lambda that awaits it. The rules file's version: getting a string from an HTTP client and taking the result starves the pool; the fix is async all the way up, awaiting it with configure-await false.
+
+Two more traps. Wrapping synchronous I O in task-run to "make it async" just moves the blocking to a different thread. And async void outside event handlers: exceptions crash the process, and callers cannot await it.
+
+The symptoms in dotnet-counters, monitoring the System Runtime counters: thread-pool queue length climbing, thread count creeping up steadily, and low CPU.
+
+Checklist for part five. Explain step by step how result in a request handler starves the pool. Name the three counter symptoms.
+
+Part six. Pipelines and async streams.
+
+Picture a socket or stream on the left. A pipe writer fills pooled segments. The segments form a chain. A pipe reader on the right exposes them as a read-only sequence of bytes. A dashed arrow runs back from reader to writer: advance-to, with consumed and examined, frees segments and applies backpressure.
+
+Pipelines solve the classic stream-parsing chores: growing buffers, messages split across reads, copying leftovers, and backpressure. Buffers come from a pool. Read-async returns a read-only sequence of bytes, possibly several segments, that you parse in place. Then you call advance-to with two positions. Data before consumed is released. Data up to examined will not wake you again until more arrives beyond it. No per-message allocation, and natural backpressure. Kestrel, the ASP.NET Core server, is built on pipelines, and the pipe reader's create method adapts any stream.
+
+The worked example: a line protocol. The process-lines routine takes a stream and a cancellation token and creates a pipe reader over the stream. Loop: await a read, getting a result and its buffer. While a try-read-line helper finds a line in the buffer, handle the line, parsing it in place. Then advance the reader to the buffer's start as consumed and the buffer's end as examined. If the result says the stream is completed, break. After the loop, complete the reader.
+
+The try-read-line helper takes the buffer by reference. Find the position of the newline byte. If there is none, output an empty line and return false. Otherwise the line is the slice from the start up to the newline, and the buffer becomes the slice starting one position after the newline. Return true.
+
+After the inner loop, the buffer's start marks what was consumed: the complete lines. The buffer's end says everything was examined, so an incomplete last line waits for more data instead of spinning. Two mistakes to avoid. Set examined too early, before the end, and the reader wakes again with no new data and spins. Set consumed too late — for example, advancing to the buffer's end as consumed when the last line is incomplete — and the partial message is lost.
+
+The rules file's echo server does the same over a network stream that owns the socket, with a pipe reader and a pipe writer: for each complete line, write each of its segments to the writer, then write a newline UTF-8 literal; after the inner loop, await a flush; advance the reader, keeping the partial line; and at the end complete both the reader and the writer. No per-line allocation. The contrast is a stream reader's read-line-async loop that allocates a string per line in a server hot path, or converting every byte buffer to a string to parse it.
+
+Async streams. The read-records routine is an async iterator of log records: it takes a path and a cancellation token marked for the enumerator, opens a stream reader, and loops awaiting read-line-async until it returns null; for each line that parses as a log record, it yields the record, one at a time. The caller loops with await-foreach over the records of app dot log, with cancellation, aggregating each one. Memory stays proportional to one record, not to the file, and the consumer starts before the producer finishes. The enumerator is itself an async state machine, so the per-item cost is small but not zero. For bulk throughput, process in batches or with pipelines; a channel reader's read-all-async gives the same shape between stages.
+
+Checklist for part six. Explain consumed and examined, and what goes wrong if examined is too early or consumed too late. Describe try-read-line. Say when async streams are the right shape.
+
+Part seven. Files, the page cache, random access, and the lab.
+
+Reads and writes normally go through the operating system's page cache, so a second read of the same file is a memory copy, not a disk access. Benchmarks must say whether the cache was warm; that is why a file benchmark can be off by orders of magnitude between two runs.
+
+The file stream adds its own user-space buffer, with a buffer-size option; a large buffer size or your own large reads cut system calls. Tiny buffers and per-byte calls are a pitfall, and so is reading a multi-gigabyte file whole into one string.
+
+Random access, since dot net 6, reads and writes at an explicit file offset through a file handle: no shared file position, so it is thread-safe for parallel reads of one file, with no file-stream buffering. The rules file's routine: open a handle for reading, shared read, with the asynchronous file option; allocate a 64-kibibyte block; and await a random-access read into it at file offset 2 to the 20, which is 1 mebibyte. The asynchronous option gives truly asynchronous I O on Windows; on Linux, file async work runs on pool threads.
+
+Memory-mapped files map the page cache into your address space, as in class 08: no copy, but page faults on first touch.
+
+The key idea: for files, the biggest wins are usually fewer, larger reads and parsing bytes in place — not async for its own sake.
+
+The lab: lab 13 under Labs. A TCP line-echo server, first with a stream reader and sync-over-async, then with pipelines and value tasks. Load it with a client generator: many connections, many lines each. Measure requests per second at the client; the thread-pool queue length and thread count in dotnet-counters; and allocations per request, as the allocation rate divided by the request rate, or from a trace. Targets: zero thread-pool starvation, with the queue length staying near zero; at least 2 times the requests per second; and at least 80 per cent fewer bytes allocated per request than the first version. Record the CPU, the operating system — which decides the IOCP or epoll path — and whether client and server ran on the same machine.
+
+Checklist for part seven. Explain the page cache's effect on benchmarks. Describe random access and why it is thread-safe. State the lab targets.
+
+Pitfalls. The error, then the correction.
+
+The error is result or wait on a pool thread, in request handlers or parallel loop bodies. The correction: async all the way up.
+
+The error is task-run around synchronous I O. The correction: real async I O; task-run just moves the blocking.
+
+The error is async void outside event handlers. The correction: return a task.
+
+The error is awaiting a value task twice, or storing it for later. The correction: await once, or call as-task.
+
+The error is returning value tasks from methods that almost always suspend. The correction: plain task.
+
+The error is tiny reads and writes, one system call each. The correction: buffer, or use pipelines.
+
+The error is ignoring short reads. The correction: loop, or use read-exactly or read-at-least.
+
+The error is advancing a pipe reader to the end as consumed with an incomplete last line. The correction: consumed at the start of the leftover, examined at the end.
+
+The error is a string per line in a server hot path. The correction: parse bytes in place.
+
+The error is forgetting configure-await false in libraries used by UI apps, or believing it changes throughput in ASP.NET Core. The correction: use it in libraries; expect nothing from it in ASP.NET Core.
+
+The error is benchmarking file I O with a warm page cache and calling it disk speed. The correction: state the cache state.
+
+Spoken formula sheet. Pause after each name, say it, then hear it.
+
+One, the four exceptions. Pause. Interrupt, asynchronous from a device; trap, intentional, a system call; fault, recoverable, a page fault; abort, fatal.
+
+Two, batching. Pause. One read of 64 kibibytes beats 64 reads of 1 kibibyte.
+
+Three, the three I O models. Pause. Blocking; readiness, epoll and kqueue; completion, IOCP and io uring.
+
+Four, the six steps. Pause. Call, start, return incomplete, interrupt and complete, event seen, continuation runs; no thread blocked between three and six.
+
+Five, async allocation. Pause. None if every await completes synchronously; at the first incomplete await, the boxed state machine and its task.
+
+Six, value-task rules. Pause. Once, never concurrently, no result before completion, otherwise as-task.
+
+Seven, advance-to. Pause. Consumed is released; examined will not wake you until more data arrives.
+
+Eight, the lab targets. Pause. Queue near zero, at least 2 times requests per second, at least 80 per cent fewer bytes per request.
+
+Implementation. The rules-file patterns as orders of operations.
+
+Routine one, the line echo with pipelines described in part six. The trap: advancing past an incomplete line.
+
+Routine two, the value-task fast path with a pooled slow path described in part four. The trap: awaiting the returned value task twice.
+
+Routine three, sync-over-async and its fix: block on the result of an HTTP get-string, versus await it with configure-await false. The trap: the blocking version passes every test at low load.
+
+Routine four, positioned handle-based reads with random access at a 1-mebibyte offset. The trap: sharing a file stream's position between threads instead.
+
+Reading route. Addresses only.
+
+Bryant and O'Hallaron, CS APP third edition, chapter 8, Exceptional Control Flow, and chapter 10, System-Level I O. Tanenbaum and Bos, Modern Operating Systems fourth edition, chapter 2, Processes and Threads, chapter 5, Input Output, and chapter 11, Case Study 2: Windows 8, the Windows I O section. Stallings, Computer Organization and Architecture eighth edition, chapter 7, Input Output, and chapter 8, Operating System Support. Richter, CLR via C sharp fourth edition, chapter 28, I O-Bound Asynchronous Operations. Watson, second edition, chapter 4, Asynchronous Programming. Wagner, More Effective C sharp second edition, items 27 to 34. Alls, chapter 8, File and Stream I O, chapter 9, Enhancing the Performance of Networked Applications, and chapter 16, Asynchronous Programming. Albahari, C sharp 5.0 in a Nutshell, chapters 14, 15 and 16, Concurrency and Asynchrony, Streams and I O, and Networking. Microsoft Learn, System IO Pipelines, and the dotnet-counters page. The Book of the Runtime's runtime-async code generation document, and Stephen Toub's Performance Improvements in dot net 11. Practice: lab 13, and the Harvard WeensyOS and Shell problem sets.
+
+Self-test. Stop at each pause and answer aloud.
+
+Question one. Classify interrupt, trap, fault and abort, with a dot net-visible example each. Pause. Interrupt: a network receive completing; trap: the system call behind a stream read; fault: a page fault on first touch of a fresh array; abort: a fatal hardware error ending the process.
+
+Question two. Direct and indirect costs of a system call? Pause. Direct: mode switch and kernel work. Indirect: evicted cache lines and TLB entries, plus mitigation overhead.
+
+Question three. Why does a context switch cost more than the register save? Pause. The incoming thread finds caches, TLB and predictors warm for someone else.
+
+Question four. Readiness versus completion, and what dot net does on Linux? Pause. Readiness says "ready, now copy"; completion says "done, data in your buffer". On Linux, epoll for sockets, and pool threads doing blocking calls for files.
+
+Question five. Between which steps of an awaited socket read is no thread blocked? Pause. Between three and six.
+
+Question six. When does an async task-of-int method allocate, and what does a value task change? Pause. At the first incomplete await it boxes the state machine with its task; also possibly the returned task. A value task removes the allocation on synchronous completion.
+
+Question seven. State the four value-task rules. Pause. Await once; never concurrently; no result before completion; otherwise convert with as-task.
+
+Question eight. Why does result on a pool thread starve even with idle cores, and which counters show it? Pause. The continuation needs a pool thread and the pool injects slowly; queue length rising, thread count creeping up, low CPU.
+
+Question nine. Why pass the buffer end as examined when a line is incomplete, and what if consumed is too late? Pause. So the reader sleeps until new bytes arrive instead of spinning; too late, and the partial line is discarded.
+
+Question ten. Why can a file benchmark be off by orders of magnitude between runs? Pause. A warm page cache turns disk reads into memory copies.
+
+Question eleven. What does runtime async change, and why state the runtime version? Pause. The runtime, not the compiler, implements suspension, aiming at fewer allocations; it is evolving, so results depend on version.
+
+Glossary.
+
+System call: a trap into the kernel to request a service. Interrupt: a device's asynchronous signal. Fault: a recoverable exception such as a page fault. Context switch: saving one thread's state and loading another's. Page cache: the kernel's in-memory copy of file data. Readiness I O: notification that an operation can proceed. Completion I O: notification that an operation finished. IOCP: Windows IO completion ports. Epoll: Linux's readiness interface. Io uring: Linux's completion interface. State machine: the struct the compiler builds from an async method. Value task: a struct that avoids allocation on synchronous completion. Value-task source: a reusable object backing many value tasks. Pooling builder: an attribute-selected builder that reuses state-machine boxes. Synchronization context: where an await resumes by default. Sync-over-async: blocking on a pending task. Thread-pool starvation: blocked pool threads with a growing queue. Pipe reader: the pipelines reader of pooled segments. Consumed and examined: the two positions of advance-to. Random access: offset-based file I O on a handle.
+
+The whole topic in five lines.
+
+One. System calls and context switches cost time directly and through cold caches; batch work per call.
+
+Two. The operating system reports I O by readiness, epoll and kqueue, or completion, IOCP and io uring; dot net hides which, not the cost.
+
+Three. Async frees threads while devices work; a suspended call allocates a state machine; value tasks and pooling remove allocations on hot paths.
+
+Four. Never block pool threads on async work: starvation looks like low CPU and huge latency.
+
+Five. Pipelines parse bytes in place with pooled buffers and backpressure, and async enumerables stream results.

@@ -1,0 +1,365 @@
+Class 02. Data Representation and Bit-Level Tricks. A narrated listening version.
+
+High-Performance C sharp through Computer Architecture. A self-study course.
+
+How to listen.
+
+This is the spoken version of class 02, built from the unit rules file for data representation and from the class 02 slide deck. It keeps the same content, re-voiced for the ear. No code is read aloud: each piece of C sharp or assembly is described as the steps it performs. Formulas are dictated in words. Bit patterns are read digit by digit, and hexadecimal constants are described by their repeating pattern.
+
+There are eight teaching parts: the course context and the type table, two's complement, overflow and checked arithmetic, the unsigned range check, shifts and division, bit operations and the popcount family, floating point, and decimal and Half with branch-free hacks. Then the support parts: pitfalls, a spoken formula sheet, the routines, the reading route, a self-test with pauses, a glossary, and the whole topic in five lines.
+
+The course rule still holds: every claim is a ratio against a baseline in the same run, on a CPU you name.
+
+Part one. Where this sits, and why bits need context.
+
+The previous class, class 01, was measurement: BenchmarkDotNet and ratios against a baseline. This class asks what the bits in an int, a float or a decimal mean, and which operations on them are cheap. The next class, class 03, looks at the machine code the JIT emits for those operations.
+
+The model-course lectures are CMU 15-213 lecture 2, Bits, Bytes, and Integers, which covers CS:APP sections 2.1 to 2.3; Cornell CS 3410, fall 2025, weeks 1 and 2 on numbers and floats, with the Minifloat assignment; MIT 6.172 lecture 3, Bit Hacks; and the data representation unit of Harvard CS 61.
+
+The learning goals. Decode a bit pattern as an unsigned value, a two's-complement value and an IEEE 754 value. Predict C sharp overflow behaviour in unchecked and checked contexts, and its cost. Use shifts, masks and the unsigned-compare trick correctly, including C sharp's masking of shift counts. Explain why division by a constant and unsigned arithmetic can be cheaper than signed. Use the BitOperations class from System dot Numerics and read the single instruction it compiles to. And choose between Half, float, double and decimal on cost and correctness.
+
+The motivating idea: bits plus context equal information. The deck shows a table of C sharp types with their size in bytes and how the hardware sees them. Walking it from small to large:
+
+byte and sbyte take 1 byte and live in the low 8 bits of an integer register.
+
+short and ushort take 2 bytes, in an integer register.
+
+int and uint take 4 bytes and use 32-bit integer operations.
+
+long and ulong take 8 bytes and use 64-bit integer operations.
+
+nint and nuint are pointer-sized: 4 bytes on a 32-bit process, 8 on a 64-bit one.
+
+Half takes 2 bytes and is a storage format; its maths goes through float.
+
+float and double take 4 and 8 bytes and use the scalar floating-point instructions of SSE or AVX.
+
+decimal takes 16 bytes, and its arithmetic is done in software.
+
+Three conclusions. The CPU has no idea what a byte means; the instruction decides. C sharp picks the instruction from the static type: int division emits the signed divide instruction, idiv, and uint division emits the unsigned divide, div. And width matters twice: once for range and precision, and once for how many values fit in a cache line or a SIMD register.
+
+Checklist for part one. You should be able to walk the type table and explain why the instruction, not the bits, determines meaning.
+
+Part two. Two's complement.
+
+The reference is CS:APP section 2.2.3. Take a vector of w bits, x sub w minus 1 down to x sub 0.
+
+As an unsigned number, the value, B2U of x, is the sum over i from 0 to w minus 1 of x sub i times 2 to the i. Every bit has a positive weight.
+
+As a two's-complement number, the value, B2T of x, is minus x sub w minus 1 times 2 to the w minus 1, plus the sum over i from 0 to w minus 2 of x sub i times 2 to the i. The only difference is that the top bit carries a negative weight.
+
+The deck shows an 8-bit example. The bits, from the top down, are 1, 1, 1, 1, 1, 0, 1, 1. The weights, from the top down, are minus 2 to the 7, then 2 to the 6, 2 to the 5, 2 to the 4, 2 to the 3, 2 to the 2, 2 to the 1, 2 to the 0. Add: minus 128 plus 64 plus 32 plus 16 plus 8 plus 0 plus 2 plus 1, which is minus 5 as an sbyte. The same bits read as a byte are 251.
+
+The range is from minus 2 to the w minus 1, called TMin, up to 2 to the w minus 1, minus 1, called TMax. It is asymmetric. The minimum value of int has no positive counterpart.
+
+Negation: minus x equals the bitwise complement of x, plus one. Because of the asymmetry, TMin is its own negation.
+
+Addition and subtraction use the same hardware for signed and unsigned values. That is the great virtue of two's complement.
+
+Casting between int and uint keeps the bits and reinterprets them. Nothing is computed.
+
+Checklist for part two. You should be able to evaluate a bit pattern both ways, state TMin and TMax for any width, and negate by complement and add one.
+
+Part three. Overflow in C sharp: unchecked by default.
+
+Integer arithmetic, CS:APP section 2.3, is arithmetic modulo 2 to the w. C sharp integer arithmetic is unchecked by default: it wraps.
+
+The deck walks five statements. Take the maximum int. Adding one in the default unchecked context wraps to the minimum int. Adding one inside a checked expression throws an overflow exception. Taking the absolute value of the minimum int through the Math library throws an overflow exception, because there is no positive counterpart. And dividing the minimum int by minus one at run time also throws an overflow exception.
+
+Two switches make arithmetic checked: the project-wide setting called CheckForOverflowUnderflow, set to true, or a checked context in code. Constant expressions are always checked at compile time.
+
+What does checked cost? The deck shows the typical x64 shape. An add instruction, then a jump-if-overflow instruction to an out-of-line label, which is rarely taken. At that label, a call to the runtime's overflow helper, which throws. So checked adds one predictable branch per operation, and it can block some optimisations.
+
+How do you detect signed overflow yourself? The sum s of x and y overflowed exactly when x and y have the same sign and s has a different one.
+
+The rules give a pattern for choosing. Use checked where overflow is a bug: for example, multiplying two longs for a total, which throws if it overflows. Use unchecked where wrap-around is the algorithm: for example, an FNV-style hash that multiplies the running hash by the prime 16777619 and mixes in the next character, wrapping on purpose.
+
+Checklist for part three. You should be able to list which operations wrap and which throw, describe the add and jump-if-overflow shape, and state the sign rule for overflow.
+
+Part four. Signed versus unsigned: the one-compare range check.
+
+The naive bounds test is two compares and two branches: is i at least zero, and is i less than the length.
+
+The trick: cast both i and the length to unsigned and do one compare, unsigned i less than unsigned length. A negative i becomes a huge unsigned number, so it fails the test too.
+
+The same idea tests a character class. To check for a lowercase ASCII letter, subtract the code of lowercase a from the character, cast to unsigned, and compare against the difference between z and a. One compare.
+
+In general, to test that x lies between lo and hi inclusive, with lo not above hi, compute x minus lo as unsigned and check it is at most hi minus lo as unsigned. If x is below lo, the subtraction wraps to a huge unsigned value and fails. If x is above hi, x minus lo exceeds hi minus lo. Otherwise it passes. That is the proof the self-check asks for.
+
+This is exactly how the JIT implements array bounds checks: compare the index with the length, then jump-if-above-or-equal, an unsigned condition, to the throw helper. Writing the unsigned comparison yourself lets the JIT recognise it and drop its own check.
+
+Two cautions. Unsigned division and modulo by powers of two are a single shift or mask; signed ones need a fix-up for negative values, which is part five. And mixing signed and unsigned in comparisons is the classic source of bugs, CS:APP section 2.2.5. C sharp forces explicit casts for most mixes; use that. When you compare an int with a uint, C sharp promotes both to long, which is correct but defeats the single-compare trick you meant.
+
+Checklist for part four. You should be able to state the one-compare range check, prove it, and connect it to the JIT's bounds checks.
+
+Part five. Shifts, masks and multiplication by constants.
+
+C sharp masks the shift count. For a 32-bit operand the count used is n AND 31; for a 64-bit operand, n AND 63. So shifting the int 1 left by 32 gives 1, not 0, because 32 AND 31 is 0. Shifting the long 1 left by 32 gives 4,294,967,296. And 1 shifted left by 33 as an int is 2.
+
+The right shift is arithmetic on signed types, copying the sign bit, and logical on unsigned types, filling with zeros. Minus 8 shifted right by 1 is minus 4. C sharp 11 added the unsigned right shift operator, a logical shift on signed types.
+
+Three bit hacks from the same slide. x AND x minus 1 clears the lowest set bit. x AND minus x isolates the lowest set bit. And x is a power of two when x is not zero and x AND x minus 1 is zero.
+
+Now division. Signed division must round toward zero, so a plain arithmetic shift is wrong for negative values: minus 7 shifted right by 1 is minus 4, but minus 7 divided by 2 is minus 3. The deck shows the x64 sequence for a signed int divided by 2. Copy x; logically shift the copy right by 31, which yields 1 if x is negative and 0 otherwise; add x to it, which biases negative values up by one; then arithmetic-shift right by 1. The unsigned version is just copy and logical shift right by 1. That bias is CS:APP section 2.3.7, and it is why signed x divided by 4 needs more instructions than unsigned x divided by 4. For 4 the bias is 3, built from the sign the same way.
+
+Multiplication by a constant becomes shifts, adds or the load-effective-address instruction, lea. Division by a constant that is not a power of two becomes a multiply by a "magic" reciprocal: no divide instruction at all. Division by a variable is one of the slowest integer instructions; hoist it out of the loop or replace it.
+
+Checklist for part five. You should be able to state the shift-count masking rule, the difference between arithmetic and logical shifts, the three lowest-bit hacks, and the bias sequence for signed division.
+
+Part six. BitOperations and four ways to count bits.
+
+Six point one, the BitOperations table.
+
+The deck lists the class's members, the x64 instruction each becomes when the CPU supports it, and its meaning.
+
+PopCount becomes popcnt and returns the number of one bits.
+
+LeadingZeroCount becomes lzcnt and counts the zeros above the highest one.
+
+TrailingZeroCount becomes tzcnt and counts the zeros below the lowest one.
+
+Log2 becomes lzcnt plus arithmetic and returns the floor of the base-2 logarithm.
+
+RotateLeft and RotateRight become rol and ror.
+
+IsPow2 and RoundUpToPowerOf2 are bit arithmetic.
+
+The JIT treats these as intrinsics: on hardware with the instruction it emits the instruction, and otherwise a software fallback runs. The support is queried through flags such as the Popcnt x64 is-supported property, and the Lzcnt and BMI1 classes. Arm64 has equivalents, count leading zeros, reverse bits and a SIMD popcount: same C sharp, different code. Generic math exposes the same operations through the binary-integer interface, so you can call PopCount on the int type or LeadingZeroCount on the ulong type directly.
+
+Prefer them to hand-written loops: they are correct on edge cases such as x equal to zero, and usually one instruction.
+
+Six point two, the worked example: four ways to count bits.
+
+Routine one, naive. Keep a count. For each i from 0 to 63, shift x right by i, mask with 1, and add to the count. Always 64 iterations.
+
+Routine two, Kernighan. Keep a count. While x is not zero, replace x with x AND x minus 1, which clears the lowest set bit, and increment the count. One iteration per set bit. Fast for sparse words; slow for dense ones; and its loop branch depends on the data, which is the subject of class 05.
+
+Routine three, SWAR, which stands for SIMD within a register. Four steps, no branches, a fixed twelve or so instructions.
+
+Step one: shift x right by 1, mask with the constant whose bits alternate zero and one, hexadecimal five repeated sixteen times, and subtract that from x. Now each 2-bit field holds the count of its two bits.
+
+Step two: take x masked with hexadecimal three repeated, and add x shifted right by 2 masked the same way. Now each 4-bit field holds a count.
+
+Step three: add x to x shifted right by 4, and mask with hexadecimal zero F repeated eight times. Now each byte holds the count of its 8 bits, a number from 0 to 8.
+
+Step four: multiply by hexadecimal zero one repeated eight times, and shift right by 56. The multiply adds all eight bytes into the top byte, and the shift brings it down.
+
+Routine four, hardware: call PopCount from BitOperations, which is popcnt when supported.
+
+All four must return the same value; the rules say to assert that in global setup.
+
+Six point three, how SWAR adds 64 numbers at once.
+
+The deck draws four levels. At the top, 32 fields of 2 bits. Below, 16 fields of 4 bits. Below that, 8 bytes, each a count from 0 to 8. At the bottom, one multiply by the zero-one pattern, whose top byte is the sum of all 8 bytes, brought down by shifting right 56.
+
+Each step adds adjacent fields in parallel, using masks so carries never cross field boundaries. The final multiply is a horizontal add of the 8 bytes into the top byte. It is the same principle as SIMD in class 10, but inside one 64-bit integer register.
+
+A self-check traces SWAR on the value hexadecimal F F, eight ones in the lowest byte. After step one, each 2-bit field holds binary 1 0, that is two. After step two, each 4-bit field holds four. After step three, the lowest byte holds eight and the other bytes hold zero. The multiply then sums the bytes to eight.
+
+Six point four, read the machine code.
+
+The deck's benchmark class carries both the disassembly diagnoser with maximum depth 1 and the memory diagnoser. It holds an array of one million random ulongs, filled in global setup with a fixed seed. The baseline method walks the array, adds the naive popcount of each element to a long sum, and returns the sum. The second method does the same with the hardware PopCount.
+
+On an x64 machine with popcnt, the core of the hardware method is two instructions: popcnt from the current array element in memory into a register, and add that register into the running sum.
+
+The diagnoser writes the code of each benchmark, and its callees up to the maximum depth, to the artifacts folder. Look for the popcnt. If you see a call instead, check the hardware and the runtime's instruction-set settings. Exact registers and addressing vary; read your own output.
+
+Checklist for part six. You should be able to list the BitOperations members and their instructions, describe the four popcount routines and their costs, trace SWAR, and confirm popcnt in the disassembly.
+
+Part seven. IEEE 754 floating point.
+
+The reference is CS:APP section 2.4. The deck draws two bit layouts. A float is 1 sign bit, then an 8-bit exponent field, then a 23-bit fraction. A double is 1 sign bit, an 11-bit exponent and a 52-bit fraction. Half is 1 sign bit, 5 exponent bits and 10 fraction bits.
+
+For normalised numbers, the value v equals minus 1 to the s, times 1 point f, times 2 to the power of e minus the bias. The exponent field of k bits is biased by 2 to the k minus 1, minus 1: 127 for float and 1023 for double.
+
+When the exponent field is zero, you get zero and the subnormals, also called denormals: 0 point f times 2 to the power of one minus the bias. This gives gradual underflow toward zero.
+
+When the exponent field is all ones, you get plus or minus infinity if the fraction is zero, and NaN, not a number, if the fraction is non-zero.
+
+Only values of the form m times 2 to the k are exact. Zero point one is not representable in binary.
+
+A self-check asks you to encode minus 6.5 as a single-precision float. Minus 6.5 is negative, so the sign is 1. 6.5 in binary is 1 1 0 point 1, which is 1 point 1 0 1 times 2 to the 2. The exponent is 2, so the biased exponent is 129, binary 1 0 0 0 0 0 0 1. The fraction field is 1 0 1 followed by twenty zeros.
+
+The rules also show how to read float bits without unsafe code: the BitConverter routine that reinterprets a single as a 32-bit integer gives the bits; shift right by 23, mask with hexadecimal F F, and subtract 127 to get the unbiased exponent, valid for normalised values only.
+
+Seven point two, floating-point consequences for performance.
+
+First, floating-point addition is not associative: a plus b, plus c, is in general not equal to a, plus b plus c. So the JIT does not reorder your floating-point sums. Multiple accumulators, class 04, and SIMD, class 10, are your decision, and they change the last bits of the result. This is why the JIT cannot turn a one-accumulator double sum into four independent accumulators: it would change the answer.
+
+Second, 0.1 plus 0.2 is not equal to 0.3. Compare with a tolerance. NaN compares false with everything, including itself.
+
+Third, subnormals can be much slower on x86 cores, because they are handled by microcode assists; see Agner Fog's microarchitecture manual for your core. Watch for them in long-decaying iterations.
+
+Fourth, float versus double. Scalar instructions cost about the same on x64, but float halves the bytes per element, for cache and bandwidth, and doubles the SIMD lanes.
+
+And from the rules: using float to accumulate a long sum lets rounding error grow with n.
+
+Checklist for part seven. You should be able to give the three layouts and biases, decode the special cases, encode minus 6.5, and explain why non-associativity blocks automatic reordering.
+
+Part eight. Decimal and Half, then branch-free hacks.
+
+Eight point one, decimal. It is 16 bytes: a 96-bit integer coefficient, a sign, and a power-of-ten scale from 0 to 28. There is no hardware support: every addition and multiplication is a software routine with scaling and normalisation. It is exact for base-10 fractions, so it is right for money and wrong for hot numeric kernels. It is many times slower than double; measure it in the lab. Using decimal "for precision" on physical measurements is a pitfall. BigInteger, arbitrary precision, allocates.
+
+Eight point two, Half. It is 2 bytes, with 11 significant bits and a range up to 65504. In dot NET its arithmetic converts to float and back, so it is a storage format to save bytes, not a faster maths type. Use it for large arrays read in bulk, such as machine-learning weights and textures.
+
+The key idea: pick the type for correctness first, then measure. Put decimal, double and float sums in one benchmark class and report the ratios.
+
+Eight point three, branch-free bit hacks.
+
+Absolute value without a branch: compute m as x arithmetic-shifted right by 31, which is 0 for non-negative x and minus 1, all ones, for negative x. Then return x XOR m, minus m. For negative x that is the complement plus one, the negation. On the minimum int it returns the minimum int, where the Math library version throws.
+
+Minimum without a branch: compute d as x minus y; return y plus, d AND d shifted right by 31. If d is negative the mask is all ones and you get y plus d, which is x; otherwise you get y. It is valid only if x minus y does not overflow.
+
+Select: a conditional expression choosing a or b. The JIT may emit a conditional move, cmov.
+
+Sign: x shifted right by 31, OR, the unsigned value of minus x logically shifted right by 31. That yields minus 1, 0 or plus 1.
+
+The deck's points. x shifted right by 31 on an int is an arithmetic shift: all ones if negative, else zero, a mask without a branch. Every hack has a domain. Math Min, Math Abs and conditional expressions are often compiled branch-free already, so check the disassembly before hand-rolling. Why branch-free matters is the subject of class 05.
+
+Eight point four, endianness and flags, from the rules. x86-64 and Arm64, as dot NET runs it, are little-endian. For wire formats, use the BinaryPrimitives read-big-endian routines; the JIT turns the byte swap into bswap, movbe or rev. BitConverter's get-bytes routine allocates an array on each call, so in a loop use BinaryPrimitives on a span of bytes. Flags enums, Richter chapter 15, are integers: testing a flag by AND and compare to zero is one test instruction, and Enum HasFlag is a JIT intrinsic in dot NET Core that no longer boxes.
+
+Eight point five, the lab brief. In the lab folder lab-02-data-representation, implement naive popcount, the Kernighan loop, the SWAR hack and the BitOperations PopCount over a one-million-element ulong array with a fixed seed, in BenchmarkDotNet with the memory and disassembly diagnosers. The target: SWAR at least four times faster than the naive loop, as a ratio in one run. Show the popcnt instruction in the disassembly and explain from it why BitOperations wins. Extension: Kernighan on sparse versus dense bit patterns, and explain the difference. Record the CPU model, because the result depends on whether it has popcnt.
+
+Checklist for part eight. You should be able to describe the decimal and Half layouts and costs, describe the four branch-free hacks with their domains, and state the lab target.
+
+Support part one. Pitfalls.
+
+The error is assuming int overflow throws. The correction: by default it wraps silently; use checked where overflow is a bug.
+
+The error is Math Abs of the minimum int, or the minimum int divided by minus one. The correction: both throw; the mask version of Abs returns the minimum int, so decide which you want.
+
+The error is shifting an int by 32 and expecting zero. The correction: the count is masked to zero, so you get x back.
+
+The error is mixing int and uint in a comparison. The correction: C sharp promotes both to long, which is correct but loses the one-compare trick; cast deliberately.
+
+The error is comparing floats with equality after arithmetic, or summing in a different order and expecting identical bits. The correction: compare with a tolerance and accept that reordering changes the last bits.
+
+The error is using float to accumulate a long sum. The correction: rounding error grows with n; use double or compensated summation.
+
+The error is decimal in a numeric hot loop for precision. The correction: decimal is software; it is for base-10 money.
+
+The error is copying a bit hack without its preconditions. The correction: state the domain; Min breaks when x minus y overflows.
+
+The error is hand-writing a popcount or SWAR that the base class library already exposes. The correction: BitOperations becomes one instruction; hand-written SWAR is several.
+
+The error is BitConverter get-bytes in a loop. The correction: it allocates; use BinaryPrimitives on a span.
+
+Support part two. Spoken formula sheet.
+
+Pause after each name, say it, then listen.
+
+Formula one, unsigned value. Pause. The sum over all bits of x sub i times 2 to the i.
+
+Formula two, two's-complement value. Pause. Minus the top bit times 2 to the w minus 1, plus the sum of the lower bits times their powers of two.
+
+Formula three, the range. Pause. TMin is minus 2 to the w minus 1; TMax is 2 to the w minus 1, minus 1.
+
+Formula four, negation. Pause. Minus x equals the complement of x plus one.
+
+Formula five, the range check. Pause. Unsigned x minus lo is at most unsigned hi minus lo.
+
+Formula six, the lowest bit. Pause. x AND x minus 1 clears it; x AND minus x isolates it.
+
+Formula seven, absolute value without a branch. Pause. m is x shifted right by 31; the result is x XOR m, minus m.
+
+Formula eight, the float value. Pause. Minus 1 to the s, times 1 point f, times 2 to the power of e minus the bias; the bias is 127 for float and 1023 for double.
+
+Formula nine, the subnormal value. Pause. 0 point f times 2 to the power of one minus the bias.
+
+Support part three. Implementation, described.
+
+Routine one, the popcount family: naive, Kernighan, SWAR and hardware, as in part six. Assert in global setup that all four agree on the data. The trap is Kernighan's data dependence: test sparse and dense inputs.
+
+Routine two, the popcount benchmark: one class with both diagnosers, the naive version as baseline, the hardware version as a candidate, a fixed-seed array of one million ulongs, each method returning its sum. The trap is reading someone else's disassembly: read yours.
+
+Routine three, the branch-free helpers: Abs by sign mask, the one-compare range check, and next power of two through RoundUpToPowerOf2 from BitOperations. The trap is the domain of each.
+
+Routine four, checked and unchecked: wrap a total in checked when overflow would be a bug, and a hash update in unchecked when wrap-around is intended.
+
+Routine five, the float exponent: reinterpret the float's bits as an int, shift right 23, mask with F F, subtract 127. The trap: valid only for normalised values.
+
+Support part four. Reading route and exercises.
+
+Core: CS:APP third edition, chapter 2, Representing and Manipulating Information, sections 2.1 to 2.4: Information Storage, Integer Representations, Integer Arithmetic and Floating Point.
+
+Architecture: Stallings, Computer Organization and Architecture, eighth edition, chapter 9, Computer Arithmetic.
+
+Dot NET: Richter, CLR via C sharp, fourth edition, chapter 5, Primitive, Reference, and Value Types, for checked and unchecked; and chapter 15, Enumerated Types and Bit Flags.
+
+Language: Hejlsberg and others, The C sharp Programming Language, fourth edition, chapter 4, Types.
+
+Model course: MIT 6.172 lecture 3, Bit Hacks, slides on OpenCourseWare. API: the dot NET documentation for System dot Numerics dot BitOperations.
+
+Exercises: the lab in Labs, lab-02-data-representation.
+
+Support part five. Self-test.
+
+Question one. What are TMin and TMax for 8 bits, and what is minus 128 times minus 1, cast to sbyte, unchecked? Pause. TMin is minus 128, TMax is 127, and the product wraps back to minus 128.
+
+Question two. Which bit pattern means minus 1 as an sbyte, and what does it mean as a byte? Pause. All eight bits set; as a byte it is 255.
+
+Question three. Why does unsigned i less than unsigned n reject a negative i? Pause. A negative i reinterpreted as unsigned is at least 2 to the 31, larger than any valid length.
+
+Question four. What is 1 shifted left by 33 as an int? Pause. 2, because the count is masked to 33 AND 31, which is 1.
+
+Question five. Why does the JIT add a bias for signed x divided by 8 and not for unsigned? Pause. Signed division rounds toward zero, but an arithmetic shift rounds toward minus infinity; the bias of 7 for negative values corrects that. Unsigned values are never negative.
+
+Question six. Why can't the JIT turn a double sum over an array into four accumulators? Pause. Floating-point addition is not associative, so reordering would change the result.
+
+Question seven. Which inputs make Kernighan faster than SWAR, and which slower? Pause. Sparse words with few set bits make it faster; dense words, up to 64 iterations with a data-dependent branch, make it slower.
+
+Question eight. How do you confirm that PopCount compiled to popcnt? Pause. Add the disassembly diagnoser and look for the popcnt instruction in the benchmark's code in the artifacts folder; a call means a software fallback.
+
+Question nine. Trace SWAR on hexadecimal F F: what is in each byte after step three? Pause. The lowest byte holds 8, the rest hold 0.
+
+Question ten. Encode minus 6.5 as a float. Pause. Sign 1, biased exponent 129, fraction 1 0 1 followed by zeros.
+
+Question eleven. When is decimal right despite its cost? Pause. When values are base-10 fractions that must be exact, such as money; not for physical measurements in a hot kernel.
+
+Support part six. Glossary.
+
+Two's complement: the signed encoding where the top bit carries a negative weight.
+
+TMin and TMax: the smallest and largest two's-complement values for a width.
+
+Unchecked: C sharp's default integer mode, where overflow wraps.
+
+Checked: a context in which integer overflow throws an overflow exception.
+
+Arithmetic shift: a right shift that copies the sign bit.
+
+Logical shift: a right shift that fills with zeros.
+
+Shift-count masking: C sharp using only the low 5 or 6 bits of the shift count.
+
+Magic reciprocal: the multiply-and-shift that replaces division by a constant.
+
+Intrinsic: a library method the JIT replaces with a hardware instruction.
+
+Popcount: the number of set bits in a word.
+
+SWAR: SIMD within a register, parallel arithmetic on fields of one integer.
+
+Subnormal: a float with a zero exponent field, giving gradual underflow, sometimes slow on x86.
+
+NaN: not a number, the result of invalid operations, unequal to everything including itself.
+
+Bias: the constant subtracted from the stored exponent, 127 for float and 1023 for double.
+
+Decimal: a 128-bit software base-10 floating type.
+
+Half: a 16-bit floating storage format whose arithmetic goes through float.
+
+Endianness: the byte order of multi-byte values in memory; dot NET's platforms are little-endian.
+
+Support part seven. The whole topic in five lines.
+
+One. The type picks the instruction; bits alone mean nothing.
+
+Two. Two's complement gives one adder for signed and unsigned and an asymmetric range, and C sharp wraps unless you say checked.
+
+Three. Unsigned tricks, the one-compare range check and shifts for division, are what the JIT itself uses.
+
+Four. BitOperations maps to single instructions, and SWAR shows how to compute in parallel inside a register.
+
+Five. Floating point is not associative, so reordering is your call, not the JIT's; decimal is software and Half is storage.

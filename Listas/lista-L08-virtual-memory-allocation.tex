@@ -1,0 +1,663 @@
+% =============================================================================
+% L08 --- Virtual Memory, Allocators and Allocation-Free C#: exercise list with answer key
+% (one source, two PDFs).
+%   List:       pdflatex -interaction=nonstopmode -halt-on-error lista-L08-virtual-memory-allocation.tex            (2x)
+%   Answer key: pdflatex -interaction=nonstopmode -halt-on-error -jobname=lista-L08-virtual-memory-allocation-gabarito "\def\buildkey{}\input{lista-L08-virtual-memory-allocation.tex}"  (2x)
+% Numbers: python Listas/check/L08-check.py ; program: Listas/check/L08/AllocChecks (dotnet run -c Release).
+% =============================================================================
+\documentclass[11pt,a4paper]{article}
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage{lmodern}   % Type 1 vector fonts (replaces PK bitmaps)
+\usepackage{cmap}      % ToUnicode CMap -> copyable text and accents
+\usepackage[english]{babel}
+\usepackage{amsmath,amssymb,amsfonts}
+\usepackage[a4paper,margin=2.2cm]{geometry}
+\usepackage{enumitem}
+\usepackage{fancyhdr}
+\usepackage{comment}
+% One cut file per job: parallel builds in one folder would otherwise share comment.cut and
+% swap solutions. Redefine DefaultCutFileName; overriding CommentCutFile alone is reset by comment.sty.
+\def\DefaultCutFileName{\def\CommentCutFile{\jobname.cut}}
+\usepackage{needspace}
+\usepackage{xcolor}
+\usepackage{microtype}
+\usepackage{booktabs}
+\usepackage{array}
+\usepackage{listings}
+\usepackage[hidelinks]{hyperref}
+
+\lstset{basicstyle=\ttfamily\footnotesize,columns=fullflexible,keepspaces=true,breaklines=true,
+  frame=single,framesep=2pt,xleftmargin=4pt,xrightmargin=4pt,showstringspaces=false,
+  upquote=true,literate={≤}{{$\le$}}1 {≥}{{$\ge$}}1 {→}{{$\to$}}1}
+\lstdefinelanguage{CSharp}[Sharp]{C}{morekeywords={var,async,await,record,init,nint,nuint,stackalloc,ref,readonly,unsafe,fixed,in,out,is,not,and,or,when,static,sealed,using,namespace,yield,lock,volatile,checked,unchecked,partial,required,scoped}}
+
+% ====================== CONFIGURATION ======================
+\newif\ifsolucoes
+\ifdefined\buildkey\solucoestrue\else\solucoesfalse\fi
+
+\newcommand{\disciplina}{Writing Efficient C\#/.NET by Leveraging Computer Architecture}
+\newcommand{\listatema}{L08 --- Virtual Memory, Allocators and Allocation-Free C\#}
+\newcommand{\espacoresol}{4.5cm}   % height of the solving space in the blank list
+
+% ====================== MACHINERY ======================
+\ifsolucoes\includecomment{sol}\else\excludecomment{sol}\fi
+
+\pagestyle{fancy}\fancyhf{}
+\lhead{\footnotesize\disciplina}
+\rhead{\footnotesize List L08\ifsolucoes{} --- Solutions\fi}
+\cfoot{\footnotesize\thepage}
+\renewcommand{\headrulewidth}{0.3pt}
+\setlength{\headheight}{14pt}
+
+\setlist{topsep=2pt,itemsep=2pt}
+\newcounter{questao}
+\renewcommand{\theequation}{Q\thequestao.\arabic{equation}}
+
+\newcommand{\bloco}[3]{\bigskip\noindent
+  {\large\bfseries\color{blue!55!black}Block #1 --- #2}\hfill\textit{(#3)}\par
+  \noindent\rule{\linewidth}{0.3pt}\smallskip}
+\newcommand{\questao}[1]{\refstepcounter{questao}\setcounter{equation}{0}\medskip\needspace{5\baselineskip}\noindent
+  \textbf{Question \thequestao.}~#1\par}
+\newcommand{\fonte}[1]{\par\noindent{\small\textit{Source:} #1}\par\smallskip}
+\newcommand{\origem}[1]{\par\noindent{\small\sloppy\textit{Origin:} #1\par}\smallskip}
+\newenvironment{refmaterial}{\par\smallskip\noindent\begingroup\small\textbf{Referenced material.}~}{\endgroup\par\smallskip}
+\newenvironment{notacao}{\par\smallskip\noindent\textbf{Notation.}\begin{itemize}[leftmargin=1.4em,topsep=1pt,itemsep=0pt]\small}{\end{itemize}}
+\allowdisplaybreaks
+\newcommand{\resolespaco}{\ifsolucoes\else\par\textit{Solution:}\vspace{\espacoresol}\par\fi}
+\newcommand{\passo}[2]{\par\smallskip\noindent\textbf{Step #1.}~#2}
+\newcommand{\refbib}[1]{\par\smallskip\noindent{\footnotesize\color{black!60}\textbf{Ref:} #1}}
+\newcommand{\blank}{\rule{1.6cm}{0.3pt}}
+
+% =============================================================================
+\begin{document}
+\begin{center}
+  {\Large\bfseries \disciplina}\\[2pt]
+  {\large Exercise list: \listatema}\ifsolucoes\\[2pt]\textit{Solutions}\fi
+\end{center}
+\vspace{2pt}
+
+{\footnotesize\noindent\textbf{Instructions.} Eleven exercises on Class~08 (\texttt{rules/08\_virtual-memory-allocation.md},
+deck \texttt{Aula/class-08}). Block~1 holds real book exercises, reproduced verbatim from Bryant and O'Hallaron,
+\textit{Computer Systems: A Programmer's Perspective}, 3rd ed.\ (CS:APP), and Tanenbaum and Bos, \textit{Modern
+Operating Systems}, 4th ed.\ (MOS); every figure or table a statement uses follows it in a \emph{Referenced
+material} block. The .NET books of the course (Kokosa, Watson, Alls) have no exercises, so Block~2 holds original
+exercises on TLB reach, managed object sizes, \texttt{ArrayPool<T>} and allocation-free parsing, each marked
+\emph{Origin}. Levels: basic Q1, Q2, Q6; medium Q3, Q5, Q7--Q10; hard Q4, Q11.
+\texttt{Listas/check/L08-check.py} reproduces every number in the key; the C\# results were observed with
+\texttt{Listas/check/L08/AllocChecks} (\texttt{dotnet run -c Release}, .NET 10.0.1, x64, Windows 11, Intel Core i7-9750H).\par}
+
+% =============================================================================
+\bloco{1}{Book exercises: pages, translation, allocators}{CS:APP 3e ch.~9, MOS 4e ch.~3 \,\textbullet\, Questions 1--7}
+
+% ---------------------------------------------------------------- Q1
+\questao{Number of page table entries.}
+\fonte{Bryant and O'Hallaron, \textit{Computer Systems: A Programmer's Perspective}, 3rd ed., Ch.~9, Practice
+Problem 9.2, printed pp.~843--844 [PDF pp.~843--844]; answer at the chapter end, printed p.~917.}
+
+Determine the number of page table entries (PTEs) that are needed for the following combinations of virtual address
+size ($n$) and page size ($P$):
+
+\begin{center}\small
+\begin{tabular}{ccc}
+\toprule
+$n$ & $P = 2^p$ & Number of PTEs\\
+\midrule
+12 & 1\,K & \blank\\
+16 & 16\,K & \blank\\
+24 & 2\,M & \blank\\
+36 & 1\,G & \blank\\
+\bottomrule
+\end{tabular}
+\end{center}
+\resolespaco
+\begin{sol}
+\begin{notacao}
+\item $n$: virtual address bits; $P = 2^p$: page size in bytes; K $=2^{10}$, M $=2^{20}$, G $=2^{30}$.
+\end{notacao}
+\passo{1}{The virtual address space has $2^n$ bytes, cut into pages of $2^p$ bytes, so there are $2^n/2^p = 2^{n-p}$
+virtual pages, and a single-level page table needs one PTE per virtual page.}
+\passo{2}{$1\,\text{K} = 2^{10}$: $2^{12-10} = 4$. $16\,\text{K} = 2^{14}$: $2^{16-14} = 4$.
+$2\,\text{M} = 2^{21}$: $2^{24-21} = 8$. $1\,\text{G} = 2^{30}$: $2^{36-30} = 64$.}
+\par\textbf{Answer.} 4, 4, 8 and 64 PTEs. Agrees with the book's solution (p.~917).
+\refbib{CS:APP 3e \S9.3.2 (page tables); \texttt{rules/08} ``Pages and translation''.}
+\end{sol}
+
+% ---------------------------------------------------------------- Q2
+\questao{Splitting a 38-bit virtual address for a two-level page table.}
+\fonte{Tanenbaum and Bos, \textit{Modern Operating Systems}, 4th ed., Ch.~3, Problem 17, printed p.~255
+[PDF p.~286]; the on-disk MOS 3rd-ed.\ solutions manual has a variant of this problem (its Problem 11, three page
+fields); no answer for the 4th-ed.\ wording.}
+
+Suppose that a machine has 38-bit virtual addresses and 32-bit physical addresses.
+\begin{enumerate}[label=(\alph*)]
+\item What is the main advantage of a multilevel page table over a single-level one?
+\item With a two-level page table, 16-KB pages, and 4-byte entries, how many bits should be allocated for the
+top-level page table field and how many for the next-level page table field? Explain.
+\end{enumerate}
+\resolespaco
+\begin{sol}
+\begin{notacao}
+\item $o$: offset bits; $v$: virtual page number bits; $b_1, b_2$: bits of the top-level and next-level fields.
+\end{notacao}
+\passo{1}{(a) A single-level table needs one entry for every virtual page whether used or not; with 38-bit
+addresses and 16-KB pages that is $2^{24}$ entries $\times$ 4 B $=$ 64 MB per process. A multilevel table only
+allocates the second-level tables for regions that are actually mapped: a process that uses a little code, data and
+stack needs the top-level table plus a handful of second-level tables, all of which can themselves be paged.}
+\passo{2}{(b) Offset: $16\,\text{KB} = 2^{14}$ B, so $o = 14$. Page number: $v = 38 - 14 = 24$ bits.}
+\passo{3}{Each next-level table should fill exactly one page: $16\,\text{KB}/4\,\text{B} = 4096 = 2^{12}$ entries,
+so $b_2 = 12$. The remaining bits index the top-level table: $b_1 = 24 - 12 = 12$.}
+\par\textbf{Answer.} (a) Memory for the page table is spent only on mapped regions (and the tables can be paged).
+(b) 12 bits for the top-level field and 12 bits for the next-level field (plus a 14-bit offset). The 3rd-ed.\
+manual's three-field variant also allocates 12 bits per field for the same reason (one table per 16-KB page).
+\refbib{MOS 4e \S3.3.4 (page tables for large memories); CS:APP 3e \S9.6.3 (multi-level page tables).}
+\end{sol}
+
+% ---------------------------------------------------------------- Q3
+\questao{End-to-end address translation in the small memory system.}
+\fonte{Bryant and O'Hallaron, \textit{Computer Systems: A Programmer's Perspective}, 3rd ed., Ch.~9, Homework
+Problems 9.11 and 9.13, printed pp.~912--915 [PDF pp.~912--915]; no answer in the book; the on-disk CS:APP
+Instructor's Solution Manual (2nd ed.) has the same two problems with the same numbers.}
+
+\textbf{9.11} In the following series of problems, you are to show how the example memory system in Section 9.6.4
+translates a virtual address into a physical address and accesses the cache. For the given virtual address,
+indicate the TLB entry accessed, the physical address, and the cache byte value returned. Indicate whether the TLB
+misses, whether a page fault occurs, and whether a cache miss occurs. If there is a cache miss, enter ``---'' for
+``Cache byte returned.'' If there is a page fault, enter ``---'' for ``PPN'' and leave parts C and D blank.
+
+Virtual address: \texttt{0x027c}
+\begin{enumerate}[label=\Alph*.]
+\item Virtual address format \quad (bit boxes 13 12 11 10 9 8 7 6 5 4 3 2 1 0)
+\item Address translation \quad (Parameter / Value: VPN, TLB index, TLB tag, TLB hit? (Y/N), Page fault? (Y/N), PPN)
+\item Physical address format \quad (bit boxes 11 10 9 8 7 6 5 4 3 2 1 0)
+\item Physical memory reference \quad (Parameter / Value: Byte offset, Cache index, Cache tag, Cache hit? (Y/N), Cache
+byte returned)
+\end{enumerate}
+
+\textbf{9.13} Repeat Problem 9.11 for the following address.
+
+Virtual address: \texttt{0x0040} \quad (bit boxes 13 12 11 10 9 8 7 6 5 4 3 2 1 0)
+\begin{enumerate}[label=\Alph*.]
+\item Address translation \quad (VPN, TLB index, TLB tag, TLB hit? (Y/N), Page fault? (Y/N), PPN)
+\item Physical address format \quad (bit boxes 11 10 9 8 7 6 5 4 3 2 1 0)
+\item Physical memory reference \quad (Byte offset, Cache index, Cache tag, Cache hit? (Y/N), Cache byte returned)
+\end{enumerate}
+
+\begin{refmaterial}
+CS:APP 3e \S9.6.4, printed pp.~857--858. ``To keep things manageable, we make the following assumptions:
+the memory is byte addressable; memory accesses are to 1-byte words (not 4-byte words); virtual addresses are 14
+bits wide ($n = 14$); physical addresses are 12 bits wide ($m = 12$); the page size is 64 bytes ($P = 64$); the TLB
+is 4-way set associative with 16 total entries; the L1 d-cache is physically addressed and direct mapped, with a
+4-byte line size and 16 total sets.'' ``Since each page is $2^6 = 64$ bytes, the low-order 6 bits of the virtual and
+physical addresses serve as the VPO and PPO, respectively. The high-order 8 bits of the virtual address serve as the
+VPN. The high-order 6 bits of the physical address serve as the PPN.'' Figure 9.20 partitions the virtual address
+as TLBT = bits 13--8, TLBI = bits 7--6 (VPN = bits 13--6, VPO = bits 5--0), and the physical address as CT = bits
+11--6, CI = bits 5--2, CO = bits 1--0 (PPN = bits 11--6, PPO = bits 5--0).
+
+\smallskip
+\textit{Figure 9.20: TLB, page table, and cache for small memory system. All values in the TLB, page table, and
+cache are in hexadecimal notation.}
+
+\begin{center}\footnotesize
+(a) TLB: 4 sets, 16 entries, 4-way set associative\\[2pt]
+\begin{tabular}{c|ccc|ccc|ccc|ccc}
+\toprule
+Set & Tag & PPN & Valid & Tag & PPN & Valid & Tag & PPN & Valid & Tag & PPN & Valid\\
+\midrule
+0 & 03 & -- & 0 & 09 & 0D & 1 & 00 & -- & 0 & 07 & 02 & 1\\
+1 & 03 & 2D & 1 & 02 & -- & 0 & 04 & -- & 0 & 0A & -- & 0\\
+2 & 02 & -- & 0 & 08 & -- & 0 & 06 & -- & 0 & 03 & -- & 0\\
+3 & 07 & -- & 0 & 03 & 0D & 1 & 0A & 34 & 1 & 02 & -- & 0\\
+\bottomrule
+\end{tabular}
+
+\medskip
+(b) Page table: Only the first 16 PTEs are shown\\[2pt]
+\begin{tabular}{ccc@{\qquad}ccc}
+\toprule
+VPN & PPN & Valid & VPN & PPN & Valid\\
+\midrule
+00 & 28 & 1 & 08 & 13 & 1\\
+01 & --- & 0 & 09 & 17 & 1\\
+02 & 33 & 1 & 0A & 09 & 1\\
+03 & 02 & 1 & 0B & --- & 0\\
+04 & --- & 0 & 0C & --- & 0\\
+05 & 16 & 1 & 0D & 2D & 1\\
+06 & --- & 0 & 0E & 11 & 1\\
+07 & --- & 0 & 0F & 0D & 1\\
+\bottomrule
+\end{tabular}
+
+\medskip
+(c) Cache: 16 sets, 4-byte blocks, direct mapped\\[2pt]
+\begin{tabular}{ccc cccc}
+\toprule
+Idx & Tag & Valid & Blk 0 & Blk 1 & Blk 2 & Blk 3\\
+\midrule
+0 & 19 & 1 & 99 & 11 & 23 & 11\\
+1 & 15 & 0 & --- & --- & --- & ---\\
+2 & 1B & 1 & 00 & 02 & 04 & 08\\
+3 & 36 & 0 & --- & --- & --- & ---\\
+4 & 32 & 1 & 43 & 6D & 8F & 09\\
+5 & 0D & 1 & 36 & 72 & F0 & 1D\\
+6 & 31 & 0 & --- & --- & --- & ---\\
+7 & 16 & 1 & 11 & C2 & DF & 03\\
+8 & 24 & 1 & 3A & 00 & 51 & 89\\
+9 & 2D & 0 & --- & --- & --- & ---\\
+A & 2D & 1 & 93 & 15 & DA & 3B\\
+B & 0B & 0 & --- & --- & --- & ---\\
+C & 12 & 0 & --- & --- & --- & ---\\
+D & 16 & 1 & 04 & 96 & 34 & 15\\
+E & 13 & 1 & 83 & 77 & 1B & D3\\
+F & 14 & 0 & --- & --- & --- & ---\\
+\bottomrule
+\end{tabular}
+\end{center}
+\end{refmaterial}
+\resolespaco
+\begin{sol}
+\begin{notacao}
+\item VPN $=$ VA $\gg 6$, VPO $=$ VA mod 64; TLBI $=$ VPN mod 4, TLBT $=$ VPN $\gg 2$.
+\item PA $=$ PPN $\cdot 64 +$ PPO (PPO $=$ VPO); CO $=$ PA mod 4, CI $=$ (PA $\gg 2$) mod 16, CT $=$ PA $\gg 6$.
+\end{notacao}
+\passo{1}{(9.11, part A) $\texttt{0x027c}$ in 14 bits: \texttt{00 0010 0111 1100}. VPN $=$ bits 13--6
+$= \texttt{0000 1001} = \texttt{0x09}$; VPO $=$ bits 5--0 $= \texttt{11 1100} = \texttt{0x3c}$.}
+\passo{2}{(9.11, part B) TLBI $= \texttt{0x09} \bmod 4 = 1$, TLBT $= \texttt{0x09} \gg 2 = \texttt{0x02}$. TLB set 1
+holds tags 03 (valid), 02 (\emph{invalid}), 04 (invalid), 0A (invalid): TLB miss. The MMU reads PTE \texttt{0x09}:
+PPN \texttt{17}, valid 1, so no page fault, PPN $= \texttt{0x17}$.}
+\passo{3}{(9.11, part C) PA $= \texttt{0x17} \cdot 64 + \texttt{0x3c} = \texttt{0x5fc} = \texttt{0101 1111 1100}$.}
+\passo{4}{(9.11, part D) CO $=$ bits 1--0 $= \texttt{0x0}$; CI $=$ bits 5--2 $= \texttt{1111} = \texttt{0xf}$;
+CT $=$ bits 11--6 $= \texttt{010111} = \texttt{0x17}$. Cache set F has tag 14 and valid 0: cache miss, byte ``---''.}
+\passo{5}{(9.13, part A) $\texttt{0x0040} = \texttt{00 0000 0100 0000}$: VPN $= \texttt{0x01}$, VPO $= \texttt{0x00}$,
+TLBI $= 1$, TLBT $= \texttt{0x00}$. No entry of TLB set 1 has tag 00: TLB miss. PTE \texttt{0x01} has valid 0:
+page fault, PPN ``---''; parts B and C stay blank (the kernel must page in VP~1 and restart the access).}
+\par\textbf{Answer.}
+\begin{center}\small
+\begin{tabular}{lcc}
+\toprule
+ & 9.11 (\texttt{0x027c}) & 9.13 (\texttt{0x0040})\\
+\midrule
+VA bits & \texttt{00 0010 0111 1100} & \texttt{00 0000 0100 0000}\\
+VPN / TLBI / TLBT & \texttt{0x09} / \texttt{0x1} / \texttt{0x02} & \texttt{0x01} / \texttt{0x1} / \texttt{0x00}\\
+TLB hit? / Page fault? / PPN & N / N / \texttt{0x17} & N / Y / ---\\
+PA & \texttt{0x5fc} $=$ \texttt{0101 1111 1100} & (blank)\\
+CO / CI / CT & \texttt{0x0} / \texttt{0xf} / \texttt{0x17} & (blank)\\
+Cache hit? / byte & N / --- & (blank)\\
+\bottomrule
+\end{tabular}
+\end{center}
+Agrees with the CS:APP 2nd-ed.\ Instructor's Solution Manual (Problems 9.11 and 9.13). As a check on the
+transcribed tables, the same procedure reproduces the book's worked example (\texttt{0x03d4} $\to$ PA
+\texttt{0x354}, byte \texttt{0x36}) and Practice Problem 9.4 (\texttt{0x03d7} $\to$ byte \texttt{0x1d}).
+\refbib{CS:APP 3e \S9.6.4, Figures 9.19--9.20; deck slide ``Address translation on x86-64 (4-level paging)''.}
+\end{sol}
+
+% ---------------------------------------------------------------- Q4
+\questao{A strided loop that misses the TLB on every access.}
+\fonte{Tanenbaum and Bos, \textit{Modern Operating Systems}, 4th ed., Ch.~3, Problem 11, printed p.~255
+[PDF p.~286]; the on-disk MOS 3rd-ed.\ solutions manual has this problem as its Problem 7.}
+
+Consider the following C program:
+\begin{lstlisting}[language=C]
+int X[N];
+int step = M; /* M is some predefined constant */
+for (int i = 0; i < N; i += step) X[i] = X[i] + 1;
+\end{lstlisting}
+\begin{enumerate}[label=(\alph*)]
+\item If this program is run on a machine with a 4-KB page size and 64-entry TLB, what values of M and N will cause
+a TLB miss for every execution of the inner loop?
+\item Would your answer in part (a) be different if the loop were repeated many times? Explain.
+\end{enumerate}
+\resolespaco
+\begin{sol}
+\begin{notacao}
+\item $M$: stride in \texttt{int} elements (4 bytes each); $N$: array length in elements.
+\item A 4-KB page holds $4096/4 = 1024$ \texttt{int}s. The TLB is treated as fully associative with LRU replacement.
+\end{notacao}
+\passo{1}{(a) Successive iterations touch byte addresses $4iM$. Two accesses can share a page only if their distance
+$4M$ is smaller than 4096 bytes, i.e.\ $M < 1024$. With $M \ge 1024$ every iteration touches a page no earlier
+iteration touched, so a single pass misses on every access (cold misses), whatever $N$ is. With $M < 1024$ at least
+some consecutive accesses fall in the same page and hit.}
+\passo{2}{(b) When the loop repeats, pages touched in the previous pass may still be in the TLB. One pass touches
+$\lceil N/M \rceil$ distinct pages (for $M \ge 1024$). If they number 64 or fewer, they all stay resident after the
+first pass and every later access hits. Every access misses only if the pass touches at least 65 pages, so that LRU
+always evicts the page needed next: $\lceil N/M \rceil \ge 65 \iff N > 64M$.}
+\passo{3}{With the smallest stride $M = 1024$: $N > 65{,}536$ elements, i.e.\ \texttt{X} larger than
+$64 \times 4\,\text{KB} = 256\,\text{KB}$, the TLB reach.}
+\par\textbf{Answer.} (a) $M \ge 1024$ (one access per 4-KB page); any $N$. (b) Yes: $N$ now matters; the loop must
+cycle through more pages than the TLB holds, $N > 64M$ (for $M = 1024$, \texttt{X} must exceed 256 KB).
+The 3rd-ed.\ manual gives ``$M$ at least 4,096'' in (a): that is the page size in \emph{bytes}; in \texttt{int}
+elements the minimum stride is 1,024 (any $M \ge 1024$ works, so 4,096 also misses every time). Its part (b),
+``$N$ greater than 64K, that is, $X$ should exceed 256 KB'', agrees with Step 3. Real TLBs are set-associative,
+so the 65-page threshold is the fully associative idealization.
+\refbib{MOS 4e \S3.3.3 (TLBs); \texttt{rules/08} ``Pages and translation'' (TLB reach).}
+\end{sol}
+
+% ---------------------------------------------------------------- Q5
+\questao{Effective address-translation time.}
+\fonte{Tanenbaum and Bos, \textit{Modern Operating Systems}, 4th ed., Ch.~3, Problem 16, printed p.~255
+[PDF p.~286]; no answer on disk (no counterpart in the 3rd-ed.\ solutions manual).}
+
+You are given the following data about a virtual memory system:
+\begin{enumerate}[label=(\alph*)]
+\item The TLB can hold 1024 entries and can be accessed in 1 clock cycle (1 nsec).
+\item A page table entry can be found in 100 clock cycles or 100 nsec.
+\item The average page replacement time is 6 msec.
+\end{enumerate}
+If page references are handled by the TLB 99\% of the time, and only 0.01\% lead to a page fault, what is the
+effective address-translation time?
+\resolespaco
+\begin{sol}
+\begin{notacao}
+\item $t_{\text{TLB}} = 1$ ns, $t_{\text{PT}} = 100$ ns, $t_{\text{PF}} = 6$ ms $= 6\times10^{6}$ ns.
+\item $p_{\text{hit}} = 0.99$, $p_{\text{PF}} = 0.0001$, $p_{\text{walk}} = 1 - 0.99 - 0.0001 = 0.0099$ (TLB miss,
+page in memory).
+\end{notacao}
+\passo{1}{Every reference first looks in the TLB (1 ns). A TLB miss adds the page table lookup (100 ns); a page fault
+adds that lookup and then the replacement (6 ms).}
+\passo{2}{$t = 0.99(1) + 0.0099(1 + 100) + 0.0001(1 + 100 + 6\times10^{6})
+= 0.99 + 0.9999 + 600.0101 \approx 602.0$ ns.}
+\passo{3}{If one charges each case only its own cost (1, 100, $6\times10^{6}$ ns), the result is
+$0.99 + 0.99 + 600 = 601.98$ ns: the same answer to three digits.}
+\par\textbf{Answer.} About 602 ns per translation. The page-fault term alone is 600 ns: one fault in $10^{4}$
+references costs 300 times more than all the TLB hits together, which is why paging to disk must be rare and why,
+for managed heaps, reserved-but-untouched memory is harmless while touched memory that must be paged in is not.
+\refbib{MOS 4e \S3.3.3; CS:APP 3e \S9.3.4 (page faults); \texttt{rules/08} ``Pages and translation''.}
+\end{sol}
+
+% ---------------------------------------------------------------- Q6
+\questao{Block sizes and headers in an implicit free list.}
+\fonte{Bryant and O'Hallaron, \textit{Computer Systems: A Programmer's Perspective}, 3rd ed., Ch.~9, Homework
+Problem 9.15, printed p.~915 [PDF p.~915]; no answer in the book; the on-disk CS:APP 2nd-ed.\ manual solves the
+same problem with different request sizes.}
+
+Determine the block sizes and header values that would result from the following sequence of \texttt{malloc}
+requests. Assumptions: (1) The allocator maintains double-word alignment and uses an implicit free list with the
+block format from Figure 9.35. (2) Block sizes are rounded up to the nearest multiple of 8 bytes.
+
+\begin{center}\small
+\begin{tabular}{lcc}
+\toprule
+Request & Block size (decimal bytes) & Block header (hex)\\
+\midrule
+\texttt{malloc(4)} & \blank & \blank\\
+\texttt{malloc(7)} & \blank & \blank\\
+\texttt{malloc(19)} & \blank & \blank\\
+\texttt{malloc(22)} & \blank & \blank\\
+\bottomrule
+\end{tabular}
+\end{center}
+
+\begin{refmaterial}
+CS:APP 3e Figure 9.35, \textit{Format of a simple heap block} (printed p.~883): a one-word (32-bit) header, then
+the payload (allocated block only), then optional padding. Header bits 31--3 hold the block size; bits 2--1 are 0;
+bit 0 is $a$ ($a = 1$: Allocated, $a = 0$: Free). ``\texttt{malloc} returns a pointer to the beginning of the
+payload.'' ``The block size includes the header, payload, and any padding.'' Text of \S9.9.6: ``If we impose a
+double-word alignment constraint, then the block size is always a multiple of 8 and the 3 low-order bits of the
+block size are always zero.''
+\end{refmaterial}
+\resolespaco
+\begin{sol}
+\begin{notacao}
+\item $r$: requested payload; block size $= \lceil (r + 4)/8 \rceil \cdot 8$; header $=$ size \texttt{|} 1.
+\end{notacao}
+\passo{1}{Each block needs a 4-byte header plus the payload, rounded up to a multiple of 8.}
+\passo{2}{$4+4 = 8 \to 8$; $7+4 = 11 \to 16$; $19+4 = 23 \to 24$; $22+4 = 26 \to 32$.}
+\passo{3}{The header stores the size with the allocated bit set: $8|1 = \texttt{0x9}$, $16|1 = \texttt{0x11}$,
+$24|1 = \texttt{0x19}$, $32|1 = \texttt{0x21}$.}
+\par\textbf{Answer.} 8 / \texttt{0x9}; 16 / \texttt{0x11}; 24 / \texttt{0x19}; 32 / \texttt{0x21}. (The
+2nd-ed.\ manual's variant, requests 3, 11, 20, 21, has the same four sizes and headers.) Internal fragmentation:
+$4+9+5+10 = 28$ of 80 bytes are header or padding.
+\refbib{CS:APP 3e \S9.9.6 (implicit free lists), Practice Problem 9.6; deck slide ``malloc''.}
+\end{sol}
+
+% ---------------------------------------------------------------- Q7
+\questao{Minimum block size with an explicit free list.}
+\fonte{Bryant and O'Hallaron, \textit{Computer Systems: A Programmer's Perspective}, 3rd ed., Ch.~9, Homework
+Problem 9.16, printed p.~915 [PDF p.~915]; no answer in the book; the on-disk CS:APP 2nd-ed.\ manual has this
+problem (see the note in the solution).}
+
+Determine the minimum block size for each of the following combinations of alignment requirements and block
+formats. Assumptions: Explicit free list, 4-byte pred and succ pointers in each free block, zero-size payloads are
+not allowed, and headers and footers are stored in 4-byte words.
+
+\begin{center}\small
+\begin{tabular}{llll}
+\toprule
+Alignment & Allocated block & Free block & Minimum block size (bytes)\\
+\midrule
+Single word & Header and footer & Header and footer & \blank\\
+Single word & Header, but no footer & Header and footer & \blank\\
+Double word & Header and footer & Header and footer & \blank\\
+Double word & Header, but no footer & Header and footer & \blank\\
+\bottomrule
+\end{tabular}
+\end{center}
+\resolespaco
+\begin{sol}
+\begin{notacao}
+\item Word $=$ 4 bytes; single-word alignment: sizes are multiples of 4; double-word: multiples of 8.
+\end{notacao}
+\passo{1}{Any block may at some time be free, so it must hold a free block: header (4) $+$ pred (4) $+$ succ (4)
+$+$ footer (4) $=$ 16 bytes. The pointers live in the (unused) payload area of a free block.}
+\passo{2}{Smallest \emph{allocated} block (payload $\ge 1$ byte): single word, header$+$footer: $4+4+1 \to 12$;
+single word, header only: $4+1 \to 8$; double word, header$+$footer: $4+4+1 \to 16$; double word, header only:
+$4+1 \to 8$.}
+\passo{3}{Minimum block $= \max(\text{allocated minimum}, 16)$ rounded to the alignment: $\max(12,16)=16$,
+$\max(8,16)=16$, $\max(16,16)=16$, $\max(8,16)=16$.}
+\par\textbf{Answer.} 16 bytes in all four rows: with an explicit list the two free-list pointers, not the
+footer, set the floor. Note on the manual: the 2nd-ed.\ manual's table lists 20 and 24 bytes for the
+header-and-footer rows and 16 for the no-footer rows; 20/24 would follow only if the pred/succ pointers had to
+coexist with a payload, but a free block has no payload, so those pointers reuse its space (CS:APP Figure 9.48).
+The manual's own remark, that the no-footer rows give 16 bytes for either alignment, agrees with Step 3.
+\refbib{CS:APP 3e \S9.9.13 (explicit free lists), Practice Problem 9.7; \texttt{rules/08} ``Allocator design''.}
+\end{sol}
+
+% =============================================================================
+\bloco{2}{Original exercises: TLB reach and allocation-free C\#}{Questions 8--11}
+
+% ---------------------------------------------------------------- Q8
+\questao{TLB reach with 4-KiB and 2-MiB pages.}
+\origem{original exercise on TLB reach and large pages, built on \texttt{rules/08\_virtual-memory-allocation.md}
+``Pages and translation'' (self-check question 1) and deck slide ``The TLB and TLB reach''.}
+
+A core has a 64-entry L1 data TLB and a 1,536-entry second-level TLB (STLB); assume the STLB can hold 4-KiB and
+2-MiB translations alike. A program works on a 4-GiB array of \texttt{double}.
+\begin{enumerate}[label=(\alph*)]
+\item Compute the reach of the L1 DTLB and of the STLB with 4-KiB pages, and of the STLB with 2-MiB pages.
+\item The program streams once through the whole array. How many distinct pages does it touch with each page size,
+and how many \texttt{double} elements are read per STLB miss?
+\item The program instead reads \texttt{double}s at uniformly random positions. Estimate the probability that the
+translation is in the STLB, in steady state, for each page size.
+\item A 4-MiB working set fits in a 12-MiB L3 cache. Explain why random accesses to it can still pay a page walk
+with 4-KiB pages, and why that walk is usually cheaper than a DRAM access.
+\end{enumerate}
+\resolespaco
+\begin{sol}
+\begin{notacao}
+\item Reach $=$ entries $\times$ page size.
+\end{notacao}
+\passo{1}{(a) L1 DTLB: $64 \times 4\,\text{KiB} = 256$ KiB. STLB: $1536 \times 4\,\text{KiB} = 6$ MiB with 4-KiB pages;
+$1536 \times 2\,\text{MiB} = 3$ GiB with 2-MiB pages.}
+\passo{2}{(b) $4\,\text{GiB}/4\,\text{KiB} = 1{,}048{,}576$ pages versus $4\,\text{GiB}/2\,\text{MiB} = 2048$ pages.
+A stream misses once per page: one miss per $4096/8 = 512$ \texttt{double}s with small pages, one per
+$2\,\text{MiB}/8 = 262{,}144$ with large pages.}
+\passo{3}{(c) A random access hits only if its page is among the resident translations, roughly reach $/$ data
+size: $6\,\text{MiB}/4\,\text{GiB} \approx 0.15\%$ with 4-KiB pages, $3\,\text{GiB}/4\,\text{GiB} = 75\%$ with
+2-MiB pages.}
+\passo{4}{(d) 4 MiB exceeds the 256-KiB L1 DTLB reach (and uses 2/3 of the 6-MiB STLB reach, with conflicts in a
+set-associative STLB), so translations miss even though every data line sits in L3. The walk reads page-table
+entries, which are ordinary cacheable data: for a small working set the upper levels of the page table stay in
+the caches, so the walk costs a few cache hits rather than four DRAM reads.}
+\par\textbf{Answer.} (a) 256 KiB; 6 MiB; 3 GiB. (b) 1,048,576 vs 2,048 pages; one miss per 512 vs 262,144
+elements. (c) about 0.15\% vs 75\%. (d) Data in cache does not imply translation in the TLB; the walk mostly hits
+in cache.
+\refbib{\texttt{rules/08} ``Pages and translation''; CS:APP 3e \S9.6.2 (TLB); Q4 of this list.}
+\end{sol}
+
+% ---------------------------------------------------------------- Q9
+\questao{What a managed object costs, and where it lands.}
+\origem{original exercise on .NET object sizes and the LOH threshold, built on \texttt{rules/08\_virtual-memory-allocation.md}
+``Object sizes'' and ``Bump allocation in .NET'' and deck slide ``The .NET allocation context: a bump allocator per thread''.}
+
+On 64-bit .NET every reference-type instance starts with an 8-byte object header and an 8-byte method-table
+pointer; arrays add an 8-byte length field (the 4-byte length padded to 8); a \texttt{string} stores a 4-byte length,
+its UTF-16 characters and a 2-byte terminator; sizes are rounded up to a multiple of 8, with a minimum of 24 bytes.
+Objects of at least 85,000 bytes are allocated on the LOH.
+\begin{enumerate}[label=(\alph*)]
+\item Give the size in bytes of: \texttt{new object()}; an instance of \texttt{class OneInt \{ int X; \}};
+of \texttt{class TwoLongs \{ long A, B; \}}; \texttt{new byte[0]}, \texttt{new byte[1]}, \texttt{new byte[9]},
+\texttt{new int[10]}, \texttt{new long[10]}; a 10-character \texttt{string}.
+\item What is the largest \texttt{byte[]} and the largest \texttt{long[]} that stay in the small object heap?
+\item How would you confirm (a) and (b) from inside a program, without a profiler?
+\item A web handler allocates a fresh 100-KB \texttt{byte[]} per request. What happens to it, and what is the fix?
+\end{enumerate}
+\resolespaco
+\begin{sol}
+\begin{notacao}
+\item $\text{r8}(x) = \max(24, 8\lceil x/8\rceil)$; array of $n$ elements of $e$ bytes: $\text{r8}(24 + ne)$;
+string of $n$ chars: $\text{r8}(22 + 2n)$.
+\end{notacao}
+\passo{1}{(a) \texttt{object}: $\text{r8}(16) = 24$. \texttt{OneInt}: $\text{r8}(16+4) = 24$. \texttt{TwoLongs}:
+$\text{r8}(16+16) = 32$. \texttt{byte[0]}: 24; \texttt{byte[1]}: $\text{r8}(25) = 32$; \texttt{byte[9]}:
+$\text{r8}(33) = 40$; \texttt{int[10]}: $24+40 = 64$; \texttt{long[10]}: $24+80 = 104$; 10-char string:
+$\text{r8}(42) = 48$.}
+\passo{2}{(b) A \texttt{byte[n]} has size $24+n$; it stays on the SOH while $24+n < 85{,}000$, i.e.\
+$n \le 84{,}975$. A \texttt{long[n]}: $24+8n < 85{,}000 \iff n \le 10{,}621$.}
+\passo{3}{(c) \texttt{GC.GetAllocatedBytesForCurrentThread()} before and after one allocation gives its size (after
+a warm-up call, so JIT allocations do not count); \texttt{GC.GetGeneration(obj)} right after allocation returns 0
+for a fresh SOH object and 2 for a LOH object. \texttt{Listas/check/L08/AllocChecks} does both and printed exactly
+the sizes of Step 1, generation 0 for \texttt{byte[84975]} and \texttt{long[10621]}, and generation 2 for
+\texttt{byte[84976]} and \texttt{long[10622]} (.NET 10.0.1, x64).}
+\passo{4}{(d) 100 KB $\ge$ 85,000 B: each buffer goes to the LOH, is freed only by a gen2 GC, and the LOH is not
+compacted by default, so a high request rate causes gen2 collections and fragmentation. Rent it from
+\texttt{ArrayPool<byte>.Shared} (return it in \texttt{finally}), or process the request in chunks below the
+threshold.}
+\par\textbf{Answer.} (a) 24, 24, 32, 24, 32, 40, 64, 104, 48 bytes. (b) \texttt{byte[84975]} and
+\texttt{long[10621]} (one more element crosses 85,000 B). (c) Allocated-bytes delta and \texttt{GC.GetGeneration}.
+(d) LOH churn and gen2 GCs; pool the buffer.
+\refbib{\texttt{rules/08} ``Object sizes''; Kokosa 2e ch.~5--6; \texttt{rules/09} (LOH, gen2).}
+\end{sol}
+
+% ---------------------------------------------------------------- Q10
+\questao{The \texttt{ArrayPool} length bug.}
+\origem{original exercise on \texttt{ArrayPool<T>} misuse, built on \texttt{rules/08\_virtual-memory-allocation.md}
+``Allocation-free toolkit'' and ``Common pitfalls'' (self-check question 5) and deck slide ``ArrayPool<T>''.}
+
+Consider this fragment (it runs on one thread; assume the shared pool hands back the array that was just returned,
+which it does on the same thread):
+\begin{lstlisting}[language=CSharp]
+byte[] first = ArrayPool<byte>.Shared.Rent(1000);
+first.AsSpan().Fill(0xFF);                 // a previous renter leaves data behind
+ArrayPool<byte>.Shared.Return(first);
+
+byte[] buf = ArrayPool<byte>.Shared.Rent(1000);
+for (int i = 0; i < 1000; i++) buf[i] = 1;  // the caller writes exactly 1000 bytes
+int sum = 0;
+foreach (byte b in buf) sum += b;          // (*)
+Console.WriteLine(sum);
+ArrayPool<byte>.Shared.Return(buf);
+\end{lstlisting}
+\begin{enumerate}[label=(\alph*)]
+\item The shared pool keeps arrays in power-of-two size buckets. What is \texttt{buf.Length}, and what does the
+program print?
+\item Fix line (*). Then name two further misuse bugs of a pooled array that, like this one, raise no exception.
+\item Rewrite the rent/use/return so that the array is returned even if the processing throws.
+\end{enumerate}
+\resolespaco
+\begin{sol}
+\begin{notacao}
+\item $n = 1000$: requested length; $L$: actual length of the rented array.
+\end{notacao}
+\passo{1}{(a) \texttt{Rent(n)} returns an array of length \emph{at least} $n$; with power-of-two buckets
+$L = 1024$. The loop (*) runs over all 1024 bytes: 1000 ones written by the caller plus 24 stale \texttt{0xFF}
+bytes from the previous renter: $1000 + 24 \times 255 = 7120$.}
+\passo{2}{(b) Iterate over the requested length only: \texttt{foreach (byte b in buf.AsSpan(0, 1000))}, which gives
+1000. Other silent bugs: returning the same array twice (two later renters share it); keeping a \texttt{Span} or
+reference to the array after \texttt{Return} (someone else's data appears in it); assuming a rented array is zeroed.}
+\passo{3}{(c)}
+\begin{lstlisting}[language=CSharp]
+const int n = 1000;
+byte[] buf = ArrayPool<byte>.Shared.Rent(n);
+try
+{
+    Span<byte> data = buf.AsSpan(0, n);    // never use buf.Length from here on
+    data.Fill(1);
+    int sum = 0;
+    foreach (byte b in data) sum += b;
+    Console.WriteLine(sum);                 // 1000
+}
+finally
+{
+    ArrayPool<byte>.Shared.Return(buf);     // exactly once; buf is dead after this line
+}
+\end{lstlisting}
+\par\textbf{Answer.} (a) $L = 1024$; it prints 7120 instead of 1000. (b) Slice to the requested length; other
+silent bugs: double return, use after return, reading unwritten (stale) elements. (c) Slice once, return in
+\texttt{finally}. Observed with \texttt{Listas/check/L08/AllocChecks}: \texttt{Rent(1000).Length = 1024}, the
+same array handed back, sums 7120 (over \texttt{buf.Length}) and 1000 (over \texttt{[0,1000)}).
+\refbib{\texttt{rules/08} ``Allocation-free toolkit'', ``Common pitfalls''; MS Learn \texttt{ArrayPool<T>} API.}
+\end{sol}
+
+% ---------------------------------------------------------------- Q11
+\questao{Counting, then removing, the allocations of a line parser.}
+\origem{original exercise on allocation-free parsing with \texttt{Span<T>}, \texttt{stackalloc} and the pool, built on
+\texttt{rules/08\_virtual-memory-allocation.md} ``Allocation-free toolkit'' and ``Code patterns'' and deck slides
+``Worked example: a log-line parser (baseline)'' / ``Worked example: the span version''.}
+
+The baseline sums the comma-separated integers of a line:
+\begin{lstlisting}[language=CSharp]
+static long SumSplit(string s)
+{
+    long sum = 0;
+    foreach (string part in s.Split(',')) sum += int.Parse(part.Trim());
+    return sum;
+}
+\end{lstlisting}
+\begin{enumerate}[label=(\alph*)]
+\item For the line \texttt{" 12, -7,300 ,4,  5"} list every heap allocation of \texttt{SumSplit} and predict the
+bytes allocated per call with the size rules of Question 9. (\texttt{Split} builds its result list on the stack;
+\texttt{Trim} returns the same string when there is nothing to trim.)
+\item Write \texttt{SumSpan(ReadOnlySpan<char>)} with the same result and no allocation (.NET 9+).
+\item The \texttt{FormatValues} method of \texttt{rules/08} (``Code patterns'') formats integers into a
+\texttt{stackalloc} buffer of 256 chars when \texttt{values.Length~*~12 <= 256}, and otherwise into a buffer
+rented from \texttt{ArrayPool<char>.Shared}. How many bytes does it allocate per call for 3 values, and for 100
+values once the program has run for a while? Why?
+\item Your benchmark of the span version reports 0 B allocated. Name two memory costs it still has.
+\end{enumerate}
+\resolespaco
+\begin{sol}
+\begin{notacao}
+\item String of $n$ chars: $\text{r8}(22+2n)$ bytes; \texttt{string[]} of $k$ elements: $24 + 8k$ bytes.
+\end{notacao}
+\passo{1}{(a) \texttt{Split} returns a \texttt{string[5]}: $24 + 40 = 64$ B. The five substrings
+\texttt{" 12"}, \texttt{" -7"}, \texttt{"300 "}, \texttt{"4"}, \texttt{"  5"} have 3, 3, 4, 1, 3 chars:
+$32+32+32+24+32 = 152$ B. \texttt{Trim} allocates new strings for the four parts with spaces,
+\texttt{"12"}, \texttt{"-7"}, \texttt{"300"}, \texttt{"5"}: $32+32+32+24 = 120$ B (\texttt{"4"} is returned
+as is). \texttt{int.Parse} allocates nothing. Total $64 + 152 + 120 = 336$ B per call.}
+\passo{2}{(b) Split the span into \texttt{Range}s and parse slices: no substring, no array.}
+\begin{lstlisting}[language=CSharp]
+static long SumSpan(ReadOnlySpan<char> s)
+{
+    long sum = 0;
+    foreach (Range r in s.Split(','))      // MemoryExtensions.Split: yields Ranges
+        sum += int.Parse(s[r].Trim());     // ReadOnlySpan<char> overloads
+    return sum;
+}
+\end{lstlisting}
+\passo{3}{Observed (\texttt{AllocChecks}, 1,000 calls each after warm-up): both return 314; \texttt{SumSplit}
+allocates 336 B per line, exactly the prediction of Step 1; \texttt{SumSpan} allocates 0 B.}
+\passo{4}{(c) 3 values: $36 \le 256$, so the scratch buffer is \texttt{stackalloc}: 0 B. 100 values:
+$1200 > 256$, so it rents from the pool; after the first call has created the pool's bucket array and the
+rented array has been returned, later calls reuse it: 0 B as well. Observed: 0 B for both calls after one warm-up
+call, and the 3-value output \texttt{"1,-22,333,"}.}
+\passo{5}{(d) The stack buffer (256 chars $=$ 512 B) and the pooled 2-KB array still occupy cache lines and must be
+touched, possibly faulting in a fresh stack page or evicting useful data; the pooled array also stays alive
+(promoted to gen2) for the life of the process. ``0 B allocated'' measures GC heap growth, not memory traffic.}
+\par\textbf{Answer.} (a) One \texttt{string[5]} (64 B), five substrings (152 B), four trimmed strings (120 B):
+336 B per call, confirmed by measurement. (b) \texttt{SumSpan} above: 0 B. (c) 0 B and 0 B (stack buffer; reused
+pooled array). (d) Cache/page footprint of the scratch buffers and the permanently retained pooled array.
+\refbib{\texttt{rules/08} ``Allocation-free toolkit'', ``Measuring'', ``Common pitfalls'';\\ program \texttt{Listas/check/L08/AllocChecks/Program.cs}.}
+\end{sol}
+
+\end{document}

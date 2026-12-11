@@ -1,0 +1,609 @@
+% =============================================================================
+% L06 --- exercise list with answer key, one source file.
+% Preamble and macros follow the MPE list template (econometria-avancada-01-mpe,
+% Listas/lista-L05-book-exercises.tex), plus listings for code.
+%
+% TWO BUILDS (run from Listas/, each twice):
+%   pdflatex -interaction=nonstopmode -halt-on-error lista-L06-memory-hierarchy.tex
+%   pdflatex -interaction=nonstopmode -halt-on-error -jobname=lista-L06-memory-hierarchy-gabarito "\def\buildkey{}\input{lista-L06-memory-hierarchy.tex}"
+% Check: pdffonts on both PDFs -> Type 1 only, uni = yes.
+% Numbers: python Listas/check/L06-check.py ; C#/C programs: Listas/check/L06/
+% =============================================================================
+\documentclass[11pt,a4paper]{article}
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage{lmodern}   % Type 1 vector fonts (replaces PK bitmaps)
+\usepackage{cmap}      % ToUnicode CMap -> copyable text and accents
+\usepackage[english]{babel}
+\usepackage{amsmath,amssymb,amsfonts}
+\usepackage[a4paper,margin=2.2cm]{geometry}
+\usepackage{enumitem}
+\usepackage{fancyhdr}
+\usepackage{comment}
+% One cut file per job: parallel builds in one folder would otherwise share comment.cut and
+% swap solutions. Redefine DefaultCutFileName; overriding CommentCutFile alone is reset by comment.sty.
+\def\DefaultCutFileName{\def\CommentCutFile{\jobname.cut}}
+\usepackage{needspace}
+\usepackage{xcolor}
+\usepackage{microtype}
+\usepackage{booktabs}
+\usepackage{array}
+\usepackage{textcomp}
+\usepackage{listings}
+\usepackage{xurl}
+\usepackage[hidelinks]{hyperref}
+
+% ====================== CONFIGURATION ======================
+\newif\ifsolucoes
+\ifdefined\buildkey\solucoestrue\else\solucoesfalse\fi
+
+\newcommand{\disciplina}{Writing Efficient C\#/.NET by Leveraging Computer Architecture}
+\newcommand{\listatema}{L06 --- The memory hierarchy and cache-friendly code}
+\newcommand{\espacoresol}{4.5cm}   % height of the solving space in the blank list
+
+% ====================== MACHINERY ======================
+\ifsolucoes\includecomment{sol}\else\excludecomment{sol}\fi
+
+\pagestyle{fancy}\fancyhf{}
+\lhead{\footnotesize\disciplina}
+\rhead{\footnotesize List L06\ifsolucoes{} --- Solutions\fi}
+\cfoot{\footnotesize\thepage}
+\renewcommand{\headrulewidth}{0.3pt}
+\setlength{\headheight}{14pt}
+
+\setlist{topsep=2pt,itemsep=2pt}
+\newcounter{questao}
+\renewcommand{\theequation}{Q\thequestao.\arabic{equation}}
+
+% Question (automatic numbering; resets the equation counter)
+\newcommand{\questao}[1]{\refstepcounter{questao}\setcounter{equation}{0}\medskip\needspace{5\baselineskip}\noindent
+  \textbf{Question \thequestao.}~#1\par}
+% Source line that opens every real exercise
+\newcommand{\fonte}[1]{\par\noindent{\small\textit{Source:} #1}\par\smallskip}
+% Origin line that opens every original exercise (never a book source line)
+\newcommand{\origem}[1]{\par\noindent{\small\sloppy\textit{Origin:} #1\par}\smallskip}
+% What a statement refers to outside itself (figure, table, earlier problem, code)
+\newenvironment{refmaterial}{\par\smallskip\noindent\begingroup\small\textbf{Referenced material.}~}{\endgroup\par\smallskip}
+
+% Notation list that opens a solution
+\newenvironment{notacao}{\par\smallskip\noindent\textbf{Notation.}\begin{itemize}[leftmargin=1.4em,topsep=1pt,itemsep=0pt]\small}{\end{itemize}}
+\allowdisplaybreaks
+
+% Solving space in the blank list
+\newcommand{\resolespaco}{\ifsolucoes\else\par\textit{Solution:}\vspace{\espacoresol}\par\fi}
+
+% Solution step (use inside sol)
+\newcommand{\passo}[2]{\par\smallskip\noindent\textbf{Step --- #1.}~#2}
+\newcommand{\intuicao}[1]{\par\smallskip\noindent\textit{Intuition.}~#1}
+\newcommand{\refbib}[1]{\par\smallskip\noindent{\footnotesize\color{black!60}\textbf{Ref:} #1}}
+\newcommand{\resposta}[1]{\par\smallskip\noindent\textbf{Answer.}~#1}
+
+% Code
+\lstset{basicstyle=\ttfamily\small,columns=fullflexible,keepspaces=true,breaklines=true,
+  upquote=true,showstringspaces=false,frame=single,framerule=0.3pt,rulecolor=\color{black!30},
+  xleftmargin=0.5em,xrightmargin=0.5em,aboveskip=4pt,belowskip=4pt,
+  keywordstyle=\color{blue!55!black}\bfseries,commentstyle=\color{black!55}\itshape}
+\lstdefinelanguage{CSharp}[Sharp]{C}{morekeywords={var,readonly,record,init,nameof,unchecked,checked,stackalloc,ref,in,out,sealed,static,unsafe,fixed,where}}
+\lstdefinelanguage{asm}{morecomment=[l]{;},morecomment=[l]{\#},sensitive=false}
+
+% =============================================================================
+\begin{document}
+\begin{center}
+  {\Large\bfseries \disciplina}\\[2pt]
+  {\large Exercise list: \listatema}\ifsolucoes\\[2pt]\textit{Solutions}\fi
+\end{center}
+\vspace{2pt}
+\sloppy
+\tolerance=2000\emergencystretch=3em
+
+{\footnotesize\noindent\textbf{Instructions.} Scope: \texttt{rules/06\_memory-hierarchy.md} and the deck
+\texttt{Aula/\allowbreak class-06/\allowbreak class-06-memory-hierarchy.pdf}. Questions 1--5 are real exercises from Bryant and
+O'Hallaron, \textit{Computer Systems: A Programmer's Perspective}, 3rd ed.\ (CS:APP), Ch.~6; their
+statements are reproduced from the book PDF and what they refer to follows in a \emph{Referenced
+material} block. Questions 6--10 are original (C\# and cache-geometry exercises; the C\#/.NET books have no
+exercises) and say so in their \emph{Origin} line. \texttt{Listas/check/L06-check.py} replays every access
+pattern on a small LRU cache simulator and asserts every number; the C\# program in
+\texttt{Listas/check/L06/} checks the array layouts of Question 9. Show your steps.\par}
+
+\bigskip
+% ---------------------------------------------------------------- Q1
+\questao{Permuting loops for stride 1 (basic).}
+\fonte{Bryant and O'Hallaron, \textit{CS:APP}, 3rd ed.\ (2015), Ch.~6, \S6.2.1, Practice Problem 6.7,
+printed p.~644 [PDF p.~644]; solution in the book at the chapter end (p.~698).}
+
+Permute the loops in the following function so that it scans the three-dimensional array
+\texttt{a} with a stride-1 reference pattern.
+\begin{lstlisting}[language=C]
+int productarray3d(int a[N][N][N])
+{
+    int i, j, k, product = 1;
+
+    for (i = N-1; i >= 0; i--) {
+        for (j = N-1; j >= 0; j--) {
+            for (k = N-1; k >= 0; k--) {
+                product *= a[j][k][i];
+            }
+        }
+    }
+    return product;
+}
+\end{lstlisting}
+\resolespaco
+\begin{sol}
+\begin{notacao}
+\item C arrays are row-major: \texttt{a[x][y][z]} is at byte offset $4\,(N^2x+Ny+z)$, so the
+\emph{rightmost} index has stride 4 bytes (one \texttt{int}).
+\end{notacao}
+\passo{1, read the subscript}{The reference is \texttt{a[j][k][i]}: \texttt{i} is the rightmost
+subscript (stride 1), \texttt{k} the middle one (stride $N$), \texttt{j} the leftmost (stride $N^2$).}
+\passo{2, order the loops}{The innermost loop must run the rightmost subscript: \texttt{j} outermost,
+then \texttt{k}, then \texttt{i} innermost. The body and the loop bounds stay as they are
+(multiplication is commutative, so the product is unchanged).}
+\begin{lstlisting}[language=C]
+for (j = N-1; j >= 0; j--)
+    for (k = N-1; k >= 0; k--)
+        for (i = N-1; i >= 0; i--)
+            product *= a[j][k][i];
+\end{lstlisting}
+\resposta{Loop order $j\to k\to i$ (outer to inner), as in the book's solution. The scan runs downward
+through memory, which is still stride 1 (a descending stream is detected by the prefetcher as well).}
+\refbib{CS:APP 3e \S6.2.1; \texttt{rules/06\_memory-hierarchy.md}, ``Locality''; deck class 06, slide
+``Loop order: follow the layout''.}
+\end{sol}
+
+% ---------------------------------------------------------------- Q2
+\questao{Cache parameters (basic).}
+\fonte{Bryant and O'Hallaron, \textit{CS:APP}, 3rd ed.\ (2015), Ch.~6, \S6.4.1, Practice Problem 6.9,
+printed p.~652 [PDF p.~652]; solution in the book at the chapter end (p.~699).}
+
+The following table gives the parameters for a number of different caches. For each cache, determine
+the number of cache sets ($S$), tag bits ($t$), set index bits ($s$), and block offset bits ($b$).
+\begin{center}\small
+\begin{tabular}{crrrrcccc}
+\toprule
+Cache & $m$ & $C$ & $B$ & $E$ & $S$ & $t$ & $s$ & $b$\\
+\midrule
+1. & 32 & 1,024 & 4 & 1 & & & & \\
+2. & 32 & 1,024 & 8 & 4 & & & & \\
+3. & 32 & 1,024 & 32 & 32 & & & & \\
+\bottomrule
+\end{tabular}
+\end{center}
+\begin{refmaterial}
+\S6.4.1: each memory address has $m$ bits; the cache is an array of $S=2^s$ sets, each with $E$ lines;
+each line holds a block of $B=2^b$ bytes and $t=m-(b+s)$ tag bits; the capacity is
+$C=S\times E\times B$.
+\end{refmaterial}
+\resolespaco
+\begin{sol}
+\begin{notacao}
+\item $S=C/(B\,E)$, $s=\log_2 S$, $b=\log_2 B$, $t=m-s-b$.
+\end{notacao}
+\passo{1}{$S=1024/(4\cdot 1)=256$, $s=8$, $b=2$, $t=32-8-2=22$ (direct-mapped).}
+\passo{2}{$S=1024/(8\cdot 4)=32$, $s=5$, $b=3$, $t=24$ (4-way set associative).}
+\passo{3}{$S=1024/(32\cdot 32)=1$, $s=0$, $b=5$, $t=27$ (fully associative: one set, no index bits).}
+\resposta{1: $(S,t,s,b)=(256,22,8,2)$; 2: $(32,24,5,3)$; 3: $(1,27,0,5)$, as in the book.}
+\refbib{CS:APP 3e \S6.4.1, Figs.~6.25--6.26; \texttt{rules/06\_memory-hierarchy.md}, ``Cache
+organization''.}
+\end{sol}
+
+% ---------------------------------------------------------------- Q3
+\questao{Address decomposition and lookups in a 2-way cache (medium).}
+\fonte{Bryant and O'Hallaron, \textit{CS:APP}, 3rd ed.\ (2015), Ch.~6, \S6.4.3, Practice Problems
+6.12, 6.13, 6.14 and 6.15, printed pp.~664--666 [PDF pp.~664--666]; solutions in the book at the chapter
+end (pp.~699--701).}
+
+\textbf{Problem 6.12.} The problems that follow will help reinforce your understanding of how caches
+work. Assume the following:
+\begin{itemize}
+\item The memory is byte addressable.
+\item Memory accesses are to 1-byte words (not to 4-byte words).
+\item Addresses are 13 bits wide.
+\item The cache is two-way set associative ($E=2$), with a 4-byte block size ($B=4$) and eight sets
+($S=8$).
+\end{itemize}
+The contents of the cache are as follows, with all numbers given in hexadecimal notation.
+\begin{center}\footnotesize
+\textit{2-way set associative cache}\\[2pt]
+\setlength{\tabcolsep}{3.5pt}
+\begin{tabular}{c|cccccc|cccccc}
+\toprule
+& \multicolumn{6}{c|}{Line 0} & \multicolumn{6}{c}{Line 1}\\
+Set index & Tag & Valid & Byte 0 & Byte 1 & Byte 2 & Byte 3 & Tag & Valid & Byte 0 & Byte 1 & Byte 2 & Byte 3\\
+\midrule
+0 & 09 & 1 & 86 & 30 & 3F & 10 & 00 & 0 & --- & --- & --- & ---\\
+1 & 45 & 1 & 60 & 4F & E0 & 23 & 38 & 1 & 00 & BC & 0B & 37\\
+2 & EB & 0 & --- & --- & --- & --- & 0B & 0 & --- & --- & --- & ---\\
+3 & 06 & 0 & --- & --- & --- & --- & 32 & 1 & 12 & 08 & 7B & AD\\
+4 & C7 & 1 & 06 & 78 & 07 & C5 & 05 & 1 & 40 & 67 & C2 & 3B\\
+5 & 71 & 1 & 0B & DE & 18 & 4B & 6E & 0 & --- & --- & --- & ---\\
+6 & 91 & 1 & A0 & B7 & 26 & 2D & F0 & 0 & --- & --- & --- & ---\\
+7 & 46 & 0 & --- & --- & --- & --- & DE & 1 & 12 & C0 & 88 & 37\\
+\bottomrule
+\end{tabular}
+\end{center}
+The following figure shows the format of an address (1 bit per box). Indicate (by labeling the diagram)
+the fields that would be used to determine the following:\\
+CO.\ The cache block offset\quad CI.\ The cache set index\quad CT.\ The cache tag
+\begin{center}\small
+\begin{tabular}{|*{13}{p{0.9em}|}}
+\hline
+&&&&&&&&&&&&\\
+\hline
+\multicolumn{1}{c}{12}&\multicolumn{1}{c}{11}&\multicolumn{1}{c}{10}&\multicolumn{1}{c}{9}&\multicolumn{1}{c}{8}&\multicolumn{1}{c}{7}&\multicolumn{1}{c}{6}&\multicolumn{1}{c}{5}&\multicolumn{1}{c}{4}&\multicolumn{1}{c}{3}&\multicolumn{1}{c}{2}&\multicolumn{1}{c}{1}&\multicolumn{1}{c}{0}\\
+\end{tabular}
+\end{center}
+\textbf{Problem 6.13.} Suppose a program running on the machine in Problem 6.12 references the 1-byte
+word at address \texttt{0x0D53}. Indicate the cache entry accessed and the cache byte value returned in
+hexadecimal notation. Indicate whether a cache miss occurs. If there is a cache miss, enter ``---'' for
+``Cache byte returned.''
+\begin{enumerate}[label=\Alph*.]
+\item Address format (1 bit per box): [the 13-box diagram above]
+\item Memory reference: fill in Cache block offset (CO) \texttt{0x\_\_}; Cache set index (CI)
+\texttt{0x\_\_}; Cache tag (CT) \texttt{0x\_\_}; Cache hit? (Y/N); Cache byte returned \texttt{0x\_\_}.
+\end{enumerate}
+\textbf{Problem 6.14.} Repeat Problem 6.13 for memory address \texttt{0x0CB4}.\\
+\textbf{Problem 6.15.} Repeat Problem 6.13 for memory address \texttt{0x0A31}.
+\resolespaco
+\begin{sol}
+\begin{notacao}
+\item $b=\log_2 4=2$ offset bits, $s=\log_2 8=3$ index bits, $t=13-3-2=8$ tag bits.
+\item CO $=$ addr \& 3; CI $=$ (addr $\gg 2$) \& 7; CT $=$ addr $\gg 5$.
+\end{notacao}
+\passo{6.12}{Bits 1--0 are CO, bits 4--2 are CI, bits 12--5 are CT.}
+\passo{6.13, \texttt{0x0D53}}{Binary (CT|CI|CO) \texttt{01101010|100|11}: CO $=$ \texttt{0x3}, CI $=$
+\texttt{0x4}, CT $=$ \texttt{0x6A}. Set 4 holds valid tags \texttt{C7} and \texttt{05}: no match, so a
+miss; byte returned ---.}
+\passo{6.14, \texttt{0x0CB4}}{Binary \texttt{01100101|101|00}: CO $=$ \texttt{0x0}, CI $=$
+\texttt{0x5}, CT $=$ \texttt{0x65}. Set 5 holds valid tag \texttt{71} only: miss, ---.}
+\passo{6.15, \texttt{0x0A31}}{Binary \texttt{01010001|100|01}: CO $=$ \texttt{0x1}, CI $=$
+\texttt{0x4}, CT $=$ \texttt{0x51}. Set 4 tags \texttt{C7}, \texttt{05}: miss, ---.}
+\resposta{CO = bits 1--0, CI = bits 4--2, CT = bits 12--5. \texttt{0x0D53}: (CO, CI, CT) $=$
+(\texttt{3}, \texttt{4}, \texttt{6A}), miss. \texttt{0x0CB4}: (\texttt{0}, \texttt{5}, \texttt{65}), miss.
+\texttt{0x0A31}: (\texttt{1}, \texttt{4}, \texttt{51}), miss. All agree with the book's solutions.}
+\refbib{CS:APP 3e \S6.4.3 (set associative caches); \texttt{rules/06\_memory-hierarchy.md}, ``Cache
+organization''; deck class 06, slide ``Set-associative lookup''.}
+\end{sol}
+
+% ---------------------------------------------------------------- Q4
+\questao{Transpose: hits and misses in a tiny direct-mapped cache (hard).}
+\fonte{Bryant and O'Hallaron, \textit{CS:APP}, 3rd ed.\ (2015), Ch.~6, \S6.5, Practice Problem 6.17,
+printed pp.~672--673 [PDF pp.~672--673]; solution in the book at the chapter end (p.~701).}
+
+Transposing the rows and columns of a matrix is an important problem in signal processing and
+scientific computing applications. It is also interesting from a locality point of view because its
+reference pattern is both row-wise and column-wise. For example, consider the following transpose
+routine:
+\begin{lstlisting}[language=C]
+typedef int array[2][2];
+
+void transpose1(array dst, array src)
+{
+    int i, j;
+
+    for (i = 0; i < 2; i++) {
+        for (j = 0; j < 2; j++) {
+            dst[j][i] = src[i][j];
+        }
+    }
+}
+\end{lstlisting}
+Assume this code runs on a machine with the following properties:
+\begin{itemize}
+\item \texttt{sizeof(int) = 4}.
+\item The \texttt{src} array starts at address 0 and the \texttt{dst} array starts at address 16 (decimal).
+\item There is a single L1 data cache that is direct-mapped, write-through, and write-allocate, with a
+block size of 8 bytes.
+\item The cache has a total size of 16 data bytes and the cache is initially empty.
+\item Accesses to the \texttt{src} and \texttt{dst} arrays are the only sources of read and write
+misses, respectively.
+\end{itemize}
+\begin{enumerate}[label=\Alph*.]
+\item For each \texttt{row} and \texttt{col}, indicate whether the access to \texttt{src[row][col]} and
+\texttt{dst[row][col]} is a hit (h) or a miss (m). For example, reading \texttt{src[0][0]} is a miss and
+writing \texttt{dst[0][0]} is also a miss.
+\begin{center}\small
+\begin{tabular}{lcc@{\qquad}lcc}
+\toprule
+\multicolumn{3}{c}{\texttt{dst} array} & \multicolumn{3}{c}{\texttt{src} array}\\
+& Col.\ 0 & Col.\ 1 & & Col.\ 0 & Col.\ 1\\
+\midrule
+Row 0 & m & \underline{\hspace{2em}} & Row 0 & m & \underline{\hspace{2em}}\\
+Row 1 & \underline{\hspace{2em}} & \underline{\hspace{2em}} & Row 1 & \underline{\hspace{2em}} & \underline{\hspace{2em}}\\
+\bottomrule
+\end{tabular}
+\end{center}
+\item Repeat the problem for a cache with 32 data bytes.
+\end{enumerate}
+\resolespaco
+\begin{sol}
+\begin{notacao}
+\item A block is 8 bytes $=$ one row of either array. Block number $=\lfloor\text{addr}/8\rfloor$:
+\texttt{src} rows are blocks 0, 1; \texttt{dst} rows are blocks 2, 3.
+\item Line index $=$ block mod (number of lines): 2 lines for 16 bytes, 4 lines for 32 bytes.
+\end{notacao}
+\passo{1, mapping for A}{With 2 lines, \texttt{src} row $r$ and \texttt{dst} row $r$ both map to line
+$r$: each write to \texttt{dst} evicts the \texttt{src} row in the same line, and vice versa.}
+\passo{2, trace for A}{Accesses in program order (read \texttt{src[i][j]}, then write \texttt{dst[j][i]}):
+src[0][0] m (line 0 $\leftarrow$ src row 0); dst[0][0] m (line 0 $\leftarrow$ dst row 0);
+src[0][1] m (line 0 $\leftarrow$ src row 0); dst[1][0] m (line 1 $\leftarrow$ dst row 1);
+src[1][0] m (line 1 $\leftarrow$ src row 1); dst[0][1] m (line 0 $\leftarrow$ dst row 0);
+src[1][1] h (line 1 still holds src row 1); dst[1][1] m (line 1 $\leftarrow$ dst row 1).}
+\passo{3, B}{With 4 lines, blocks 0--3 map to lines 0--3: nothing conflicts, only the first touch of
+each row misses.}
+\begin{center}\small
+\begin{tabular}{lcc@{\qquad}lcc@{\qquad\qquad}lcc@{\qquad}lcc}
+\toprule
+\multicolumn{6}{c}{A: 16-byte cache} & \multicolumn{6}{c}{B: 32-byte cache}\\
+dst & C0 & C1 & src & C0 & C1 & dst & C0 & C1 & src & C0 & C1\\
+\midrule
+Row 0 & m & m & Row 0 & m & m & Row 0 & m & h & Row 0 & m & h\\
+Row 1 & m & m & Row 1 & m & h & Row 1 & m & h & Row 1 & m & h\\
+\bottomrule
+\end{tabular}
+\end{center}
+\resposta{A: every access misses except \texttt{src[1][1]} (7 misses of 8). B: only the four cold
+misses (first touch of each row). Same tables as the book's solution; the simulator in
+\texttt{L06-check.py} reproduces them.}
+\intuicao{Two arrays whose rows map to the same sets thrash even though each alone fits. Power-of-two
+sizes and alignments create exactly this pattern at scale (Question 10).}
+\refbib{CS:APP 3e \S6.4.2 (conflict misses), \S6.5; \texttt{rules/06\_memory-hierarchy.md}, ``Miss
+classes''.}
+\end{sol}
+
+% ---------------------------------------------------------------- Q5
+\questao{Column-wise scan of an array of structs (medium).}
+\fonte{Bryant and O'Hallaron, \textit{CS:APP}, 3rd ed.\ (2015), Ch.~6, \S6.5, Practice Problem 6.19,
+printed p.~674 [PDF p.~674]; solution in the book at the chapter end (p.~702). The printed solution of
+part D does not match the 3rd-edition numbers; see Step 4.}
+
+Given the assumptions of Practice Problem 6.18, determine the cache performance of the following code:
+\begin{lstlisting}[language=C]
+for (i = 31; i >= 0; i--){
+    for (j = 31; j >= 0; j--) {
+        total_x += grid[j][i].x;
+        total_y += grid[j][i].y;
+    }
+}
+\end{lstlisting}
+\begin{enumerate}[label=\Alph*.]
+\item What is the total number of reads?
+\item What is the total number of reads that hit in the cache?
+\item What is the hit rate?
+\item What would the miss hit be if the cache were twice as big?
+\end{enumerate}
+\begin{refmaterial}
+Assumptions of Practice Problem 6.18 (p.~673): ``The heart of the recent hit game \textit{SimAquarium} is
+a tight loop that calculates the average position of 512 algae. You are evaluating its cache performance
+on a machine with a 2,048-byte direct-mapped data cache with 32-byte blocks ($B=32$). You are given the
+following definitions:
+\begin{lstlisting}[language=C]
+struct algae_position {
+    int x;
+    int y;
+};
+
+struct algae_position grid[32][32];
+int total_x = 0, total_y = 0;
+int i, j;
+\end{lstlisting}
+You should also assume the following: \texttt{sizeof(int) = 4}. \texttt{grid} begins at memory address 0.
+The cache is initially empty. The only memory accesses are to the entries of the array \texttt{grid}.
+Variables \texttt{i}, \texttt{j}, \texttt{total\_x}, and \texttt{total\_y} are stored in registers.''
+\end{refmaterial}
+\resolespaco
+\begin{sol}
+\begin{notacao}
+\item \texttt{grid[j][i]} is at byte $8(32j+i)$; a row is 256 bytes; the grid is $32\cdot 32\cdot 8
+=8192$ bytes.
+\item A 32-byte block holds four structs, \texttt{grid[j][4q..4q+3]}. Cache: $2048/32=64$ lines, line
+$=\lfloor\text{addr}/32\rfloor \bmod 64=(8j+\lfloor i/4\rfloor)\bmod 64$.
+\end{notacao}
+\passo{1, A}{Two reads per struct: $2\times 1024=2048$ reads.}
+\passo{2, conflicts}{For fixed \texttt{i}, rows $j$ and $j+8$ map to the same line ($8\cdot 8=64$). During
+one column pass ($j=31\ldots 0$) row $j-8$ evicts the block of row $j$ long before the next column
+(\texttt{i-1}, same block when $\lfloor i/4\rfloor$ is unchanged) comes back to it. So every \texttt{.x}
+read misses and the \texttt{.y} read right after it (same block) hits.}
+\passo{3, B and C}{1024 hits out of 2048 reads: hit rate 50\%.}
+\passo{4, D}{Twice as big: 4096 bytes, 128 lines, line $=(8j+\lfloor i/4\rfloor)\bmod 128$, so rows $j$
+and $j+16$ collide. The cache still holds only half of the 8192-byte grid, the column pass still evicts
+every block before its reuse, and the hit rate stays 50\%. Only a cache that holds the whole grid
+(8192 bytes) would turn the reuse into hits: one miss per block of 8 reads, hit rate $7/8=87.5\%$.}
+\resposta{A 2048 reads; B 1024 hits; C 50\%; D still 50\% (the simulator gives 1024 hits for both 2048
+and 4096 bytes, and 1792 hits only at 8192 bytes). The book's printed answer to D (75\%, ``it could hold
+the entire grid array'') carries over the 2nd-edition version of the problem (256 algae, a 1024-byte cache
+with 16-byte blocks, so two structs per block and a grid of exactly twice the cache); with the 3rd-edition
+numbers the doubled cache holds only half of the grid. The printed part B also labels the 1024 hits as
+``misses''.}
+\refbib{CS:APP 3e \S6.5; CS:APP 2nd ed., Practice Problem 6.18 (same problem, smaller numbers);
+\texttt{rules/06\_memory-hierarchy.md}, ``Misses per iteration'', ``Miss classes''.}
+\end{sol}
+
+% ---------------------------------------------------------------- Q6
+\questao{Geometry of a real L1 and TLB reach (basic).}
+\origem{original exercise on cache geometry and the TLB, built on \texttt{rules/06\_memory-hierarchy.md},
+``Cache organization'' and ``TLB'' (self-check questions 1 and 7); deck class 06, slides ``Cache
+organisation'' and ``Hardware prefetching and the TLB''.}
+
+An x86-64 core has a 32 KiB, 8-way set-associative L1 data cache with 64-byte lines; addresses are 48
+bits. Its L1 data TLB has 64 entries for 4 KiB pages, and its L2 cache is 1 MiB.
+\begin{enumerate}[label=(\alph*)]
+\item Give $S$, $s$, $b$ and $t$.
+\item Which bits of a \texttt{double}'s address choose the set? Two addresses that differ by exactly
+4096 bytes: same set or not?
+\item What is the TLB reach? Describe an access pattern that fits in L2 but keeps missing in the TLB.
+\end{enumerate}
+\resolespaco
+\begin{sol}
+\begin{notacao}
+\item $S=C/(E\,B)$; $b=\log_2 B$; $s=\log_2 S$; $t=m-s-b$; TLB reach $=$ entries $\times$ page size.
+\end{notacao}
+\passo{a}{$S=32768/(8\cdot 64)=64$, $s=6$, $b=6$, $t=48-6-6=36$.}
+\passo{b}{Bits 5--0 are the offset, bits 11--6 the set index. A difference of $4096=2^{12}$ leaves bits
+11--0 unchanged: same set (and same offset). This is why page-sized strides pile up in one set: only 8
+such blocks can be cached at once.}
+\passo{c}{Reach $=64\times 4\text{ KiB}=256$ KiB. Take a 512 KiB array: it fits in the 1 MiB L2 but spans
+128 pages, twice the TLB's 64 entries. Reading it in random order (or one element per page, round after
+round) needs a translation that is usually not in the TLB, so most accesses pay a page walk although the
+data come from L2. A sequential scan of the same array misses the TLB only once per page (once every 512
+\texttt{double}s).}
+\resposta{(a) $S=64$, $s=6$, $b=6$, $t=36$. (b) Bits 11--6; same set. (c) 256 KiB; e.g.\ page-strided
+or random access over a 512 KiB array.}
+\refbib{\texttt{rules/06\_memory-hierarchy.md}, ``Cache organization'', ``TLB''; CS:APP 3e \S6.4.1,
+\S9.6.2.}
+\end{sol}
+
+% ---------------------------------------------------------------- Q7
+\questao{Matrix multiply: misses per inner-loop iteration (medium).}
+\origem{original exercise on loop order in matrix multiplication, built on
+\texttt{rules/06\_memory-hierarchy.md}, ``Misses per iteration for matrix multiply'' (self-check question
+2) and CS:APP 3e \S6.6.2, Fig.~6.46, pp.~681--684; deck class 06, slide ``Matrix multiply: loop order''.}
+
+$C=AB$ with $n\times n$ \texttt{double} matrices stored row-major in flat \texttt{double[]} arrays,
+$n=1024$, 64-byte lines. The cache holds a few rows but not a whole matrix.
+\begin{lstlisting}[language=CSharp]
+// ijk                                          // ikj (c zeroed first)
+for (int i = 0; i < n; i++)                     for (int i = 0; i < n; i++)
+  for (int j = 0; j < n; j++) {                   for (int k = 0; k < n; k++) {
+    double sum = 0;                                 double r = a[i * n + k];
+    for (int k = 0; k < n; k++)                     for (int j = 0; j < n; j++)
+      sum += a[i * n + k] * b[k * n + j];             c[i * n + j] += r * b[k * n + j];
+    c[i * n + j] = sum;                           }
+  }
+\end{lstlisting}
+\begin{enumerate}[label=(\alph*)]
+\item For each inner loop, give the stride of every array reference and the misses per iteration.
+\item Do the same for the \texttt{jki} order (\texttt{j} outer, \texttt{k} middle, \texttt{i} inner,
+body \texttt{c[i*n+j] += a[i*n+k] * r} with \texttt{r = b[k*n+j]}).
+\item Estimate the total inner-loop misses of \texttt{ikj} and \texttt{jki} for $n=1024$ and their ratio.
+\end{enumerate}
+\resolespaco
+\begin{sol}
+\begin{notacao}
+\item $B=64$ bytes per line; one \texttt{double} is 8 bytes. A stride-1 stream misses $8/B=1/8$ per
+access; a stride-$n$ stream (column) misses once per access when $n$ is large.
+\end{notacao}
+\passo{a, ijk}{Inner loop over \texttt{k}: \texttt{a[i*n+k]} stride 1 ($1/8$), \texttt{b[k*n+j]} stride
+$n$ (1); \texttt{sum} is a register. Misses: $1+1/8=1.125$.
+\texttt{ikj}: inner loop over \texttt{j}: \texttt{c[i*n+j]} and \texttt{b[k*n+j]} both stride 1, \texttt{r}
+in a register: $2/8=0.25$.}
+\passo{b, jki}{Inner loop over \texttt{i}: \texttt{a[i*n+k]} and \texttt{c[i*n+j]} both stride $n$: 2
+misses per iteration.}
+\passo{c}{All orders run $n^3$ inner iterations. \texttt{ikj}: $0.25\cdot 1024^3\approx 2.68\times 10^8$
+misses; \texttt{jki}: $2\cdot 1024^3\approx 2.15\times 10^9$, i.e.\ $8\times$ as many for the same
+arithmetic.}
+\resposta{(a) ijk 1.125, ikj 0.25; (b) jki 2.0; (c) $2.7\times 10^8$ vs.\ $2.1\times 10^9$, ratio 8. (With
+the book's 32-byte lines: 1.25, 0.5, 2.0.) The C\# check program confirms that \texttt{ijk} and
+\texttt{ikj} compute the same product.}
+\refbib{CS:APP 3e \S6.6.2; \texttt{rules/06\_memory-hierarchy.md}, ``Misses per iteration for matrix
+multiply'', ``Code patterns''.}
+\end{sol}
+
+% ---------------------------------------------------------------- Q8
+\questao{Choosing a tile size (medium).}
+\origem{original exercise on blocking, built on \texttt{rules/06\_memory-hierarchy.md}, ``Blocking /
+tiling'' (self-check question 4) and the tiled \texttt{IkjTiled} code pattern; deck class 06, slide
+``Loop tiling (blocking)''.}
+
+You tile \texttt{ikj} matrix multiply of \texttt{double}s with $b\times b$ tiles (\texttt{IkjTiled} in the
+rules file). Rule of thumb: the three tiles in use must fit, $3b^2\cdot 8\le C$.
+\begin{enumerate}[label=(\alph*)]
+\item Largest $b$ for a 1 MiB L2 and for a 48 KiB L1d. Round down to a multiple of 8 (one cache line of
+\texttt{double}s) and check that the three tiles fit.
+\item Give three reasons why the best tile measured in the lab is usually smaller than this bound.
+\item Why must the tiled version be tested against the untiled result, and with what tolerance?
+\end{enumerate}
+\resolespaco
+\begin{sol}
+\begin{notacao}
+\item $b$: tile side in elements; $C$: cache capacity in bytes; $3b^2\cdot 8$: bytes of the A, B and C
+tiles.
+\end{notacao}
+\passo{a}{L2: $b\le\sqrt{2^{20}/24}=209.0$, so $b=208$ ($3\cdot 208^2\cdot 8=1{,}038{,}336\le 1{,}048{,}576$).
+L1d: $b\le\sqrt{49152/24}=45.25$, so $b=40$ ($38{,}400$ bytes).}
+\passo{b}{(1) The cache also holds code, the stack, other data and, for a shared level, other cores'
+data. (2) Associativity: with a power-of-two row length, rows of a tile map to few sets and conflict long
+before capacity is reached (Question 10). (3) Lines, not elements, are cached: a tile whose rows do not
+start on a line boundary drags in partial lines; and the prefetcher needs spare room. The TLB may also
+limit a tile spread over many pages.}
+\passo{c}{Tiling reorders the additions in \texttt{c[i,j]}, and floating-point addition is not
+associative, so results can differ in the last bits. Compare with a relative tolerance (e.g.\
+$10^{-12}$ scaled by $n$), never with \texttt{==}.}
+\resposta{(a) $b=208$ for L2, $b=40$ for L1d. (b) Shared capacity, associativity conflicts, line
+granularity/prefetch (and TLB). (c) FP reordering: compare with a tolerance.}
+\refbib{\texttt{rules/06\_memory-hierarchy.md}, ``Blocking / tiling'', pitfalls; CS:APP 3e web aside
+MEM:BLOCKING; \texttt{rules/02\_data-representation.md}, ``IEEE 754''.}
+\end{sol}
+
+% ---------------------------------------------------------------- Q9
+\questao{\texttt{T[,]}, \texttt{T[][]} and a flat \texttt{T[]} in memory (medium).}
+\origem{original exercise on C\# array shapes and locality, built on \texttt{rules/06\_memory-hierarchy.md},
+``C\# data structures and locality'' (self-check questions 5 and 8); deck class 06, slides ``C\# array
+shapes'' and ``Pointer chasing: objects all over the heap''.}
+
+\begin{enumerate}[label=(\alph*)]
+\item For \texttt{var m = new double[3, 5]}, what is the byte distance between \texttt{m[0,0]} and
+\texttt{m[i,j]}? How would you check it in C\# without \texttt{unsafe}?
+\item For a jagged \texttt{double[3][]} whose rows are allocated one after another with
+\texttt{new double[5]}, a program prints that \texttt{jag[1][0]} is 64 bytes after \texttt{jag[0][0]}.
+Explain the 64.
+\item Rank \texttt{double[,]}, \texttt{double[][]} and flat \texttt{double[]} (\texttt{i*n+j}) for a
+row-wise sweep of a large matrix, and say when, if ever, the jagged array wins.
+\end{enumerate}
+\resolespaco
+\begin{sol}
+\passo{a}{\texttt{T[,]} is row-major and contiguous: distance $=(5i+j)\cdot 8$ bytes.
+\texttt{Unsafe.ByteOffset(ref m[0,0], ref m[i,j])} returns it; the program in \texttt{Listas/check/L06/}
+asserts it for every $(i,j)$ of a $3\times 5$ array (.NET 10, observed: passes).}
+\passo{b}{Each row is its own array object. Row 0's data are 40 bytes ($5\times 8$); row 1, allocated
+next, starts with its 8-byte object header, its 8-byte MethodTable pointer and its 8-byte length before
+its data: $40+24=64$ (observed on .NET 10 x64). Nothing guarantees that adjacency: after other
+allocations or a compacting GC, rows can be far apart.}
+\passo{c}{Flat \texttt{double[]} first: one bounds check per access, the JIT can hoist or remove it, and
+\texttt{AsSpan(i*n, n)} gives a check-free row. \texttt{double[,]} is equally contiguous, but every
+access goes through the general multi-dimensional indexing with a check per dimension. \texttt{double[][]}
+adds a dependent load per row and has no contiguity guarantee; within a row it is as good as a flat
+array. Jagged wins when rows have different lengths (a triangular or sparse structure: no wasted space)
+or when whole rows are swapped or replaced (swap two references instead of copying $n$ elements).}
+\resposta{(a) $(5i+j)\cdot 8$ bytes, checked with \texttt{Unsafe.ByteOffset}. (b) 40 data bytes plus the
+next array's 24-byte header/MethodTable/length. (c) flat $\ge$ \texttt{[,]} $>$ jagged for sweeps; jagged
+for ragged rows or row swaps.}
+\refbib{\texttt{rules/06\_memory-hierarchy.md}, ``C\# data structures and locality'';
+\texttt{rules/07\_data-oriented-layout.md}, ``Reference-type layout''; Kokosa 2e ch.~4.}
+\end{sol}
+
+% ---------------------------------------------------------------- Q10
+\questao{Power-of-two rows and conflict misses (hard).}
+\origem{original exercise on conflict misses, built on \texttt{rules/06\_memory-hierarchy.md}, ``Miss
+classes'' and pitfall ``Power-of-two matrix sizes'' (self-check question 3); deck class 06, slide
+``Worked example: a power-of-two stride conflict''.}
+
+The L1d of Question 6 (32 KiB, 8-way, 64-byte lines, 64 sets, LRU). A row-major \texttt{double} matrix
+starts at a 64-byte-aligned address. A kernel walks a $64\times 8$ tile column by column: for
+\texttt{j = 0..7}, for \texttt{i = 0..63}, read \texttt{m[i, j]}.
+\begin{enumerate}[label=(\alph*)]
+\item With rows of 4096 \texttt{double}s, which sets do the 64 rows of the tile map to? How many of the
+512 reads miss?
+\item Pad each row to 4104 \texttt{double}s. Repeat (a).
+\item The tile is only $64\cdot 64=4$ KiB of lines. Classify the misses of (a) as cold, capacity or conflict.
+\end{enumerate}
+\resolespaco
+\begin{sol}
+\begin{notacao}
+\item Row $i$ of the tile, columns 0--7, is one line at byte $8\cdot L\cdot i$ ($L$ = row length in
+elements); its set is $\lfloor 8Li/64\rfloor \bmod 64$.
+\end{notacao}
+\passo{a}{$L=4096$: a row is $32768=2^{15}$ bytes $=512$ lines, and $512\bmod 64=0$, so every row maps
+to set 0. The tile needs 64 lines in one 8-way set: walking column 0 loads row 0..63 into set 0, keeping
+only the last 8. Column 1 starts again at row 0, which was evicted. With LRU every read misses: 512 of 512.}
+\passo{b}{$L=4104$: a row is $32832$ bytes $=513$ lines, so row $i$ maps to set $i\bmod 64$: 64 distinct
+sets. Column 0 misses 64 times (cold), columns 1--7 hit: 64 misses, 448 hits (12.5\% miss rate).}
+\passo{c}{Only 64 misses in (a) are cold; the cache has room (512 lines), so the other 448 are conflict
+misses, caused purely by the set mapping. Padding removes them without changing the arithmetic.}
+\resposta{(a) All 64 rows in set 0: 512 misses. (b) 64 different sets: 64 misses, 448 hits. (c) 64 cold
++ 448 conflict. The LRU simulator in \texttt{L06-check.py} reproduces (0, 512) and (448, 64) hits/misses.}
+\refbib{\texttt{rules/06\_memory-hierarchy.md}, ``Miss classes'', pitfalls; CS:APP 3e \S6.4.2 (conflict
+misses in direct-mapped caches, Practice Problem 6.10 on padding).}
+\end{sol}
+
+\end{document}

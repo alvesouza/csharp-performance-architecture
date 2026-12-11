@@ -1,0 +1,375 @@
+Class 03. Machine Code, Calling Conventions and the JIT. A narrated listening version.
+
+High-Performance C sharp through Computer Architecture. A self-study course.
+
+How to listen.
+
+This is the spoken version of class 03, built from the unit rules file for machine code and the JIT and from the class 03 slide deck. Nothing is read as code. Assembly listings are described instruction by instruction as the order of operations; C sharp methods are described as what they take, what they do, and what they return. Register names are spoken as names: r a x, r c x, and so on.
+
+There are eight teaching parts: the path from source to machine code, the instruction set view, calling conventions and the stack frame, getting the JIT's output with a worked example, tiers and dynamic profile-guided optimisation, inlining, virtual dispatch and devirtualisation, and generics with the JIT's ongoing improvements and the lab. Then the support parts: pitfalls, a spoken formula sheet, the routines, the reading route, a self-test with pauses, a glossary, and the whole topic in five lines.
+
+Part one. Where this sits: what you write is not what runs.
+
+The previous class covered bits, integer and floating-point representation. This class follows the path from C sharp to machine code, shows how to read what the JIT emits, and explains what makes calls cheap or expensive. The next class, class 04, is how the core executes that code: pipelines and instruction-level parallelism.
+
+The model-course lectures: CMU 15-213 lectures 3 to 6, Machine-Level Programming one to four, covering CS:APP sections 3.1 to 3.11; Cornell CS 3410, fall 2025, weeks 5 to 8, on the instruction set, RISC-V and calling conventions; MIT 6.172 lecture 4, Assembly Language and Computer Architecture, lecture 5, C to Assembly, and lecture 9, What Compilers Can and Cannot Do; and the Harvard CS 61 assembly unit with its binary bomb.
+
+The learning goals. Trace C sharp to IL to JIT to x64 or Arm64 machine code, and know when each step happens. Read a short x64 listing: registers, addressing modes, loops, calls. State the Windows x64, System V and Arm64 argument registers and what a stack frame holds. Get the JIT's output with the JIT disassembly environment variable and the disassembly diagnoser. Explain inlining, virtual and interface dispatch, and devirtualisation, static and guarded. And use the tiered compilation, on-stack replacement and dynamic PGO knobs in experiments.
+
+The deck draws the pipeline as a row of boxes. C sharp source goes into Roslyn, the C sharp compiler. Roslyn produces IL plus metadata in a dll. At run time, RyuJIT, the JIT compiler, turns the IL into x64 or Arm64 machine code. A side path goes from the IL to ReadyToRun or Native AOT, compilation ahead of time, which also produces machine code; that is class 14.
+
+Three consequences. Roslyn does almost no optimisation: the IL is close to your source. The JIT does the real work: inlining, register allocation, bounds-check removal, devirtualisation, and it does it with knowledge of the actual CPU and, with profile-guided optimisation, of the actual run-time behaviour. So the only reliable view of cost is the machine code. That is the lesson of MIT 6.172 lecture 9: know what compilers can and cannot do.
+
+The rules name the JIT's internal phases, in order: import the IL; inline; morph; build static single assignment form and run value numbering, which drives common subexpression elimination, range-check removal and loop optimisations; allocate registers with the linear-scan register allocator; and emit code. The background references are Richter, CLR via C sharp, chapter 1, and Watson, chapter 3.
+
+Checklist for part one. You should be able to draw the path from source to machine code, say which step optimises, and list the JIT's phases.
+
+Part two. x86-64 and Arm64 in one slide.
+
+The deck compares the two instruction sets row by row.
+
+General registers. x86-64 has 16: r a x, r b x, r c x, r d x, r s i, r d i, r b p, r s p, and r 8 through r 15. Arm64, also called AArch64, has 31: x 0 through x 30, with w registers as the low 32 bits.
+
+32-bit views. On x86-64, e a x, r 8 d and so on; writing a 32-bit view zeroes the top half of the register. On Arm64, w 0 and so on.
+
+Stack and link. On x86-64 the stack pointer is r s p, and the call instruction pushes the return address. On Arm64 the stack pointer is s p, and the return address goes into register x 30, the link register.
+
+Flags. On x86-64 the r flags register is set by most arithmetic and logic operations. On Arm64 the n z c v flags are set only by the instructions with an s suffix.
+
+Vector and floating-point registers. x86-64 has x m m 0 to 15, with y m m registers, and with AVX-512 the z m m registers 0 to 31. Arm64 has v 0 to v 31, 128 bits each.
+
+Memory operands. On x86-64, arithmetic instructions can read memory directly. Arm64 is a load-store architecture: only loads and stores touch memory, and every instruction is a fixed 4 bytes.
+
+The x64 addressing mode is the key fact. A memory operand is a base register, plus an index register times a scale, plus a displacement, with the scale one of 1, 2, 4 or 8. CS:APP section 3.4.1 writes it as Imm of r b, r i, s, meaning the immediate plus the base register plus the index register times s. That is how array indexing becomes one operand of one instruction.
+
+The load-effective-address instruction, lea, computes such an address without touching memory. Compilers use it for cheap arithmetic, such as multiplying by 3 or 5 and adding.
+
+Control flow, CS:APP section 3.6. Comparisons set flags; conditional jumps branch on them; conditional moves, cmov on x86 and csel on Arm64, select a value without branching, which is class 05. Loops are compiled with the test at the bottom, in the jump-to-middle or guarded-do forms.
+
+Checklist for part two. You should be able to name the register sets, state the scaled-index addressing form, and say what lea is for.
+
+Part three. Calling conventions and the stack frame.
+
+Three point one, the conventions.
+
+The deck's table has three columns: Windows x64, System V x64 for Linux and macOS, and Arm64.
+
+Integer arguments. Windows x64 uses r c x, r d x, r 8, r 9. System V uses r d i, r s i, r d x, r c x, r 8, r 9. Arm64 uses x 0 through x 7.
+
+Floating-point arguments. Windows x64 uses x m m 0 to 3. System V uses x m m 0 to 7. Arm64 uses v 0 to v 7.
+
+Return values. r a x or x m m 0 on both x64 conventions; x 0 or v 0 on Arm64.
+
+Extras. Windows x64: the caller reserves 32 bytes of shadow space. System V: a red zone below the stack pointer, for native code. Arm64: the link register holds the return address.
+
+Managed code follows the platform conventions with additions from the CLR, documented in the Book of the Runtime file on the CLR ABI. The this pointer is the first argument. Large struct returns use a hidden return-buffer pointer. Shared generic code may receive a hidden generic-context argument. And managed code keeps garbage-collector information so the runtime can find live references at safe points.
+
+Arguments beyond the registers go on the stack, so many parameters, or large structs passed by value, cost memory traffic. Callee-saved registers must be preserved, so a call inside a hot loop forces spills around it.
+
+A self-check: on Windows x64, a static method takes five long arguments, a, b, c, d and e. Where are they? a, b, c and d arrive in r c x, r d x, r 8 and r 9; e goes on the stack, above the 32-byte shadow space. And for a static method with two integer arguments: r c x and r d x on Windows, r d i and r s i on Linux.
+
+Three point two, the stack frame.
+
+The deck draws the frame as a column of boxes, with higher addresses at the top and the stack growing down. From the top: the caller's frame; then stack arguments and the shadow space; then the return address; then the saved r b p, if the method uses a frame pointer; then the saved callee-saved registers; then locals and spills; and at the bottom the outgoing argument area, where r s p points.
+
+The call instruction pushes the return address and jumps; ret pops it and jumps back, CS:APP section 3.7. The prologue saves registers and reserves space; the epilogue undoes it. A leaf method with few locals may need no frame at all.
+
+The garbage collector needs to find references in frames and registers, so the JIT records where they live: the GC info.
+
+The cost of a call is the prologue and epilogue, the argument shuffling, the spills around it, and, most of all, the optimisations it prevents. Inlining removes all of that.
+
+Checklist for part three. You should be able to give the argument registers for all three conventions, list the CLR additions, walk the stack frame from top to bottom, and say where the real cost of a call lies.
+
+Part four. Getting the JIT's output, and a worked example.
+
+Four point one, the tools.
+
+With any Release build on dot NET 7 or later, no special runtime needed, you set environment variables before dotnet run. Setting JitDisasm to a method name, for example Sum, prints the code of every method matching that name. Setting JitDisasmSummary to one lists every method jitted and its tier. Setting JitStdOutFile to a file name sends the listing to that file. Setting TieredCompilation to zero skips Tier 0, for experiments only. Each variable carries the DOTNET prefix with an underscore. In PowerShell you set them through the env drive before running.
+
+In a benchmark, the disassembly diagnoser with maximum depth 2 and print-source set to true exports the code to the BenchmarkDotNet artifacts folder.
+
+Two cautions. With tiering on, JitDisasm prints every tier of a method; the header of each listing names the tier, and you read the last optimised one, marked Tier1 or FullOpts. The disassembly diagnoser shows the code that ran in the measured iterations.
+
+And from the rules: static readonly fields are constants to Tier 1 code, because the class is initialised before Tier 1 compiles, so branches on them fold away.
+
+Four point two, worked example: summing an int array.
+
+The C sharp: a static method takes an int array, keeps a sum starting at zero, loops i from zero while i is less than the array's length, adds element i to the sum, and returns the sum.
+
+First the object layout on x64. At offset 0 from the array reference is the method-table pointer. At offset 8 is the Length, 4 bytes, padded. At offset 16, hexadecimal 10, is the first element.
+
+Now the Tier 1 listing on Windows x64, where the array arrives in r c x. In order:
+
+One. XOR e a x with itself: the sum is zero.
+
+Two. XOR e d x with itself: the index is zero.
+
+Three. Load the 32-bit value at r c x plus 8 into r 8 d: that is the length.
+
+Four. Test r 8 d against itself, and if it is less than or equal to zero, jump to the label DONE.
+
+Five, the loop label. Add to e a x the 32-bit value at r c x plus 4 times r d x plus hexadecimal 10. That is the sum plus equals element i, in one instruction: base r c x, index r d x, scale 4 because an int is 4 bytes, displacement 16 to skip the header.
+
+Six. Increment e d x.
+
+Seven. Compare r 8 d with e d x, and if the length is greater, jump back to the loop.
+
+Eight, at DONE: return, with the sum in e a x.
+
+Three observations. There is no bounds check in the loop, because the condition i less than the length proves every access is in range; class 04 returns to this. Each element costs one load-and-add, one increment and one compare-and-branch. And your listing may differ in registers and labels; the structure is what to look for.
+
+The deck's self-check asks what the operand r c x plus 4 times r d x plus hexadecimal 10 addresses, and why hexadecimal 10. Answer: element i of the array; 16 bytes skip the method-table pointer and the padded length.
+
+When the JIT cannot prove an access in range, it emits a bounds check: compare the index with the length, then jump-if-above-or-equal, unsigned, to a throw. Loop shapes that let the JIT remove it: a loop bounded by the array's own length, and a loop over a for-each of the array.
+
+Checklist for part four. You should be able to name the environment variables and the diagnoser, read the Sum listing line by line, and explain the bounds-check shape and when it disappears.
+
+Part five. Tiers, on-stack replacement and dynamic PGO.
+
+The deck draws two rows. In the top row, Tier 0, instrumented, counts calls, types and branches; when the method has been called enough times, it is rejitted in the background to Tier 1, optimised with the profile, and its call sites are patched. In the bottom row, a loop in a Tier 0 method hits an on-stack-replacement patchpoint; when its iteration count is reached, an OSR method takes over and continues the loop, optimised.
+
+The rules spell out each tier. Tier 0 is a quick JIT with minimal optimisation and short compile time. The instrumented tier records which concrete types reach virtual and interface call sites and which branches are taken. Tier 1 is full optimisation using that profile. On-stack replacement moves a Tier 0 method stuck in a long loop into optimised code in the middle of the loop, so a long-running loop in Main does not stay in Tier 0 code forever.
+
+Dynamic PGO is the default since dot NET 8. Tier 1 uses the profile to devirtualise, inline and lay out hot paths.
+
+The knobs, as environment variables: TieredCompilation set to zero; TieredPGO set to zero; TC underscore QuickJitForLoops; and ReadyToRun set to zero. The TieredPGO switch is the one that disables dynamic PGO.
+
+The consequence for measurement: a benchmark's steady state includes PGO's decisions. Compare with TieredPGO set to zero to see what PGO bought you.
+
+Checklist for part five. You should be able to describe Tier 0, the instrumented tier, Tier 1 and OSR, and name the switch that turns off dynamic PGO.
+
+Part six. Inlining.
+
+Inlining replaces a call with the body of the callee. It removes the call overhead, and, more importantly, it exposes the body to the caller's optimisations: constant propagation, bounds-check removal and register allocation. That is why inlining a small method can speed up its caller by much more than the saved call and return.
+
+The JIT decides by heuristics on IL size and profitability. It inlines small, non-virtual callees. It will not inline through a virtual call it cannot resolve. Methods containing a throw or exception handling are less attractive.
+
+The MethodImpl attribute with AggressiveInlining raises the priority; it is a strong hint, not a guarantee. NoInlining forbids it.
+
+The deck shows three methods. A Clamp method, marked aggressive inlining, takes a value, a low and a high bound, and returns the low bound if the value is below it, the high bound if the value is above it, and the value otherwise.
+
+A Get method takes an array and an index. It checks, with the one-compare unsigned trick from class 02, whether the index is at or beyond the length; if so it calls a throw helper, the cold path. Otherwise it returns the element. Because of the check above, the JIT can drop its own bounds check.
+
+The throw helper is marked does-not-return and no-inlining, and its only job is to throw an argument-out-of-range exception.
+
+That is the throw-helper pattern. A throw is big and cold; keeping it in a separate method keeps the small hot method inlinable.
+
+Virtual and interface calls cannot be inlined until they are devirtualised.
+
+Checklist for part six. You should be able to explain why inlining is the key enabling optimisation, what AggressiveInlining does and does not promise, and the throw-helper pattern.
+
+Part seven. Virtual and interface dispatch, and devirtualisation.
+
+Seven point one, dispatch.
+
+The deck draws three boxes linked by arrows. An object, whose first word is the method-table pointer, followed by its fields. That pointer leads to the method table, which holds type information and a series of virtual-table slots. Slot k points to the code of the method, for example the Area method of the Circle class.
+
+A virtual call therefore does three things in order: load the method-table pointer from the object; load slot k from the method table; call through it. Two dependent loads and an indirect branch.
+
+An interface call goes through a runtime dispatch stub or cell that maps the pair of type and interface method to code.
+
+The costs: the loads, an indirect branch the predictor must guess, which is class 05, and above all no inlining.
+
+Seven point two, devirtualisation.
+
+Static devirtualisation happens when the JIT proves the exact type. The class is sealed, or the override is sealed. The exact type is known, for example an object created with new in the same method and called right away. Or the receiver is a struct, or the call is inside a generic method instantiated over a struct type.
+
+Guarded devirtualisation comes from dynamic PGO. When the profile says the receiver is almost always a Circle, the JIT emits a type test, inlines the likely target, and keeps the indirect call as a fallback.
+
+The deck describes what that conceptually looks like. For each shape in the array: if the shape's type equals Circle, which in machine code is a compare of the object's method-table pointer against a constant, then add the inlined body of Circle's Area; otherwise make the interface call. In the listing, look for a compare of the method-table pointer against a constant, followed by the inlined body.
+
+A self-check: what does guarded devirtualisation emit when the profile shows ninety per cent Circle and ten per cent Square? A type test for Circle with the inlined Circle body on the likely path, and the interface call as the fallback for everything else.
+
+Another: why does sealed help even when the call site already sees one type at run time? Because sealed is a proof, not a guess: the JIT can devirtualise and inline without a guard, before any profile exists, and with no fallback path.
+
+But sealed does not help when the call site only sees an interface type. If the array's static type is the interface, sealing the class does not tell the JIT which class is in the array; the PGO type profile does.
+
+Megamorphic call sites, with many implementations at one site, defeat the guard: guarded devirtualisation guesses one or a few types, and the rest still pay the indirect call.
+
+Seven point three, the lab sketch.
+
+An interface with one method, Area, returning a double. A Circle class implementing it, holding a radius R, with Area returning pi times R times R. A sealed copy of the same class. A benchmark class with the disassembly diagnoser at depth 2 holds two arrays typed as the interface, one filled with ordinary circles and one with sealed circles in global setup. The baseline method walks the open array, adds each shape's area to a total, and returns it; the second method does the same over the sealed array. The jobs are the default and one with TieredPGO set to zero, using the configuration pattern from class 01: a manual configuration class adding a job named PGO on and a job named PGO off with that environment variable.
+
+Vary the mix, one type versus several, and watch the guard become less useful.
+
+Checklist for part seven. You should be able to describe a virtual call as two dependent loads and an indirect call, list the routes to static devirtualisation, describe the guarded form, and say when sealed does not help.
+
+Part eight. Generics, the JIT's improvements, and the lab.
+
+Eight point one, shared versus specialised code.
+
+The deck's generic method takes an array of T, where T implements the shape interface, sums the areas, and returns the total.
+
+For each value-type T, the JIT compiles a separate, specialised copy. The call target is known, so it is a direct call and can be inlined, with no boxing. The rules show the struct-constrained form: T constrained to be a struct and to implement the interface; the call on each element is a constrained call, direct and inlinable.
+
+All reference-type instantiations share one copy, the canonical form, known internally as underscore underscore Canon. So the call stays an interface call unless PGO guards it, and shared code may need a run-time lookup through the hidden generic context.
+
+This is why struct-constrained interface patterns and static abstract interface members, the basis of generic maths, can be as fast as hand-written code.
+
+The trade-off: one copy per value type means more machine code, which costs instruction cache and startup time; class 14.
+
+Eight point two, what the JIT keeps improving.
+
+Stephen Toub's yearly posts, Performance Improvements in dot NET 10 and in dot NET 11, have long JIT sections: deabstraction, meaning devirtualisation and escape analysis with stack allocation of objects that do not escape, devirtualising interface calls on arrays and enumerators, bounds-check removal, inlining and loop optimisations.
+
+Treat every such claim as a hypothesis for your own code. Reproduce it with the disassembly diagnoser and a ratio benchmark.
+
+Prefer writing code the JIT can understand, sealed types, concrete types on hot paths, small methods and simple loops, to fighting it with tricks the next release may make unnecessary.
+
+The key idea of the class: the question is never "is C sharp fast?" but "what did the JIT emit for this loop, and why?"
+
+Eight point three, the lab brief.
+
+In the lab folder lab-03-machine-code-jit, a hot loop calls Area through an interface. Compare three configurations as BenchmarkDotNet jobs with the disassembly diagnoser: not sealed with PGO off, sealed, and PGO on.
+
+The target: show guarded devirtualisation plus inlining in the disassembly, and at least a two-times speedup over the PGO-off baseline.
+
+Annotate the listing: where is the type check, where is the inlined body, where is the fallback call?
+
+Extension: one, two and four concrete types in the array.
+
+Measure on your machine; record the CPU model and the dot NET version.
+
+Checklist for part eight. You should be able to explain value-type specialisation versus shared canonical code, state how to treat JIT improvement claims, and state the lab target.
+
+Support part one. Pitfalls.
+
+The error is reading Tier 0 disassembly and concluding the JIT is bad. The correction is to find the Tier1 or FullOpts listing.
+
+The error is measuring PGO effects with too few calls, so the method never leaves Tier 0, for example in a short stopwatch test. The correction is a proper benchmark with warm-up.
+
+The error is putting AggressiveInlining everywhere, or assuming it always inlines. The correction: code growth hurts the instruction cache, it may not inline anyway, and you check the listing.
+
+The error is expecting sealed to help when the call site only sees an interface type. The correction: the profile, not the keyword, devirtualises there.
+
+The error is interfaces over hot small methods with many implementations at one call site. The correction: guarded devirtualisation covers one or a few types; the rest pay the indirect call.
+
+The error is generic code over reference types expected to specialise like structs. The correction: shared canonical code may need a run-time lookup.
+
+The error is a throw inside a hot small method. The correction is a does-not-return throw helper.
+
+The error is turning off tiering in production because it helped the benchmark. The correction: tiering and PGO are what make steady state fast.
+
+The error is a benchmark with a single receiver type. The correction: PGO makes it look better than a real polymorphic workload, so test realistic mixes.
+
+The error is copying assembly from a blog, or comparing JIT output across runtimes without stating versions. The correction: CPU, runtime and tier change the code; dot NET 8, 10 and 11 differ visibly.
+
+Support part two. Spoken formula sheet.
+
+Item one, the addressing mode. Pause. Effective address equals immediate plus base register plus index register times scale, scale one of 1, 2, 4 or 8.
+
+Item two, the array element address. Pause. Base plus i times element size; for a dot NET int array on x64, the array reference plus 16 plus 4 times i.
+
+Item three, the Windows x64 integer arguments. Pause. r c x, r d x, r 8, r 9, then the stack above 32 bytes of shadow space.
+
+Item four, the System V integer arguments. Pause. r d i, r s i, r d x, r c x, r 8, r 9.
+
+Item five, the Arm64 arguments. Pause. x 0 to x 7, and v 0 to v 7 for floating point.
+
+Item six, the bounds check. Pause. Compare the index with the length; jump if above or equal, unsigned, to the throw.
+
+Item seven, the virtual call. Pause. Load the method table from the object, load the slot, call indirect.
+
+Support part three. Implementation, described.
+
+Routine one, the dispatch benchmark: an interface with one method, an open class and a sealed class implementing it, arrays typed as the interface filled in global setup, one method per array summing the areas and returning the total, with the disassembly diagnoser at depth 2. The trap: the static type of the array is the interface, so the keyword alone changes little.
+
+Routine two, the PGO on-off configuration: a manual configuration class adding two jobs, one default and one with the TieredPGO variable set to zero, attached to the benchmark class. The trap: compare ratios within a job, not absolute times across jobs.
+
+Routine three, the struct-constrained generic sum: a generic method over T constrained to struct and to the interface, looping by index and summing each element's area. The trap: each value type gets its own copy, which costs code size.
+
+Routine four, the throw helper: check the index with one unsigned compare, call a separate does-not-return method to throw, and return the element. The trap: putting the throw inline keeps the method too big to inline.
+
+Routine five, disassembly from PowerShell: set the JitDisasm variable to the method name and JitStdOutFile to a file, then run in Release, and read the last optimised tier in the file.
+
+Support part four. Reading route and exercises.
+
+Core: CS:APP third edition, sections 3.1 to 3.8, the machine-level representation: encodings, data movement, arithmetic, control, procedures and arrays.
+
+x86-64: Kusswurm, Modern X86 Assembly Language Programming, second edition, chapters 1 to 3, on the core architecture and core programming.
+
+Reference: Agner Fog, Optimizing subroutines in assembly language, section 4 on ABI standards and calling conventions; and Optimizing software in C plus plus, section 8, Optimizations in the compiler.
+
+Dot NET: Richter, CLR via C sharp, fourth edition, chapter 1, The CLR's Execution Model. Watson, Writing High-Performance dot NET Code, second edition, chapter 3, JIT Compilation.
+
+Runtime: the Book of the Runtime file on the CLR ABI, in the dot NET runtime repository under docs, design, coreclr, botr.
+
+Current: Toub, Performance Improvements in dot NET 10, JIT section, and in dot NET 11, Deabstraction, on the Microsoft dot NET developer blogs.
+
+Exercises: the lab in Labs, lab-03-machine-code-jit.
+
+Support part five. Self-test.
+
+Question one. On Windows x64, where are the first four arguments of a static method with five long parameters, and where is the fifth? Pause. r c x, r d x, r 8, r 9; the fifth is on the stack.
+
+Question two. Which instructions make up a bounds check, and name two loop shapes that let the JIT remove it. Pause. A compare and an unsigned jump-if-above-or-equal to a throw; a loop bounded by the array's length, and a for-each over the array.
+
+Question three. Describe Tier 0, the instrumented tier, Tier 1 and OSR, and the switch that disables dynamic PGO. Pause. Quick unoptimised code; code that records types and branches; fully optimised code using the profile; mid-loop transfer into optimised code. TieredPGO set to zero.
+
+Question four. Why does sealed help even when only one type appears at run time? Pause. It proves the target, so the JIT devirtualises and inlines without a guard or profile.
+
+Question five. What does guarded devirtualisation emit for ninety per cent Circle and ten per cent Square? Pause. A method-table compare for Circle, the inlined Circle body, and an interface call as fallback.
+
+Question six. Why does a generic sum over a struct produce a direct call, and over a class may not? Pause. Each struct instantiation gets its own code with a known target; class instantiations share canonical code that must dispatch.
+
+Question seven. Why can inlining speed up the caller far more than the saved call and return? Pause. It exposes the body to constant propagation, bounds-check removal and register allocation in the caller, and removes spills around the call.
+
+Question eight. A JitDisasm listing has no unrolling and many spills. What do you check first? Pause. The tier in the listing header: you are probably reading Tier 0.
+
+Question nine. In the Sum listing, why hexadecimal 10? Pause. The first element sits 16 bytes after the array reference, past the method-table pointer and the padded length.
+
+Question ten. What is OSR for? Pause. Moving a method stuck in a long Tier 0 loop into optimised code without waiting for another call.
+
+Support part six. Glossary.
+
+IL: intermediate language, the portable code Roslyn produces.
+
+RyuJIT: the dot NET JIT compiler that turns IL into machine code at run time.
+
+Calling convention: the rules for where arguments, return values and saved registers go.
+
+Shadow space: 32 bytes the Windows x64 caller reserves for the callee.
+
+Callee-saved register: a register the callee must restore before returning.
+
+Stack frame: the region of stack a method uses for its return address, saved registers, locals and outgoing arguments.
+
+GC info: the JIT's record of where live references sit, for the garbage collector.
+
+lea: load effective address, an address computation without a memory access.
+
+Bounds check: the compare and branch that guard an array access.
+
+Tier 0, Tier 1: the quick and the fully optimised JIT compilations of a method.
+
+OSR: on-stack replacement, moving a running loop into optimised code.
+
+Dynamic PGO: run-time profile-guided optimisation, on by default since dot NET 8.
+
+Inlining: replacing a call with the callee's body.
+
+Throw helper: a separate non-inlined method that throws, keeping the caller small.
+
+Method table: the per-type structure holding type information and virtual slots.
+
+Devirtualisation: turning a virtual or interface call into a direct call.
+
+Guarded devirtualisation: a type test with the likely target inlined and the virtual call as fallback.
+
+Megamorphic: a call site that sees many receiver types.
+
+Canonical form: the shared code all reference-type instantiations of a generic use.
+
+Deabstraction: the JIT removing the cost of abstractions, through devirtualisation and stack allocation.
+
+Support part seven. The whole topic in five lines.
+
+One. C sharp becomes IL at build time and machine code at run time, and the JIT is where optimisation happens.
+
+Two. Read listings with JitDisasm or the disassembly diagnoser, and always know which tier you are reading.
+
+Three. Calls follow the platform calling convention, and their cost is mostly the optimisations they block.
+
+Four. Inlining is the key enabling optimisation, and virtual and interface calls block it until devirtualised.
+
+Five. Sealed types, exact types, struct generics and dynamic PGO are the routes to devirtualisation.

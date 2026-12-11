@@ -1,0 +1,582 @@
+% =============================================================================
+% L03 --- exercise list with answer key, one source file.
+% Preamble and macros follow the MPE list template (econometria-avancada-01-mpe,
+% Listas/lista-L05-book-exercises.tex), plus listings for code.
+%
+% TWO BUILDS (run from Listas/, each twice):
+%   pdflatex -interaction=nonstopmode -halt-on-error lista-L03-machine-code-jit.tex
+%   pdflatex -interaction=nonstopmode -halt-on-error -jobname=lista-L03-machine-code-jit-gabarito "\def\buildkey{}\input{lista-L03-machine-code-jit.tex}"
+% Check: pdffonts on both PDFs -> Type 1 only, uni = yes.
+% Numbers: python Listas/check/L03-check.py ; C#/C programs: Listas/check/L03/
+% =============================================================================
+\documentclass[11pt,a4paper]{article}
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage{lmodern}   % Type 1 vector fonts (replaces PK bitmaps)
+\usepackage{cmap}      % ToUnicode CMap -> copyable text and accents
+\usepackage[english]{babel}
+\usepackage{amsmath,amssymb,amsfonts}
+\usepackage[a4paper,margin=2.2cm]{geometry}
+\usepackage{enumitem}
+\usepackage{fancyhdr}
+\usepackage{comment}
+% One cut file per job: parallel builds in one folder would otherwise share comment.cut and
+% swap solutions. Redefine DefaultCutFileName; overriding CommentCutFile alone is reset by comment.sty.
+\def\DefaultCutFileName{\def\CommentCutFile{\jobname.cut}}
+\usepackage{needspace}
+\usepackage{xcolor}
+\usepackage{microtype}
+\usepackage{booktabs}
+\usepackage{array}
+\usepackage{textcomp}
+\usepackage{listings}
+\usepackage{xurl}
+\usepackage[hidelinks]{hyperref}
+
+% ====================== CONFIGURATION ======================
+\newif\ifsolucoes
+\ifdefined\buildkey\solucoestrue\else\solucoesfalse\fi
+
+\newcommand{\disciplina}{Writing Efficient C\#/.NET by Leveraging Computer Architecture}
+\newcommand{\listatema}{L03 --- Machine code, calling conventions and the JIT}
+\newcommand{\espacoresol}{4.5cm}   % height of the solving space in the blank list
+
+% ====================== MACHINERY ======================
+\ifsolucoes\includecomment{sol}\else\excludecomment{sol}\fi
+
+\pagestyle{fancy}\fancyhf{}
+\lhead{\footnotesize\disciplina}
+\rhead{\footnotesize List L03\ifsolucoes{} --- Solutions\fi}
+\cfoot{\footnotesize\thepage}
+\renewcommand{\headrulewidth}{0.3pt}
+\setlength{\headheight}{14pt}
+
+\setlist{topsep=2pt,itemsep=2pt}
+\newcounter{questao}
+\renewcommand{\theequation}{Q\thequestao.\arabic{equation}}
+
+% Question (automatic numbering; resets the equation counter)
+\newcommand{\questao}[1]{\refstepcounter{questao}\setcounter{equation}{0}\medskip\needspace{5\baselineskip}\noindent
+  \textbf{Question \thequestao.}~#1\par}
+% Source line that opens every real exercise
+\newcommand{\fonte}[1]{\par\noindent{\small\textit{Source:} #1}\par\smallskip}
+% Origin line that opens every original exercise (never a book source line)
+\newcommand{\origem}[1]{\par\noindent{\small\sloppy\textit{Origin:} #1\par}\smallskip}
+% What a statement refers to outside itself (figure, table, earlier problem, code)
+\newenvironment{refmaterial}{\par\smallskip\noindent\begingroup\small\textbf{Referenced material.}~}{\endgroup\par\smallskip}
+
+% Notation list that opens a solution
+\newenvironment{notacao}{\par\smallskip\noindent\textbf{Notation.}\begin{itemize}[leftmargin=1.4em,topsep=1pt,itemsep=0pt]\small}{\end{itemize}}
+\allowdisplaybreaks
+
+% Solving space in the blank list
+\newcommand{\resolespaco}{\ifsolucoes\else\par\textit{Solution:}\vspace{\espacoresol}\par\fi}
+
+% Solution step (use inside sol)
+\newcommand{\passo}[2]{\par\smallskip\noindent\textbf{Step --- #1.}~#2}
+\newcommand{\intuicao}[1]{\par\smallskip\noindent\textit{Intuition.}~#1}
+\newcommand{\refbib}[1]{\par\smallskip\noindent{\footnotesize\color{black!60}\textbf{Ref:} #1}}
+\newcommand{\resposta}[1]{\par\smallskip\noindent\textbf{Answer.}~#1}
+
+% Code
+\lstset{basicstyle=\ttfamily\small,columns=fullflexible,keepspaces=true,breaklines=true,
+  upquote=true,showstringspaces=false,frame=single,framerule=0.3pt,rulecolor=\color{black!30},
+  xleftmargin=0.5em,xrightmargin=0.5em,aboveskip=4pt,belowskip=4pt,
+  keywordstyle=\color{blue!55!black}\bfseries,commentstyle=\color{black!55}\itshape}
+\lstdefinelanguage{CSharp}[Sharp]{C}{morekeywords={var,readonly,record,init,nameof,unchecked,checked,stackalloc,ref,in,out,sealed,static,unsafe,fixed,where}}
+\lstdefinelanguage{asm}{morecomment=[l]{;},morecomment=[l]{\#},sensitive=false}
+
+% =============================================================================
+\begin{document}
+\begin{center}
+  {\Large\bfseries \disciplina}\\[2pt]
+  {\large Exercise list: \listatema}\ifsolucoes\\[2pt]\textit{Solutions}\fi
+\end{center}
+\vspace{2pt}
+\sloppy
+
+{\footnotesize\noindent\textbf{Instructions.} Scope: \texttt{rules/03\_machine-code-jit.md} and the deck
+\nolinkurl{Aula/class-03/class-03-machine-code-jit.pdf}. Questions 1--5 are Practice Problems of Bryant and
+O'Hallaron, \textit{Computer Systems: A Programmer's Perspective}, 3rd ed.\ (CS:APP), Ch.~3, reproduced from
+the book PDF (AT\&T syntax, System V calling convention); the book prints their solutions at the chapter
+end. The C\#/.NET books of this unit have no exercises, so Questions 6--10 are original and say so in their
+\emph{Origin} line; they use the JIT output of .NET 10 on Windows x64 (Intel syntax), produced by the
+program in \texttt{Listas/check/L03/} with \texttt{DOTNET\_JitDisasm} and \texttt{DOTNET\_JitDisasmSummary}.
+Every listing quoted in the answers was observed there; \texttt{Listas/check/L03-check.py} reproduces the
+numbers, and \texttt{Listas/check/L03/csapp\_ch3.c} the gcc output (gcc 15.2, \texttt{-O2}). Show your
+steps.\par}
+
+\bigskip
+% ---------------------------------------------------------------- Q1
+\questao{Operand forms (basic).}
+\fonte{Bryant and O'Hallaron, \textit{Computer Systems: A Programmer's Perspective}, 3rd ed.\ (2015),
+Ch.~3, \S3.4.1, Practice Problem 3.1, printed p.~218 [PDF p.~218]; solution in the book at the chapter end
+(p.~361).}
+
+Assume the following values are stored at the indicated memory addresses and registers:
+\begin{center}\small
+\begin{tabular}{ll@{\qquad}ll}
+\toprule
+Address & Value & Register & Value\\
+\midrule
+0x100 & 0xFF & \texttt{\%rax} & 0x100\\
+0x104 & 0xAB & \texttt{\%rcx} & 0x1\\
+0x108 & 0x13 & \texttt{\%rdx} & 0x3\\
+0x10C & 0x11 & & \\
+\bottomrule
+\end{tabular}
+\end{center}
+Fill in the following table showing the values for the indicated operands:
+\begin{center}\small
+\begin{tabular}{ll}
+\toprule
+Operand & Value\\
+\midrule
+\texttt{\%rax} & \\ \texttt{0x104} & \\ \texttt{\$0x108} & \\ \texttt{(\%rax)} & \\ \texttt{4(\%rax)} & \\
+\texttt{9(\%rax,\%rdx)} & \\ \texttt{260(\%rcx,\%rdx)} & \\ \texttt{0xFC(,\%rcx,4)} & \\
+\texttt{(\%rax,\%rdx,4)} & \\
+\bottomrule
+\end{tabular}
+\end{center}
+\begin{refmaterial}
+Operand forms (Figure 3.3): \texttt{\$Imm} is the immediate value $Imm$; \texttt{$r_a$} is the register
+value $R[r_a]$; \texttt{Imm} alone is the memory value $M[Imm]$; the general memory form
+\texttt{Imm($r_b$,$r_i$,$s$)} has value $M[Imm+R[r_b]+R[r_i]\cdot s]$ with $s\in\{1,2,4,8\}$; missing parts
+count as 0 (and $s$ as 1).
+\end{refmaterial}
+\resolespaco
+\begin{sol}
+\passo{1, addresses}{\texttt{9(\%rax,\%rdx)}: $9+0x100+3=0x10C$. \texttt{260(\%rcx,\%rdx)}:
+$260+1+3=264=0x108$. \texttt{0xFC(,\%rcx,4)}: $0xFC+4=0x100$. \texttt{(\%rax,\%rdx,4)}: $0x100+12=0x10C$.}
+\passo{2, values}{\texttt{\%rax}: 0x100 (register); \texttt{0x104}: 0xAB (absolute address);
+\texttt{\$0x108}: 0x108 (immediate); \texttt{(\%rax)}: 0xFF; \texttt{4(\%rax)}: 0xAB;
+\texttt{9(\%rax,\%rdx)}: 0x11; \texttt{260(\%rcx,\%rdx)}: 0x13; \texttt{0xFC(,\%rcx,4)}: 0xFF;
+\texttt{(\%rax,\%rdx,4)}: 0x11.}
+\resposta{0x100, 0xAB, 0x108, 0xFF, 0xAB, 0x11, 0x13, 0xFF, 0x11 (as in the book). The last form is how
+\texttt{a[i]} of an \texttt{int[]} becomes one instruction: base register, index register, scale 4; the
+JIT adds the 16-byte array header as the displacement (\texttt{[rcx+4*rdx+0x10]} in Question 9).}
+\refbib{CS:APP 3e \S3.4.1, Fig.~3.3; \texttt{rules/03\_machine-code-jit.md}, ``ISA view''.}
+\end{sol}
+
+% ---------------------------------------------------------------- Q2
+\questao{From assembly back to C (basic).}
+\fonte{Bryant and O'Hallaron, \textit{CS:APP}, 3rd ed.\ (2015), Ch.~3, \S3.4.3, Practice Problem 3.5,
+printed p.~225 [PDF p.~225]; solution in the book at the chapter end (p.~363).}
+
+You are given the following information. A function with prototype
+\texttt{void decode1(long *xp, long *yp, long *zp);} is compiled into assembly code, yielding the following:
+\begin{lstlisting}[language=asm]
+   void decode1(long *xp, long *yp, long *zp)
+   xp in %rdi, yp in %rsi, zp in %rdx
+decode1:
+   movq (%rdi), %r8
+   movq (%rsi), %rcx
+   movq (%rdx), %rax
+   movq %r8, (%rsi)
+   movq %rcx, (%rdx)
+   movq %rax, (%rdi)
+   ret
+\end{lstlisting}
+Parameters \texttt{xp}, \texttt{yp}, and \texttt{zp} are stored in registers \texttt{\%rdi},
+\texttt{\%rsi}, and \texttt{\%rdx}, respectively.
+
+Write C code for \texttt{decode1} that will have an effect equivalent to the assembly code shown.
+\resolespaco
+\begin{sol}
+\passo{1, simulate}{Lines 1--3 load $x=$\texttt{*xp}, $y=$\texttt{*yp}, $z=$\texttt{*zp}; lines 4--6 store
+$x$ at \texttt{yp}, $y$ at \texttt{zp}, $z$ at \texttt{xp}: a rotation of the three values.}
+\begin{lstlisting}[language=C]
+void decode1(long *xp, long *yp, long *zp) {
+    long x = *xp, y = *yp, z = *zp;
+    *yp = x;
+    *zp = y;
+    *xp = z;
+}
+\end{lstlisting}
+\passo{2, check}{gcc 15.2 \texttt{-O2} on this C (with \texttt{long long}, because \texttt{long} is 32
+bits on Windows) emits the same three loads and three stores, with the Windows registers
+\texttt{rcx}, \texttt{rdx}, \texttt{r8} for the arguments: \texttt{movq (\%rcx),\%r10; movq (\%rdx),\%r9;
+movq (\%r8),\%rax; movq \%r10,(\%rdx); movq \%r9,(\%r8); movq \%rax,(\%rcx)}.}
+\resposta{The rotation above; it matches the book's solution. All loads come first because the pointers
+might alias: storing \texttt{*yp} before reading \texttt{*zp} would be wrong if \texttt{yp == zp}.}
+\refbib{CS:APP 3e \S3.4.3; \texttt{rules/03\_machine-code-jit.md}, ``Procedures'' (calling conventions).}
+\end{sol}
+
+% ---------------------------------------------------------------- Q3
+\questao{Arithmetic with \texttt{leaq} (basic).}
+\fonte{Bryant and O'Hallaron, \textit{CS:APP}, 3rd ed.\ (2015), Ch.~3, \S3.5.1, Practice Problem 3.6,
+printed pp.~228--229 [PDF pp.~228--229]; solution in the book at the chapter end (pp.~363--364).}
+
+Suppose register \texttt{\%rbx} holds value $p$ and \texttt{\%rdx} holds value $q$. Fill in the table below
+with formulas indicating the value that will be stored in register \texttt{\%rax} for each of the given
+assembly-code instructions:
+\begin{center}\small
+\begin{tabular}{ll}
+\toprule
+Instruction & Result\\
+\midrule
+\texttt{leaq 9(\%rdx), \%rax} & \\
+\texttt{leaq (\%rdx,\%rbx), \%rax} & \\
+\texttt{leaq (\%rdx,\%rbx,3), \%rax} & \\
+\texttt{leaq 2(\%rbx,\%rbx,7), \%rax} & \\
+\texttt{leaq 0xE(,\%rdx,3), \%rax} & \\
+\texttt{leaq 6(\%rbx,\%rdx,7), \%rax} & \\
+\bottomrule
+\end{tabular}
+\end{center}
+\begin{refmaterial}
+\texttt{leaq S, D} writes the effective address of \texttt{S} into \texttt{D} without accessing memory;
+the address of \texttt{Imm($r_b$,$r_i$,$s$)} is $Imm+R[r_b]+R[r_i]\cdot s$ (Figure 3.3).
+\end{refmaterial}
+\resolespaco
+\begin{sol}
+\passo{1, formulas}{$9+q$;\; $q+p$;\; $q+3p$;\; $2+p+7p=2+8p$;\; $14+3q$;\; $6+p+7q$.}
+\passo{2, a caveat on the scales}{Figure 3.3 allows only $s\in\{1,2,4,8\}$. Rows 3--6 use 3 and 7, which
+no x86-64 encoding has: GNU \texttt{as} rejects them (observed: ``\texttt{Error: expecting scale factor
+of 1, 2, 4, or 8: got `3'}'' and ``\texttt{got `7'}'' for \texttt{scale3.s}). Read them as formula
+practice. A compiler gets $q+3p$ with a legal scale: gcc emits
+\texttt{leaq (\%rcx,\%rcx,2),\%rax; addq \%rdx,\%rax} ($p+2p$, then $+q$).}
+\resposta{$9+q$, $q+p$, $q+3p$, $2+8p$, $14+3q$, $6+p+7q$ (as in the book), with the remark that scales
+3 and 7 are not encodable. \texttt{lea} is how the JIT multiplies by 3, 5 or 9 and adds in one cheap
+instruction.}
+\refbib{CS:APP 3e \S3.5.1, Fig.~3.3; \texttt{rules/03\_machine-code-jit.md}, ``ISA view''.}
+\end{sol}
+
+% ---------------------------------------------------------------- Q4
+\questao{Recovering argument types from the calling convention (medium).}
+\fonte{Bryant and O'Hallaron, \textit{CS:APP}, 3rd ed.\ (2015), Ch.~3, \S3.7.3, Practice Problem 3.33,
+printed pp.~282 and 284 [PDF pp.~282, 284]; solution in the book at the chapter end (pp.~375--376).}
+
+A C function \texttt{procprob} has four arguments \texttt{u}, \texttt{a}, \texttt{v}, and \texttt{b}.
+Each is either a signed number or a pointer to a signed number, where the numbers have different sizes.
+The function has the following body:
+\begin{lstlisting}[language=C]
+*u += a;
+*v += b;
+return sizeof(a) + sizeof(b);
+\end{lstlisting}
+It compiles to the following x86-64 code:
+\begin{lstlisting}[language=asm]
+1 procprob:
+2   movslq  %edi, %rdi
+3   addq    %rdi, (%rdx)
+4   addb    %sil, (%rcx)
+5   movl    $6, %eax
+6   ret
+\end{lstlisting}
+Determine a valid ordering and types of the four parameters. There are two correct answers.
+\begin{refmaterial}
+\S3.7.3 and Figure 3.28: the first six integer or pointer arguments are passed in \texttt{\%rdi},
+\texttt{\%rsi}, \texttt{\%rdx}, \texttt{\%rcx}, \texttt{\%r8}, \texttt{\%r9} (System V AMD64); an
+argument smaller than 64 bits uses the matching sub-register (\texttt{\%edi}, \texttt{\%si},
+\texttt{\%sil}, \ldots). \texttt{movslq} sign-extends 4 bytes to 8.
+\end{refmaterial}
+\resolespaco
+\begin{sol}
+\passo{1, line 3}{Argument 1 (\texttt{\%edi}) is a 4-byte signed value, sign-extended and added to the
+8 bytes at argument 3 (\texttt{\%rdx}): an \texttt{int} added to a \texttt{*long}.}
+\passo{2, line 4}{The low byte of argument 2 (\texttt{\%sil}) is added to the byte at argument 4
+(\texttt{\%rcx}): the target is a \texttt{char *}; the source's size is not visible here.}
+\passo{3, line 5}{The return value is $6=4+\text{sizeof(second number)}$, so the second number is 2
+bytes: a \texttt{short} (only its low byte matters because the target is a \texttt{char}).}
+\passo{4, the two orderings}{If line 3 is \texttt{*u += a}: \texttt{int procprob(int a, short b, long *u,
+char *v)}. If line 3 is \texttt{*v += b} (the two statements are independent, so the compiler may emit
+them in either order): \texttt{int procprob(int b, short a, long *v, char *u)}.}
+\resposta{\texttt{(int a, short b, long *u, char *v)} or \texttt{(int b, short a, long *v, char *u)},
+as in the book. Under Windows x64 the same function would receive its four arguments in
+\texttt{rcx, rdx, r8, r9} (Question 6).}
+\refbib{CS:APP 3e \S3.7.3, Fig.~3.28; \texttt{rules/03\_machine-code-jit.md}, ``Procedures''.}
+\end{sol}
+
+% ---------------------------------------------------------------- Q5
+\questao{Pointer arithmetic on a \texttt{short} array (medium).}
+\fonte{Bryant and O'Hallaron, \textit{CS:APP}, 3rd ed.\ (2015), Ch.~3, \S3.8.2, Practice Problem 3.37,
+printed p.~294 [PDF p.~294]; solution in the book at the chapter end (p.~377).}
+
+Suppose $x_P$, the address of short integer array \texttt{P}, and long integer index \texttt{i} are stored
+in registers \texttt{\%rdx} and \texttt{\%rcx}, respectively. For each of the following expressions, give
+its type, a formula for its value, and an assembly-code implementation. The result should be stored in
+register \texttt{\%rax} if it is a pointer and register element \texttt{\%ax} if it has data type
+\texttt{short}.
+\begin{center}\small
+\begin{tabular}{llll}
+\toprule
+Expression & Type & Value & Assembly code\\
+\midrule
+\texttt{P[1]} & & & \\ \texttt{P+3+i} & & & \\ \texttt{P[i * 6 - 5]} & & & \\ \texttt{P[2]} & & & \\
+\texttt{\&P[i + 2]} & & & \\
+\bottomrule
+\end{tabular}
+\end{center}
+\resolespaco
+\begin{sol}
+\begin{notacao}
+\item \texttt{sizeof(short)} $=2$: element $k$ is at $x_P+2k$; $M[a]$ is the 2-byte value at address $a$.
+\end{notacao}
+\passo{1, table}{\small
+\begin{tabular}{llll}
+\texttt{P[1]} & \texttt{short} & $M[x_P+2]$ & \texttt{movw 2(\%rdx),\%ax}\\
+\texttt{P+3+i} & \texttt{short *} & $x_P+6+2i$ & \texttt{leaq 6(\%rdx,\%rcx,2),\%rax}\\
+\texttt{P[i*6-5]} & \texttt{short} & $M[x_P+12i-10]$ & \texttt{leaq (\%rcx,\%rcx,2),\%rax}\\
+ & & & \texttt{movw -10(\%rdx,\%rax,4),\%ax}\\
+\texttt{P[2]} & \texttt{short} & $M[x_P+4]$ & \texttt{movw 4(\%rdx),\%ax}\\
+\texttt{\&P[i+2]} & \texttt{short *} & $x_P+4+2i$ & \texttt{leaq 4(\%rdx,\%rcx,2),\%rax}\\
+\end{tabular}}
+\passo{2, the third row}{$12i-10=-10+4\cdot(3i)$: compute $3i$ with \texttt{leaq}, then use scale 4.
+The book's solution writes \texttt{movw -10(\%rdx,\%rcx,12),\%ax}, which has scale 12 and cannot be
+encoded. gcc does it in two instructions, as above (observed, with \texttt{P} in \texttt{rcx} and
+\texttt{i} in \texttt{rdx} under the Windows ABI): \texttt{leaq (\%rdx,\%rdx,2),\%rax; movzwl
+-10(\%rcx,\%rax,4),\%eax}.}
+\resposta{Types and values as in the table (they agree with the book); the assembly for \texttt{P[i*6-5]}
+needs two instructions because scale 12 does not exist.}
+\refbib{CS:APP 3e \S3.8.2; \texttt{rules/03\_machine-code-jit.md}, ``Arrays''.}
+\end{sol}
+
+% ---------------------------------------------------------------- Q6
+\questao{The Windows x64 convention in JIT output (basic).}
+\origem{original exercise on calling conventions in .NET, built on \texttt{rules/03\_machine-code-jit.md},
+``Procedures'' and self-check question 1; deck class 03, slides ``Calling conventions'' and ``The stack
+frame''.}
+
+\begin{lstlisting}[language=CSharp]
+[MethodImpl(MethodImplOptions.NoInlining)]
+public static long F(long a, long b, long c, long d, long e) => a + b + c + d + e;
+\end{lstlisting}
+\begin{enumerate}[label=(\alph*)]
+\item On Windows x64, where are \texttt{a}--\texttt{e} when \texttt{F} starts? At which offset from
+\texttt{rsp} is \texttt{e}, and why that offset? Where is the result returned?
+\item Where would they be under System V (Linux) and on Arm64?
+\item For an instance method \texttt{obj.G(int x)} on Windows x64, where are \texttt{this} and \texttt{x}?
+\item Write the Tier1 code you expect for \texttt{F}, then compare with the observed one.
+\end{enumerate}
+\resolespaco
+\begin{sol}
+\passo{a}{\texttt{a}$\to$\texttt{rcx}, \texttt{b}$\to$\texttt{rdx}, \texttt{c}$\to$\texttt{r8},
+\texttt{d}$\to$\texttt{r9}, \texttt{e} on the stack at \texttt{[rsp+0x28]}: at entry \texttt{[rsp]} holds the
+return address (8 bytes), and the caller reserved 32 bytes of shadow space for the four register
+arguments, so the fifth argument is at $8+32=40=0x28$. The result goes back in \texttt{rax}.}
+\passo{b}{System V: \texttt{rdi, rsi, rdx, rcx, r8} (all five in registers; six integer registers).
+Arm64: \texttt{x0}--\texttt{x4}; result in \texttt{x0}.}
+\passo{c}{\texttt{this} is the hidden first argument: \texttt{this}$\to$\texttt{rcx},
+\texttt{x}$\to$\texttt{edx}.}
+\passo{d}{Observed (.NET 10, Tier1):}
+\begin{lstlisting}[language=asm]
+; Assembly listing for method K:F(long,long,long,long,long):long (Tier1)
+       add      rcx, rdx
+       add      rcx, r8
+       lea      rax, [rcx+r9]
+       add      rax, qword ptr [rsp+0x28]
+       ret
+\end{lstlisting}
+\noindent No frame is set up (a leaf method), \texttt{lea} adds and moves to \texttt{rax} in one
+instruction, and \texttt{e} is read straight from the caller's frame at \texttt{[rsp+0x28]}.
+\resposta{\texttt{rcx, rdx, r8, r9} and \texttt{[rsp+0x28]} (return address + 32-byte shadow space);
+result in \texttt{rax}; \texttt{this} in \texttt{rcx}. The listing confirms it.}
+\refbib{\texttt{rules/03\_machine-code-jit.md}, ``Procedures'' (Windows x64, System V, Arm64, CLR
+additions); CS:APP 3e \S3.7.}
+\end{sol}
+
+% ---------------------------------------------------------------- Q7
+\questao{Reading a tier history (medium).}
+\origem{original exercise on tiered compilation, OSR and Dynamic PGO, built on
+\texttt{rules/03\_machine-code-jit.md}, ``Tiered compilation'' and self-check question 3; deck class 03,
+slide ``Tiers, OSR and Dynamic PGO''.}
+
+The program in \texttt{Listas/check/L03/} calls each method 600 times in six rounds, with a 250 ms
+pause between rounds. \texttt{DOTNET\_JitDisasmSummary=1} printed these lines (excerpt, in order):
+\begin{lstlisting}[language={}]
+31: JIT compiled K:F(long,long,long,long,long) [Tier0, IL size=11, code size=42]
+32: JIT compiled K:SumLen(int[]) [Instrumented Tier0, IL size=24, code size=161]
+42: JIT compiled K:SumLen(int[]) [Tier1-OSR @0x10 with Synthesized PGO, IL size=24, code size=65]
+48: JIT compiled K:F(long,long,long,long,long) [Instrumented Tier0, IL size=11, code size=42]
+49: JIT compiled K:SumLen(int[]) [Instrumented Tier0, IL size=24, code size=161]
+53: JIT compiled K:SumLen(int[]) [Tier1-OSR @0x10 with Synthesized PGO, IL size=24, code size=65]
+65: JIT compiled K:F(long,long,long,long,long) [Tier1, IL size=11, code size=16]
+66: JIT compiled K:SumLen(int[]) [Tier1 with Dynamic PGO, IL size=24, code size=24]
+\end{lstlisting}
+\begin{enumerate}[label=(\alph*)]
+\item Explain each stage of \texttt{F} (no loop) and of \texttt{SumLen} (a loop over an array).
+\item What is ``Tier1-OSR @0x10'', and why does \texttt{SumLen} need it while \texttt{F} does not?
+\item Why does the code size drop from 161 to 24 bytes?
+\item A colleague times \texttt{SumLen} with a \texttt{Stopwatch} around its first 50 calls. Which code is
+measured? Which environment variable would make the final tier skip the profile?
+\end{enumerate}
+\resolespaco
+\begin{sol}
+\passo{a}{\texttt{F}: first jitted at Tier0 (quick, unoptimized); after enough calls it is recompiled as
+Instrumented Tier0, which counts what happens at run time (block counts, types at call sites); after
+more calls and the background delay it is recompiled at Tier1 with full optimization (16 bytes).
+\texttt{SumLen} has a loop, so the runtime starts it directly in the instrumented Tier0 version; while
+a call is inside the long loop it switches to optimized code by OSR; finally a normal Tier1 version
+built with the collected profile (``with Dynamic PGO'') replaces it. The Instrumented Tier0 and OSR
+pair appears twice in this run: at the call-count promotion the runtime compiled a fresh instrumented
+version (and its OSR variant) before the final Tier1. The exact policy is internal to the runtime and
+changes between versions; the summary shows what your version did.}
+\passo{b}{On-stack replacement: an optimized version of the method that is entered in the middle of the
+loop (IL offset 0x10, the loop head) from a running Tier0 frame, so a long-running call does not stay
+in slow code until it returns. \texttt{F} has no loop, so each call is short and the next call simply
+uses the newer tier.}
+\passo{c}{Tier0 keeps every local in the stack frame, re-loads the length and the element address on
+every iteration, keeps the bounds check, and instrumentation adds counters. Tier1 keeps everything in
+registers, removes the bounds check and walks a pointer (Question 9 shows the 24-byte loop).}
+\passo{d}{Mostly Tier0/instrumented code, with OSR switching in mid-run: neither the final code nor a
+stable mix. \texttt{DOTNET\_TieredPGO=0} disables Dynamic PGO (the method still tiers up, without the
+instrumented stage).}
+\resposta{Tier0 $\to$ instrumented $\to$ Tier1 for \texttt{F}; instrumented Tier0 $\to$ OSR $\to$
+Tier1+PGO for \texttt{SumLen}; OSR is the mid-loop switch; the size drop is optimization plus removal of
+instrumentation; a short \texttt{Stopwatch} test measures the early tiers.}
+\refbib{\texttt{rules/03\_machine-code-jit.md}, ``Tiered compilation'', ``Reading tools'';
+\texttt{rules/01\_measurement.md}, ``Tiered compilation and warm-up''.}
+\end{sol}
+
+% ---------------------------------------------------------------- Q8
+\questao{Which calls can be devirtualized? (medium).}
+\origem{original exercise on devirtualization, built on \texttt{rules/03\_machine-code-jit.md},
+``Devirtualization'', the \texttt{IShape} code pattern and self-check questions 4--6; deck class 03, slides
+``Virtual and interface dispatch'', ``Devirtualisation: static and guarded'' and ``Generics: shared vs.\
+specialised code''.}
+
+With \texttt{IShape}, \texttt{Circle : IShape} (not sealed) and \texttt{SealedCircle : IShape} (sealed)
+from the rule file, and \texttt{struct SCircle : IShape}, classify each call site as \emph{direct
+(inlinable)}, \emph{guarded} or \emph{indirect}, assuming Tier1 with Dynamic PGO:
+\begin{enumerate}[label=(\alph*)]
+\item \texttt{IShape s = new Circle \{ R = 1 \}; return s.Area();} (in one method).
+\item \texttt{double M(SealedCircle c) => c.Area();}
+\item \texttt{double M(Circle c) => c.Area();} where \texttt{Circle.Area} is \texttt{virtual} and the
+program also has \texttt{class BigCircle : Circle}.
+\item \texttt{SumAreas<SCircle>(SCircle[] a)} with \texttt{where T : struct, IShape}.
+\item \texttt{SumAreas(IShape[] shapes)} where the profile shows 90\% \texttt{Circle}, 10\% \texttt{Square}.
+\item The same with 20 shape types in equal shares.
+\end{enumerate}
+Explain why devirtualization matters more than the saved \texttt{call}.
+\resolespaco
+\begin{sol}
+\passo{a}{Direct: the exact type is known from the \texttt{new} in the same method.}
+\passo{b}{Direct: a \texttt{sealed} class cannot be overridden, so the static type gives the target.}
+\passo{c}{Not statically known: \texttt{c} may be a \texttt{BigCircle}. With PGO, if one type dominates
+at this site, guarded; otherwise indirect.}
+\passo{d}{Direct: each value-type instantiation gets its own code, so the constrained call
+\texttt{shapes[i].Area()} has a known target, no boxing, inlinable.}
+\passo{e}{Guarded: \texttt{if (sh.GetType() == typeof(Circle)) \{inlined Circle.Area\} else \{interface
+call\}}; 90\% of calls take the fast, inlined path.}
+\passo{f}{Megamorphic: no single type dominates, so guarded devirtualization is not attempted (or a
+few guards fail most of the time) and the site stays an indirect call.}
+\passo{why}{An interface call is two dependent loads (object $\to$ MethodTable $\to$ slot) plus an indirect
+branch, and above all it blocks inlining; once inlined, \texttt{Math.PI * R * R} joins the caller's loop,
+where constant propagation, register allocation and later unit-04 optimizations apply.}
+\resposta{(a) direct; (b) direct; (c) guarded or indirect; (d) direct; (e) guarded; (f) indirect.
+Devirtualization pays because it enables inlining.}
+\refbib{\texttt{rules/03\_machine-code-jit.md}, ``Devirtualization'', ``Inlining'', pitfalls (megamorphic
+sites, \texttt{\_\_Canon}).}
+\end{sol}
+
+% ---------------------------------------------------------------- Q9
+\questao{Where does the bounds check survive? (hard).}
+\origem{original exercise on bounds-check elimination read from JIT output, built on
+\texttt{rules/03\_machine-code-jit.md}, ``Arrays'' and self-check question 2, and
+\texttt{rules/04\_pipelines-ilp.md}, ``Bounds-check elimination in RyuJIT''; deck class 03, slide
+``int[]''.}
+
+Predict, for each method, whether the Tier1 loop body contains a bounds check (\texttt{cmp} $+$
+\texttt{jae} to \texttt{CORINFO\_HELP\_RNGCHKFAIL}), then compare with the observed code.
+\begin{lstlisting}[language=CSharp]
+static int SumLen(int[] a)   { int s = 0; for (int i = 0; i < a.Length; i++) s += a[i]; return s; }
+static int SumN(int[] a, int n) { int s = 0; for (int i = 0; i < n; i++) s += a[i]; return s; }
+static int SumPairs(int[] a) { int s = 0; for (int i = 0; i < a.Length - 1; i++) s += a[i] + a[i + 1]; return s; }
+static int SumSlice(int[] a, int n)
+{ ReadOnlySpan<int> s = a.AsSpan(0, n); int t = 0; for (int i = 0; i < s.Length; i++) t += s[i]; return t; }
+\end{lstlisting}
+\resolespaco
+\begin{sol}
+\passo{SumLen}{The bound is \texttt{a.Length} itself, so $0\le i<$\texttt{Length} is proven. Observed: no
+check; the loop is four instructions walking a pointer:}
+\begin{lstlisting}[language=asm]
+G_M000_IG04:
+       add      eax, dword ptr [rcx]
+       add      rcx, 4
+       dec      edx
+       jne      SHORT G_M000_IG04
+\end{lstlisting}
+\passo{SumN}{\texttt{n} may exceed \texttt{Length}, so a check is needed in general. Observed: the JIT
+\emph{clones} the loop. It tests once \texttt{a != null \&\& a.Length >= n}; if true it runs a copy
+without checks (the same four-instruction loop), otherwise a slow copy with \texttt{cmp r8d, r10d; jae
+...} and \texttt{call CORINFO\_HELP\_RNGCHKFAIL} on each iteration.}
+\passo{SumPairs}{The rule file warns that \texttt{a[i + 1]} may keep a check. Observed on .NET 10: no
+check, since $i<\text{Length}-1$ implies $i+1<\text{Length}$:}
+\begin{lstlisting}[language=asm]
+G_M000_IG03:
+       add      eax, dword ptr [rcx+4*rdx+0x10]
+       inc      edx
+       mov      r10d, edx
+       add      eax, dword ptr [rcx+4*r10+0x10]
+       cmp      r8d, edx
+       jg       SHORT G_M000_IG03
+\end{lstlisting}
+\passo{SumSlice}{One check when slicing (\texttt{cmp dword ptr [rcx+0x08], edx; jb ...} to
+\texttt{ThrowHelper.ThrowArgumentOutOfRangeException}), none in the loop, which is again four
+instructions.}
+\resposta{Only \texttt{SumN} needs a check, and the JIT moves it out of the hot path by loop cloning;
+\texttt{SumLen}, \texttt{SumPairs} and \texttt{SumSlice} have check-free loops. Lesson: predict, then
+read the disassembly of your runtime version; .NET 10 proves more than older rules of thumb say.}
+\refbib{\texttt{rules/03\_machine-code-jit.md}, ``Arrays'', ``Reading tools''; \texttt{rules/04\_pipelines-ilp.md},
+``Bounds-check elimination in RyuJIT''; CS:APP 3e \S3.8.}
+\end{sol}
+
+% ---------------------------------------------------------------- Q10
+\questao{Throw helpers and inlining (hard).}
+\origem{original exercise on inlining and cold paths, built on \texttt{rules/03\_machine-code-jit.md},
+``Inlining'', the throw-helper code pattern, pitfalls and self-check question 7; deck class 03, slide
+``Inlining''.}
+
+Two versions of a checked getter, each called twice from a \texttt{NoInlining} caller:
+\begin{lstlisting}[language=CSharp]
+static int Get(int[] a, int i)            // throw helper
+{ if ((uint)i >= (uint)a.Length) ThrowIndex(); return a[i]; }
+static int GetThrowInline(int[] a, int i) // throw in the body
+{ if ((uint)i >= (uint)a.Length) throw new ArgumentOutOfRangeException(nameof(i)); return a[i]; }
+[DoesNotReturn] static void ThrowIndex() => throw new ArgumentOutOfRangeException("i");
+
+static int UseGet(int[] a)      => Get(a, 3) + Get(a, 5);
+static int UseGetThrow(int[] a) => GetThrowInline(a, 3) + GetThrowInline(a, 5);
+\end{lstlisting}
+\begin{enumerate}[label=(\alph*)]
+\item In the Tier1 code of \texttt{UseGet}, is \texttt{Get} inlined? Does the JIT keep both its own
+bounds check and yours?
+\item What does the throw-helper version save compared with \texttt{UseGetThrow}?
+\item Why can inlining a small method speed up its caller far more than the saved \texttt{call}/\texttt{ret}?
+\end{enumerate}
+\resolespaco
+\begin{sol}
+\passo{a}{Observed \texttt{UseGet} (Tier1, 37 bytes):}
+\begin{lstlisting}[language=asm]
+       mov      eax, dword ptr [rcx+0x08]    ; a.Length
+       cmp      eax, 3
+       jle      SHORT G_M000_IG04            ; your check for index 3
+       mov      edx, dword ptr [rcx+0x1C]    ; a[3]  (0x10 header + 3*4)
+       cmp      eax, 5
+       jle      SHORT G_M000_IG04            ; your check for index 5
+       mov      eax, edx
+       add      eax, dword ptr [rcx+0x24]    ; + a[5]
+       ...
+G_M000_IG04:
+       call     [K:ThrowIndex()]
+\end{lstlisting}
+\noindent \texttt{Get} is inlined twice; with the constant indices your unsigned test became
+\texttt{Length <= 3} / \texttt{Length <= 5}, and the JIT dropped its own check because yours dominates the
+access. Both failures share one call to the cold helper.
+\passo{b}{\texttt{UseGetThrow} is also inlined on .NET 10 (observed), but it is 152 bytes: each inlined
+copy carries the whole throw sequence (allocate the exception with \texttt{CORINFO\_HELP\_NEWSFAST}, load
+the string, call the constructor, \texttt{CORINFO\_HELP\_THROW}). The helper version keeps the hot method
+small (37 bytes), which matters for the inlining budget of bigger callers and for the I-cache, and older
+or more conservative JIT heuristics may refuse to inline a method containing \texttt{throw}.}
+\passo{c}{After inlining, the callee's code is optimized together with the caller: constants propagate
+(here the indices fold into the displacements \texttt{0x1C} and \texttt{0x24}), redundant checks
+disappear, values stay in registers across the former call boundary, and loops containing the call
+become candidates for the unit-04 optimizations.}
+\resposta{(a) Inlined; only your check remains. (b) Size: 37 vs 152 bytes for the same hot path, with the
+cold path out of line. (c) Inlining exposes the body to the caller's optimizations.}
+\refbib{\texttt{rules/03\_machine-code-jit.md}, ``Inlining'', ``Code patterns'' (throw helper), pitfalls;
+\texttt{rules/05\_branch-prediction.md}, ``Exceptions''.}
+\end{sol}
+
+\end{document}

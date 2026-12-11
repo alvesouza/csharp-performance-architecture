@@ -1,0 +1,359 @@
+Class 04. Pipelines, Instruction-Level Parallelism and the Code-Optimisation Playbook. A narrated listening version.
+
+High-Performance C sharp through Computer Architecture. A self-study course.
+
+How to listen.
+
+This is the spoken version of class 04, built from the unit rules file for pipelines and instruction-level parallelism and from the class 04 slide deck. No code is read: each version of the loop is described by what it keeps, what it changes, and what limits it. Formulas are spoken in words. CPE means cycles per element, from class 01.
+
+There are eight teaching parts: the combine family, pipelining and hazards, the out-of-order core, latency and the two bounds, the first combine versions and aliasing, unrolling, multiple accumulators and reassociation, bounds-check elimination, and the general playbook with the lab. Then the support parts: pitfalls, a spoken formula sheet, the routines, the reading route, a self-test with pauses, a glossary, and the whole topic in five lines.
+
+One numbers rule for this class: the latency and capacity figures quoted here are CS:APP's, for its Intel Haswell reference machine. Your core differs. Take your own numbers from Agner Fog's instruction tables or from uops dot info.
+
+Part one. Where this sits, and the combine family.
+
+The previous class showed the machine code the JIT emits. This class is how a modern core executes that code, and how to restructure loops so the core can execute several operations per cycle. The next class, class 05, is what happens when the core guesses a branch wrong.
+
+The model-course lectures are CMU 15-213 lecture 15, Code Optimization, which follows CS:APP chapter 5, and MIT 6.172 lecture 2, Bentley Rules for Optimizing Work.
+
+The learning goals. Explain pipelining, hazards and superscalar out-of-order execution at the level of CS:APP section 5.7. Compute the latency bound and the throughput bound of a loop from latency, issue time and capacity. Draw the data-flow critical path of a reduction loop. Apply loop unrolling, multiple accumulators and reassociation in C sharp, and know why the JIT will not do them for floating point. Recognise when the JIT removes bounds checks, and what to do when it does not. And apply the general playbook: hoisting, removing redundant memory references, strength reduction, and the Bentley rules as a checklist for reducing the work before doing the work faster.
+
+The motivation is CS:APP chapter 5's combine family. The deck lists seven versions, each with its change and the limit it attacks.
+
+Combine1 calls an accessor per element and re-reads the length every iteration. Its limit is procedure-call overhead.
+
+Combine2 hoists the length out of the loop, attacking loop inefficiency.
+
+Combine3 accesses the array directly but accumulates through a pointer, in C sharp a ref parameter.
+
+Combine4 accumulates in a local, removing redundant memory references.
+
+Combine5 unrolls k by 1, attacking loop overhead.
+
+Combine6 unrolls k by k, with k accumulators, attacking the latency bound.
+
+Combine7 unrolls k by 1a, reassociating, also attacking the latency bound.
+
+All seven compute the same sum or product of a double array, all in order n. The lab ports all seven to C sharp and measures the CPE of each. The why is the content of this class.
+
+Checklist for part one. You should be able to list the seven combine versions and the limit each attacks.
+
+Part two. Pipelining and hazards.
+
+The deck draws a pipeline diagram: five instructions down the side, cycles 1 to 9 along the top. Each instruction passes through five stages: instruction fetch, instruction decode, execute, memory access and write-back. Each row is shifted one cycle to the right of the previous one, so the diagram is a staircase. In cycle 5, five different instructions occupy the five stages at once.
+
+Each stage works on a different instruction. Once the pipeline is full, one instruction completes per cycle, although each one takes 5 cycles. That is Hennessy and Patterson's Appendix C and CS:APP section 4.4.
+
+The rules state the principle. Split an instruction's work into k stages separated by registers. In steady state one instruction completes per cycle even though each takes k cycles. Throughput rises; latency rises slightly, because of the register overhead between stages; and the slowest stage sets the clock. Deep pipelines raise the clock but make every flush, every mispredicted branch, more expensive; that is class 05.
+
+Hazards are when the pipeline cannot advance.
+
+A data hazard: an instruction needs a result not yet produced. Forwarding, also called bypass, hides some; the rest stall. Loop-carried dependencies are data hazards that repeat every iteration.
+
+A control hazard: the next fetch address depends on an unresolved branch. The core predicts and speculates; class 05.
+
+A structural hazard: two instructions need the same unit in the same cycle, for example a single divider.
+
+The key idea: the core is a parallel machine. Your loop is fast when it hands the core many independent operations, and slow when every operation waits for the previous one.
+
+Checklist for part two. You should be able to describe the five-stage staircase, explain why throughput rises while latency does not fall, and name the three hazards.
+
+Part three. A superscalar out-of-order core.
+
+The deck draws a simplified core, following CS:APP section 5.7. At the top left is the front end: fetch, the branch predictor, and decode into micro-operations, written micro-ops. Next is rename and allocate, with the reorder buffer, abbreviated ROB. Next is the scheduler, made of reservation stations. From the scheduler, a bus feeds six functional units: two integer arithmetic units, a floating-point adder, a floating-point multiplier, a load unit and a store unit. The load and store units connect to the level 1 data cache. Results flow back to the retirement stage, which commits in program order.
+
+Three facts. Many instructions are in flight, and each micro-op runs as soon as its inputs are ready: data-flow order, not program order. Register renaming removes false dependencies, the write-after-read and write-after-write kinds, and the reorder buffer retires in order, so speculation can be undone. And there are several functional units, each pipelined: a floating-point adder can start a new add every cycle.
+
+The machine therefore runs ahead across many iterations of a loop, as long as only true data dependencies constrain it. The rules point to Hennessy and Patterson chapter 3 and to Fog's microarchitecture manual, section 2, plus the pipeline chapter for your own core: for example section 11 for Skylake, section 12 for Ice Lake and Tiger Lake, section 13 for Alder Lake, and sections 22 to 24 for Zen 1 to 4.
+
+Checklist for part three. You should be able to walk the core from front end to retirement and explain why only true dependencies limit it.
+
+Part four. Latency, issue time, capacity, and the two bounds.
+
+For each operation the core has a latency L, the cycles from inputs to result; an issue time, the minimum cycles between two independent operations of that kind on one unit; and a capacity C, the number of units that can perform it.
+
+The deck reproduces CS:APP's figure 5.12, for Haswell. Integer add: latency 1, issue 1, capacity 4. Integer multiply: latency 3, issue 1, capacity 1. Floating-point add: latency 3, issue 1, capacity 1. Floating-point multiply: latency 5, issue 1, capacity 2.
+
+The latency bound. When every iteration depends on the previous result, a sequential chain like multiplying an accumulator by each element, CPE is at least L.
+
+The throughput bound. With enough independent work, all units busy, CPE is at least the issue time divided by the capacity, which with issue time 1 is one over C. Loads count too: with two load units and one load per element, CPE is at least 0.5.
+
+The deck's example, with CS:APP's numbers: a double sum with one accumulator is latency-bound at a CPE of about 3; the hardware could do 1.
+
+To reach the throughput bound you need enough independent chains in flight. With k accumulators, CPE is approximately L divided by k, until k is at least C times L. That is CS:APP section 5.9.
+
+The rules describe three tiny helpers for predicting the bound: the latency-bound CPE is just the latency; the throughput-bound CPE is one over the units per cycle; and the accumulators needed is the ceiling of latency times units per cycle. Fill in L and C from Fog's tables for your CPU.
+
+Checklist for part four. You should be able to recite the Haswell table, state both bounds, and compute the accumulators needed.
+
+Part five. Combine1 through combine4 in C sharp, and aliasing.
+
+Five point one, the deck's Vec class.
+
+A sealed class wraps a double array. It exposes a Length property returning the array length; a checked accessor, Get, which takes an index and an output parameter, returns false and zero if the index is out of range by the one-compare unsigned test, and otherwise writes the element and returns true, as in CS:APP; and a Data property exposing the array.
+
+Combine1 takes a Vec and a ref double destination. It sets the destination to zero, and for each i while i is less than the Length property, calls Get for element i and adds the value into the destination.
+
+Combine4 takes the same arguments. It reads the underlying array once, keeps a local accumulator starting at zero, loops over the array adding each element to the local, and writes the destination once at the end.
+
+A caution from the deck: unlike C compiled at optimisation level 1, the JIT will probably inline Length and Get, so the gap between combine1 and combine2 may vanish. Check the listing before explaining a number.
+
+The rules give a stronger combine1 for the lab: a product, not a sum, with the accumulator held in a field set to 1.0, the loop calling a Length method and a Get method each marked no-inlining, and multiplying the field by Get of i each iteration. That forces the call overhead and the memory chain the original CS:APP version has.
+
+Five point two, combine3: why a ref accumulator is slow.
+
+Combine3 takes the array and a ref double destination. It sets the destination to zero and, for each element, adds the element into the destination. Each iteration therefore loads the destination, adds, and stores it back.
+
+Why must the JIT keep that load and store? Because the destination may alias an element of the array. The deck gives the legal call the JIT must respect: pass the array, and, as the destination, a reference to the array's own last element. Then the loop reads, through the array, a value it wrote through the destination. CS:APP sections 5.1 and 5.6 call this memory aliasing.
+
+The loop-carried chain now goes through memory: store-to-load forwarding adds latency to every element. A store followed by a load to the same address is forwarded, but it serialises.
+
+The fix is combine4: accumulate in a local and write once. The same applies to fields. Adding into this dot sum inside a loop is a memory chain; copy the field to a local first. And the rules' self-check asks why the JIT cannot keep the field accumulator in combine1 in a register even if Get were inlined: because a store to the field might alias the data the loop reads, and the JIT cannot prove otherwise.
+
+Five point three, data flow: the critical path.
+
+The deck draws two data-flow graphs. On the left, one accumulator: four loads, each feeding one add; the adds are linked in a single thick chain, each add waiting for the previous one. The caption: n adds in sequence, CPE at least L.
+
+On the right, two accumulators: the same four loads, but the even elements feed one chain of adds and the odd elements feed a second chain. The caption: two chains of n over 2, CPE at least L over 2.
+
+The loads are independent of each other and run ahead; the adds through the accumulator form the chain. The loop runs at the speed of its longest dependency chain, not at the count of its instructions.
+
+Checklist for part five. You should be able to describe combine1 and combine4, give the aliasing call that forces the load and store in combine3, and draw the one-chain and two-chain graphs.
+
+Part six. Unrolling, multiple accumulators and reassociation.
+
+Six point one, combine5: k by 1 unrolling.
+
+The two-by-one version keeps one accumulator. The main loop steps by two while i plus 1 is less than the length; each step adds element i to the accumulator, and then adds element i plus 1 to that result. A tail loop adds any remaining element. It returns the accumulator.
+
+This halves the loop overhead per element: the index increment, the compare and the branch. But it does not break the chain: there are still n dependent adds. For a floating-point sum it stays at the latency bound; CS:APP figure 5.20 shows it. It helps when overhead, not latency, dominates, for example an integer add with latency 1. The JIT does not generally unroll such loops for you; unroll by hand only where you measured a gain.
+
+A self-check: why does unrolling combine4 by 2 with a single accumulator barely change its CPE for double multiply? Because the multiplies still form one chain of n dependent operations, each costing the full latency.
+
+Six point two, combine6: k by k, multiple accumulators.
+
+The two-by-two version keeps two accumulators, a0 and a1, both starting at zero. The main loop steps by two: element i goes into a0, chain zero, the even elements; element i plus 1 goes into a1, chain one, the odd elements. A tail loop adds any remaining element into a0. At the end it returns a0 plus a1.
+
+Two independent chains mean two adds in flight, so the latency bound halves. But it changes the order of floating-point additions, so the result may differ in the last bits; decide whether that is acceptable. And the access at i plus 1 may keep a bounds check; read the listing.
+
+The rules give the four-by-four product version. Take a read-only span over the data. Keep four accumulators, a0 to a3, each starting at 1. Loop while i is at most the length minus 4, stepping by four, multiplying element i into a0, i plus 1 into a1, i plus 2 into a2 and i plus 3 into a3. Then a tail loop multiplies any remaining elements into a0. Return a0 times a1, times, a2 times a3. This approaches the throughput bound.
+
+Six point three, how many accumulators?
+
+To saturate an operation you need enough independent operations in flight to cover its latency on every unit: k at least C times L, CS:APP section 5.9.1.
+
+With CS:APP's Haswell numbers: floating-point add has C equal 1 and L equal 3, so k at least 3. Floating-point multiply has C equal 2 and L equal 5, so k at least 10.
+
+The rules' self-check: with L equal 4 and C equal 2, you need 8 accumulators. With 16, you gain nothing more and risk spilling.
+
+The upper limit is registers. x64 has 16 x m m registers, 32 with AVX-512. Too many accumulators spill to the stack and the loop gets slower, CS:APP section 5.11.1, register spilling. In the disassembly, spilling shows up as loads and stores to stack slots, addresses relative to r s p or r b p, inside the loop.
+
+Beyond the throughput bound, only SIMD helps: one instruction, several elements; class 10.
+
+The deck's pitfall here: using a data size that fits DRAM, not level 1. A loop that streams from memory is bandwidth-bound, and accumulators will show no gain. Size the lab arrays to stay in level 1 or level 2.
+
+Six point four, combine7: k by 1a, reassociation.
+
+The main loop steps by two, and each step adds to the accumulator the sum of element i and element i plus 1. The inner add does not depend on the accumulator, so it can run ahead. Only one add per two elements is on the critical path: about the same effect as two accumulators, CS:APP figure 5.29. The product version is the same shape: multiply the accumulator by the product of the pair.
+
+For integers, addition is associative, so the transformation is exact, and a compiler may do it. For doubles, a plus b, plus c, is not a, plus b plus c. The JIT will never reassociate for you; there is no fast-math mode in RyuJIT. Every instruction-level parallelism or SIMD reordering of a floating-point reduction is a numerical decision you make.
+
+Which floating-point code may change after reassociation? Sums of values of very different magnitude, sums with cancellation, and long products that approach overflow or underflow. Test against the straightforward version with a tolerance, not equality.
+
+The key idea: compilers preserve program semantics. Breaking a dependency chain that the semantics require is the programmer's job, with the numerical consequences in view.
+
+Also from the rules: RyuJIT does not auto-vectorise general loops, as of dot NET 10; check Toub's dot NET 11 post. Do it by hand in class 10.
+
+Checklist for part six. You should be able to explain why k by 1 unrolling leaves the latency bound in place, describe k by k and k by 1a, compute k from C times L, and say why the JIT will not reassociate doubles.
+
+Part seven. Bounds-check elimination.
+
+RyuJIT removes the check when it can prove the index is at least zero and below the length.
+
+Three shapes where it does. A for loop from zero while i is less than the array's or span's own length, indexing with the same variable. A for-each over an array or span. And after an explicit unsigned guard on the index, or after slicing a span to the exact length used.
+
+The shape where it does not: a loop from zero while i is less than some n unrelated to the length. There the JIT keeps a check, or clones the loop behind an up-front test.
+
+The fix: slice once, then loop over the slice. Take a span of the array from zero with length n; one check happens there; then loop while i is less than the slice's own length, and no check remains inside. The rules' SumFirst routine does exactly that: slice the span to its first n elements, sum the slice by index, return the sum.
+
+The deck shows what a remaining check looks like in machine code. At the loop label: compare e d x, the index, with r 8 d, the length; jump-if-above-or-equal, unsigned, to a FAIL label. Then the add: vaddsd, the scalar double add, of x m m 0 and the double at r c x plus 8 times r d x plus hexadecimal 10. At FAIL, a call to the runtime's range-check-failure helper.
+
+A check is a compare and a never-taken branch: cheap alone, but it adds micro-ops and can block other loop optimisations.
+
+When the check stays, the deck lists the options in order of preference. One: restructure so the loop condition uses the indexed span's own length, slicing first. Two: for two arrays, slice both to the same length and loop over one; confirm in the listing. Three: indexing from the end or with i plus 1 may keep one check per access; check the listing. Four, the last resort, measured and reviewed: no checks at all.
+
+The last resort, described: get a reference to the array's first element with the memory-marshal routine for array data; keep an accumulator; for i below n, add the element obtained by advancing that reference by i with the unsafe add routine. The slide's comment says it plainly: no bounds checks; you guarantee that i stays in range; a bug here is memory corruption instead of an exception. Use it only after proving the bound yourself, in a small, tested method.
+
+The deck's pitfall: removing checks rarely changes the CPE of a latency-bound loop. Fix the dependency chain first, then see whether checks still matter.
+
+Checklist for part seven. You should be able to list the shapes where RyuJIT removes the check and the one where it does not, describe the slicing fix, read a remaining check in a listing, and rank the options.
+
+Part eight. The general playbook, and the lab.
+
+Eight point one, the playbook in C sharp, from the Bentley rules and CS:APP sections 5.4 to 5.6.
+
+Hoist loop invariants: a list's Count, property getters that are not inlined, the square root of a constant. Read them once into a local. That is code motion, CS:APP section 5.4.
+
+Remove redundant memory references: accumulate in locals, not fields, ref parameters or array slots.
+
+Avoid calls the JIT cannot inline in the inner loop: interface calls, delegates, LINQ lambdas. Access data directly through a span rather than through a per-element accessor with its own checks; CS:APP section 5.5, reduce procedure calls.
+
+Strength reduction: update index arithmetic such as i times n plus j incrementally; multiply by a constant reciprocal instead of dividing, if precision allows.
+
+Precompute tables for expensive pure functions, but mind the cache; class 06.
+
+Use spans and ref locals to give the JIT simple, analysable loops.
+
+MIT 6.172 lecture 2 lists the Bentley rules as rules for work, in four families. Data structures: packing, encoding, augmentation, precomputation, caching and sparsity. Loops: hoisting, sentinels, unrolling, fusion, and eliminating wasted iterations. Logic: constant folding, common-subexpression elimination, algebraic identities, short-circuiting, ordering tests and combining tests. Functions: inlining, tail-recursion elimination and coarsening recursion. Apply them before micro-tuning. CS:APP sections 5.7 to 5.9 add the rules for parallelism.
+
+Three examples in C sharp, as the self-check asks. Precomputation: a lookup table of bit counts per byte, built once. Short-circuiting: test the cheap, usually-false condition first in a compound condition. Hoisting: read a list's Count into a local before the loop.
+
+The limiting factors, CS:APP section 5.11: register spilling when k is too large, and branch mispredictions, class 05. And memory performance, section 5.12: load latency enters the chain in pointer chasing.
+
+Eight point two, the lab brief.
+
+In the lab folder lab-04-pipelines-ilp, port CS:APP's combine1 through combine7, sum and product of a double array, to C sharp. Use an array size that fits in level 1 or level 2. Compute CPE from the measured time and your core's clock, or from cycle counters.
+
+The target: measured CPE within 1.5 times the throughput bound predicted from Fog's instruction tables, and the four-by-four unrolled version at least three times faster than combine1.
+
+Annotate each version's listing: where is the chain, where are the checks?
+
+Report all results as ratios against combine1, with the CPU model. Assert that the faster versions compute the same result, with a tolerance for the reassociated floating-point ones.
+
+Checklist for part eight. You should be able to apply the playbook items, name the four families of Bentley rules, and state the lab target.
+
+Support part one. Pitfalls.
+
+The error is unrolling without extra accumulators and expecting the latency bound to move. The correction: the critical path is unchanged; add accumulators or reassociate.
+
+The error is more accumulators than registers. The correction: spills add loads and stores to every iteration; stop at C times L.
+
+The error is arrays that do not fit in cache. The correction: you are measuring memory bandwidth, not the core; size for level 1 or level 2.
+
+The error is forgetting the scalar tail loop. The correction: without it the result is wrong when n is odd, or not a multiple of the unroll factor.
+
+The error is expecting bit-identical floating-point results after reassociation. The correction: compare with a tolerance.
+
+The error is assuming the JIT reassociates floating point or vectorises a scalar loop for you. The correction: it does neither for general loops; do it by hand.
+
+The error is accumulating into a field or through a ref parameter. The correction: a store per iteration sits on the critical path; use a local.
+
+The error is removing bounds checks with unsafe code before fixing the real bottleneck, or without a proof of the bound. The correction: fix the chain first; without a proof you trade an exception for memory corruption.
+
+The error is comparing with CS:APP's CPE values, or using latency figures from a different microarchitecture. The correction: different core, different numbers; use Fog's tables for yours.
+
+The error is measuring a faster version that computes a different result. The correction: assert equality, with a tolerance for reassociated floating point.
+
+Support part two. Spoken formula sheet.
+
+Formula one, the latency bound. Pause. CPE is at least L.
+
+Formula two, the throughput bound. Pause. CPE is at least the issue time divided by the capacity.
+
+Formula three, the load bound. Pause. With two load units and one load per element, CPE is at least 0.5.
+
+Formula four, k accumulators. Pause. CPE is approximately L divided by k.
+
+Formula five, accumulators to saturate. Pause. k at least C times L.
+
+Formula six, the Haswell figures. Pause. Floating-point add, latency 3, capacity 1, so k at least 3. Floating-point multiply, latency 5, capacity 2, so k at least 10.
+
+Formula seven, the rules' example. Pause. L equal 4 and C equal 2 need 8 accumulators.
+
+Support part three. Implementation, described.
+
+Routine one, combine1 for the lab: a product held in a field, a no-inlining Length method and a no-inlining Get method called each iteration. Trap: the JIT may inline them if you do not forbid it.
+
+Routine two, combine4: a span over the data, a local accumulator, a by-index loop. Its CPE is about the multiply latency.
+
+Routine three, the four-by-four: four accumulators, a main loop stepping by four, a tail loop, and a final product of the pairwise products. Trap: the tail.
+
+Routine four, reassociation, two-by-one-a: a main loop stepping by two, multiplying the accumulator by the product of the pair. Trap: floating-point results change.
+
+Routine five, SumFirst: slice the span to n, then loop over the slice's own length. Trap: looping to n over the unsliced span keeps a check.
+
+Routine six, the bound predictor: latency bound equals L, throughput bound equals one over units per cycle, accumulators equal the ceiling of L times units per cycle. Trap: textbook numbers for the wrong core.
+
+Support part four. Reading route and exercises.
+
+Core: CS:APP third edition, section 4.4, General Principles of Pipelining; and sections 5.1 to 5.12, Optimizing Program Performance: compiler limits, modern processors, unrolling, parallelism, limiting factors and memory performance.
+
+Architecture: Hennessy and Patterson, Computer Architecture: A Quantitative Approach, sixth edition, chapter 3, Instruction-Level Parallelism, and Appendix C, Pipelining. Stallings, Computer Organization and Architecture, eighth edition, chapter 12, Processor Structure and Function, and chapter 14, Instruction-Level Parallelism and Superscalar Processors.
+
+Reference: Agner Fog, the microarchitecture manual, section 2 on out-of-order execution and the pipeline chapter of your core; Optimizing software in C plus plus, section 11, Out of order execution; and the instruction tables, not on disk, free from Fog's optimisation page.
+
+Optional: Bakhvalov, Performance Analysis and Tuning on Modern CPUs, second edition, free, not in the books folder.
+
+Exercises: the lab in Labs, lab-04-pipelines-ilp.
+
+Support part five. Self-test.
+
+Question one. Define the latency bound and the throughput bound. With CS:APP's numbers, what are they for a floating-point product, and for an integer sum? Pause. Latency bound: CPE at least L. Throughput bound: CPE at least issue over capacity. Floating-point product: 5 and 0.5. Integer sum: 1 and 0.25 from the adders, though the loads limit it to 0.5.
+
+Question two. Why does two-by-one unrolling not improve a floating-point sum while two-by-two does? Pause. Two-by-one keeps one chain of n dependent adds; two-by-two makes two independent chains, so two adds are in flight.
+
+Question three. Why must the JIT keep the load and store in combine3? Pause. The destination may alias an array element, for example the last one passed by reference.
+
+Question four. How many accumulators saturate an operation with L equal 4 and C equal 2, and what happens with 16? Pause. Eight. Sixteen adds nothing and risks spilling.
+
+Question five. Why will RyuJIT not turn combine4 into combine7 for double, and would it for long? Pause. Floating-point addition is not associative, so it would change the result; for long integers the reassociation is exact and legal.
+
+Question six. Which loop keeps a bounds check: i below the length, i below n, or slice then loop? Pause. Only i below an unrelated n.
+
+Question seven. When does removing bounds checks not change the CPE? Pause. When the loop is latency-bound: the check runs in parallel off the critical path.
+
+Question eight. What shows that a four-by-four version is spilling? Pause. Loads and stores to stack slots inside the loop body.
+
+Question nine. Why can't the JIT keep the field accumulator of combine1 in a register? Pause. Stores to the field might alias the data being read, so each iteration must write it back.
+
+Support part six. Glossary.
+
+Pipelining: overlapping the stages of successive instructions.
+
+Hazard: a condition that stops the pipeline from advancing: data, control or structural.
+
+Forwarding: passing a result directly to a waiting instruction before write-back.
+
+Micro-op: an internal operation the decoder produces from an instruction.
+
+Register renaming: mapping architectural registers to physical ones to remove false dependencies.
+
+Reorder buffer: the structure that retires instructions in program order.
+
+Execution port: an entry point to a group of functional units.
+
+Latency: cycles from an operation's inputs to its result.
+
+Capacity: the number of units able to perform an operation.
+
+Latency bound: the CPE floor set by a chain of dependent operations.
+
+Throughput bound: the CPE floor set by the number and issue rate of units.
+
+Critical path: the longest dependency chain through a loop.
+
+Aliasing: two references that may name the same memory.
+
+Unrolling: doing several elements per loop iteration.
+
+Multiple accumulators: independent partial results combined at the end.
+
+Reassociation: regrouping operations to shorten a dependency chain.
+
+Register spilling: storing values to the stack when registers run out.
+
+Bounds-check elimination: the JIT removing array checks it can prove unnecessary.
+
+Bentley rules: MIT 6.172's checklist for reducing work.
+
+Support part seven. The whole topic in five lines.
+
+One. Modern cores are pipelined, superscalar and out of order, and they run independent operations in parallel.
+
+Two. Two bounds limit a loop: latency, from the longest dependency chain, and throughput, from units times issue rate, loads included.
+
+Three. Local accumulators remove memory chains, and multiple accumulators and reassociation shorten the critical path, with k at least C times L.
+
+Four. The JIT preserves floating-point semantics, so reordering is your decision.
+
+Five. Loop over the span's own length to get bounds checks removed, and use unsafe code only as a measured last resort.

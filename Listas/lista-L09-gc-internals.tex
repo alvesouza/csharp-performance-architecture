@@ -1,0 +1,464 @@
+% =============================================================================
+% L09 --- Garbage Collector Internals and Tuning: exercise list with answer key (one source, two PDFs).
+%   List:       pdflatex -interaction=nonstopmode -halt-on-error lista-L09-gc-internals.tex            (2x)
+%   Answer key: pdflatex -interaction=nonstopmode -halt-on-error -jobname=lista-L09-gc-internals-gabarito "\def\buildkey{}\input{lista-L09-gc-internals.tex}"  (2x)
+% Numbers: python Listas/check/L09-check.py ; programs: Listas/check/L09/GcFacts (dotnet run -c Release).
+% =============================================================================
+\documentclass[11pt,a4paper]{article}
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage{lmodern}   % Type 1 vector fonts (replaces PK bitmaps)
+\usepackage{cmap}      % ToUnicode CMap -> copyable text and accents
+\usepackage[english]{babel}
+\usepackage{amsmath,amssymb,amsfonts}
+\usepackage[a4paper,margin=2.2cm]{geometry}
+\usepackage{enumitem}
+\usepackage{fancyhdr}
+\usepackage{comment}
+% One cut file per job: parallel builds in one folder would otherwise share comment.cut and
+% swap solutions. Redefine DefaultCutFileName; overriding CommentCutFile alone is reset by comment.sty.
+\def\DefaultCutFileName{\def\CommentCutFile{\jobname.cut}}
+\usepackage{needspace}
+\usepackage{xcolor}
+\usepackage{microtype}
+\usepackage{booktabs}
+\usepackage{array}
+\usepackage{listings}
+\usepackage[hidelinks]{hyperref}
+
+\lstset{basicstyle=\ttfamily\footnotesize,columns=fullflexible,keepspaces=true,breaklines=true,
+  frame=single,framesep=2pt,xleftmargin=4pt,xrightmargin=4pt,showstringspaces=false,
+  upquote=true,literate={≤}{{$\le$}}1 {≥}{{$\ge$}}1 {→}{{$\to$}}1}
+\lstdefinelanguage{CSharp}[Sharp]{C}{morekeywords={var,async,await,record,init,nint,nuint,stackalloc,ref,readonly,unsafe,fixed,in,out,is,not,and,or,when,static,sealed,using,namespace,yield,lock,volatile,checked,unchecked,partial,required,scoped}}
+
+% ====================== CONFIGURATION ======================
+\newif\ifsolucoes
+\ifdefined\buildkey\solucoestrue\else\solucoesfalse\fi
+
+\newcommand{\disciplina}{Writing Efficient C\#/.NET by Leveraging Computer Architecture}
+\newcommand{\listatema}{L09 --- Garbage Collector Internals and Tuning}
+\newcommand{\espacoresol}{4.5cm}   % height of the solving space in the blank list
+
+% ====================== MACHINERY ======================
+\ifsolucoes\includecomment{sol}\else\excludecomment{sol}\fi
+
+\pagestyle{fancy}\fancyhf{}
+\lhead{\footnotesize\disciplina}
+\rhead{\footnotesize List L09\ifsolucoes{} --- Solutions\fi}
+\cfoot{\footnotesize\thepage}
+\renewcommand{\headrulewidth}{0.3pt}
+\setlength{\headheight}{14pt}
+
+\setlist{topsep=2pt,itemsep=2pt}
+\newcounter{questao}
+\renewcommand{\theequation}{Q\thequestao.\arabic{equation}}
+
+\newcommand{\bloco}[3]{\bigskip\noindent
+  {\large\bfseries\color{blue!55!black}Block #1 --- #2}\hfill\textit{(#3)}\par
+  \noindent\rule{\linewidth}{0.3pt}\smallskip}
+\newcommand{\questao}[1]{\refstepcounter{questao}\setcounter{equation}{0}\medskip\needspace{5\baselineskip}\noindent
+  \textbf{Question \thequestao.}~#1\par}
+\newcommand{\fonte}[1]{\par\noindent{\small\textit{Source:} #1}\par\smallskip}
+\newcommand{\origem}[1]{\par\noindent{\small\sloppy\textit{Origin:} #1\par}\smallskip}
+\newenvironment{refmaterial}{\par\smallskip\noindent\begingroup\small\textbf{Referenced material.}~}{\endgroup\par\smallskip}
+\newenvironment{notacao}{\par\smallskip\noindent\textbf{Notation.}\begin{itemize}[leftmargin=1.4em,topsep=1pt,itemsep=0pt]\small}{\end{itemize}}
+\allowdisplaybreaks
+\newcommand{\resolespaco}{\ifsolucoes\else\par\textit{Solution:}\vspace{\espacoresol}\par\fi}
+\newcommand{\passo}[2]{\par\smallskip\noindent\textbf{Step #1.}~#2}
+\newcommand{\refbib}[1]{\par\smallskip\noindent{\footnotesize\color{black!60}\textbf{Ref:} #1}}
+
+% =============================================================================
+\begin{document}
+\begin{center}
+  {\Large\bfseries \disciplina}\\[2pt]
+  {\large Exercise list: \listatema}\ifsolucoes\\[2pt]\textit{Solutions}\fi
+\end{center}
+\vspace{2pt}
+
+{\footnotesize\noindent\textbf{Instructions.} Class 09 scope: tracing and generational garbage collection in .NET --- heap layout (gen0/1/2,
+LOH, POH), mark/plan/sweep/compact, card table and write barrier, GC flavours, object lifetime and finalization, tuning APIs
+(\texttt{rules/09\_gc-internals.md}, deck \texttt{Aula/class-09}). The class's .NET books (Kokosa, Watson, Richter) have no exercises; the
+systems books have only a few on this topic. Questions 1--3 are book exercises (CS:APP 3e, Tanenbaum \& Bos MOS 4e), statements reproduced
+verbatim; Questions 4--11 are original. \texttt{Listas/check/L09-check.py} reproduces every number in the key; the GC facts quoted in
+Questions 7, 8 and 11 were observed with \texttt{Listas/check/L09/GcFacts} (\texttt{dotnet run -c Release}, Workstation GC, .NET 10.0.1, x64,
+Intel i7-9750H). Show your steps.\par}
+
+% =============================================================================
+\bloco{1}{Book exercises: collectors, compaction and free lists}{CS:APP 3e ch.~9, MOS 4e ch.~3 \,\textbullet\, Questions 1--3}
+
+% ---------------------------------------------------------------- Q1
+\questao{True statements about allocators and garbage collectors (basic).}
+\fonte{Bryant and O'Hallaron, \textit{Computer Systems: A Programmer's Perspective}, 3rd ed., Ch.~9, Homework Problem 9.19,
+printed p.~916 [PDF p.~916]; no answer in the book; the on-disk CS:APP instructor's solution manual (2nd ed.) solves the same problem as its Problem 9.19.}
+
+You are given three groups of statements relating to memory management and
+garbage collection below. In each group, only one statement is true. Your task is
+to indicate which statement is true.
+\begin{enumerate}[label=\arabic*.]
+\item \begin{enumerate}[label=(\alph*)]
+  \item In a buddy system, up to 50\% of the space can be wasted due to internal fragmentation.
+  \item The first-fit memory allocation algorithm is slower than the best-fit algorithm (on average).
+  \item Deallocation using boundary tags is fast only when the list of free blocks is ordered according to increasing memory addresses.
+  \item The buddy system suffers from internal fragmentation, but not from external fragmentation.
+  \end{enumerate}
+\item \begin{enumerate}[label=(\alph*)]
+  \item Using the first-fit algorithm on a free list that is ordered according to decreasing block sizes results in low performance for allocations, but avoids external fragmentation.
+  \item For the best-fit method, the list of free blocks should be ordered according to increasing memory addresses.
+  \item The best-fit method chooses the largest free block into which the requested segment fits.
+  \item Using the first-fit algorithm on a free list that is ordered according to increasing block sizes is equivalent to using the best-fit algorithm.
+  \end{enumerate}
+\item Mark\&Sweep garbage collectors are called conservative if
+  \begin{enumerate}[label=(\alph*)]
+  \item They coalesce freed memory only when a memory request cannot be satisfied.
+  \item They treat everything that looks like a pointer as a pointer.
+  \item They perform garbage collection only when they run out of memory.
+  \item They do not free memory blocks forming a cyclic list.
+  \end{enumerate}
+\end{enumerate}
+\resolespaco
+\begin{sol}
+\passo{1}{Group 1: \textbf{(a)}. A buddy allocator rounds every request up to a power of two; a request of $2^j + 1$ bytes gets a $2^{j+1}$ block,
+wasting almost half. (b) is false (first fit stops early; best fit scans everything), (c) false (boundary tags make coalescing $O(1)$
+regardless of list order), (d) false (free buddies of different sizes can still leave a large request unsatisfiable: external fragmentation).}
+\passo{2}{Group 2: \textbf{(d)}. If the free list is sorted by increasing size, the first block that fits is the smallest one that fits, which is the
+best-fit choice. (a) cannot ``avoid'' external fragmentation; (b) address order is what first fit wants, not best fit; (c) describes worst fit.}
+\passo{3}{Group 3: \textbf{(b)}. A C collector (CS:APP \S9.10.3) cannot tell an integer from a pointer, so any word whose value falls inside an
+allocated block keeps that block alive; it may retain garbage but never frees live data.}
+\par\textbf{Answer.} 1(a), 2(d), 3(b). Agrees with the instructor's manual (2nd ed.), Problem 9.19.
+\par\textit{.NET contrast.} The CLR's collector is \emph{precise}: the JIT emits GC info that says exactly which stack slots and registers hold
+references at each safe point, and type metadata says which fields are references. That precision is what allows it to \emph{move} objects
+(compaction) --- a conservative collector can never update a word it is not sure is a pointer.
+\refbib{CS:APP 3e \S9.9.14 (buddy systems), \S9.10 Garbage Collection; \texttt{rules/09\_gc-internals.md} ``Phases'' (roots reported by the JIT's GC info).}
+\end{sol}
+
+% ---------------------------------------------------------------- Q2
+\questao{What does compaction cost? (basic).}
+\fonte{Tanenbaum and Bos, \textit{Modern Operating Systems}, 4th ed., Ch.~3, Problem 3, printed p.~254 [PDF p.~285]; no answer in the book;
+the on-disk MOS 3rd-ed.\ solutions manual solves the same problem with other numbers (its Problem 2: 128 MB, 10 ns per 4 bytes).}
+
+A swapping system eliminates holes by compaction. Assuming a random distribution
+of many holes and many data segments and a time to read or write a 32-bit memory
+word of 4 nsec, about how long does it take to compact 4 GB? For simplicity, assume
+that word 0 is part of a hole and that the highest word in memory contains valid data.
+\resolespaco
+\begin{sol}
+\begin{notacao}
+\item $W$: number of 32-bit words; each moved word costs one read and one write, $4 + 4 = 8$ ns.
+\end{notacao}
+\passo{1}{With word 0 in a hole and the top word live, essentially every live word moves; with many small holes, the live data is almost all of
+memory, so treat all of it as moved.}
+\passo{2}{$W = 4 \cdot 2^{30} / 4 = 2^{30} = 1{,}073{,}741{,}824$ words; time $= 2^{30} \times 8\ \text{ns} = 8.59$ s (8.0 s if 4 GB $= 4\times10^9$ B).
+Effective copy rate: 4 B per 8 ns $=$ 500 MB/s.}
+\passo{3}{The estimate is slightly pessimistic: the bytes below the first hole and the holes themselves are not copied, but with many small holes that
+correction is small.}
+\par\textbf{Answer.} About 8.6 s. Same method and caveat as the 3rd-ed.\ manual (Problem 2), which gets 671 ms for its 128 MB case.
+\par\textit{Course reading.} Compaction cost is proportional to the bytes that \emph{survive}, not to the heap size. A .NET gen0 GC that keeps 2 MiB of
+survivors copies only those (about 0.2 ms at 10 GB/s), which is why young-generation compaction is cheap and full compaction of a large gen2
+(or of the LOH, never compacted by default) is not.
+\refbib{MOS 4e \S3.2.2 Swapping; \texttt{rules/09\_gc-internals.md} ``Phases'' (Sweep or Compact); Kokosa 2e ch.~10 Sweep and Compact.}
+\end{sol}
+
+% ---------------------------------------------------------------- Q3
+\questao{Allocating from a free list after a sweep (basic).}
+\fonte{Tanenbaum and Bos, \textit{Modern Operating Systems}, 4th ed., Ch.~3, Problem 4, printed p.~254 [PDF p.~285]; no answer in the book;
+the on-disk MOS 3rd-ed.\ solutions manual solves the same problem as its Problem 4 (same hole sizes in KB).}
+
+Consider a swapping system in which memory consists of the following hole sizes in
+memory order: 10 MB, 4 MB, 20 MB, 18 MB, 7 MB, 9 MB, 12 MB, and 15 MB.
+Which hole is taken for successive segment requests of
+(a) 12 MB, (b) 10 MB, (c) 9 MB
+for first fit? Now repeat the question for best fit, worst fit, and next fit.
+
+\begin{refmaterial}
+MOS 4e \S3.2.3, printed pp.~192--193: ``The simplest algorithm is first fit. The memory manager scans along the list of segments until it finds
+a hole that is big enough. The hole is then broken up into two pieces, one for the process and one for the unused memory, except in the
+statistically unlikely case of an exact fit. [\dots] A minor variation of first fit is next fit. It works the same way as first fit, except that it
+keeps track of where it is whenever it finds a suitable hole. The next time it is called to find a hole, it starts searching the list from the place
+where it left off last time, instead of always at the beginning, as first fit does. [\dots] Best fit searches the entire list, from beginning to end,
+and takes the smallest hole that is adequate. [\dots] worst fit, that is, always take the largest available hole, so that the new hole will be big
+enough to be useful.''
+\end{refmaterial}
+\resolespaco
+\begin{sol}
+\passo{1 (first fit)}{12 $\to$ 20 (leaves 8); 10 $\to$ 10 (exact); 9 $\to$ 18, the first hole $\ge 9$ in the list 0, 4, 8, 18, \dots}
+\passo{2 (best fit)}{12 $\to$ 12, 10 $\to$ 10, 9 $\to$ 9: three exact fits.}
+\passo{3 (worst fit)}{12 $\to$ 20 (leaves 8); 10 $\to$ 18 (leaves 8); 9 $\to$ 15.}
+\passo{4 (next fit)}{12 $\to$ 20 (search resumes at that hole, now 8); 10 $\to$ 18; 9: from the 18-hole (now 8), skip 7, take 9.}
+\par\textbf{Answer.} First fit: 20, 10, 18 MB. Best fit: 12, 10, 9. Worst fit: 20, 18, 15. Next fit: 20, 18, 9. Agrees with the 3rd-ed.\ manual (Problem 4).
+\par\textit{Course reading.} This is the allocator a \emph{sweep} leaves behind: dead space becomes a free list, and later allocations (promotions into
+gen2, every LOH allocation) must search it, with the fragmentation that implies. A compacted generation instead allocates by bumping a pointer.
+\refbib{MOS 4e \S3.2.3 Managing Free Memory; \texttt{rules/09\_gc-internals.md} ``Phases''.}
+\end{sol}
+
+% =============================================================================
+\bloco{2}{Original exercises: generations, barriers, lifetime and tuning}{Questions 4--11}
+
+% ---------------------------------------------------------------- Q4
+\questao{Generational arithmetic (medium).}
+\origem{original exercise on generational collection rates, built on \texttt{rules/09\_gc-internals.md} ``Generational hypothesis'' and
+``Mid-life crisis''; deck slides ``The generational hypothesis'' and ``Anatomy of a collection''.}
+
+Use this simplified model of a service. It allocates 300 MB/s. A gen0 GC runs each time 30 MB has been allocated since the previous one; 2\,\% of
+those bytes survive and are promoted to gen1. A gen1 GC runs each time 12 MB has been promoted into gen1 since the previous gen1 GC, and 25\,\% of
+gen1 survives into gen2. A gen2 GC runs each time 600 MB has been promoted into gen2 since the last gen2 GC.
+\begin{enumerate}[label=(\alph*)]
+\item How many gen0 GCs per second? What is the promotion rate into gen1, and how often does a gen1 GC run?
+\item What is the promotion rate into gen2, and how often does a gen2 GC run?
+\item A code change keeps request objects alive across an \texttt{await}, raising gen0 survival to 5\,\%. Redo (a)--(b).
+\item Compacting GCs copy survivors. How many MB/s do gen0 and gen1 GCs copy in each case? Which assumption of the generational hypothesis did the change break?
+\end{enumerate}
+\resolespaco
+\begin{sol}
+\passo{1 (a)}{$300/30 = 10$ gen0 GCs/s; into gen1: $0.02 \times 300 = 6$ MB/s; gen1 GC every $12/6 = 2$ s.}
+\passo{2 (b)}{Each gen1 GC promotes $0.25 \times 12 = 3$ MB, every 2 s: 1.5 MB/s into gen2; gen2 GC every $600/1.5 = 400$ s.}
+\passo{3 (c)}{Gen0 count unchanged (10/s: it depends on the allocation rate). Into gen1: 15 MB/s, gen1 GC every 0.8 s; into gen2: $0.25 \times 15 = 3.75$ MB/s,
+gen2 GC every 160 s: $2.5\times$ more full GCs.}
+\passo{4 (d)}{Copied: $6 + 1.5 = 7.5$ MB/s before, $15 + 3.75 = 18.75$ MB/s after. The objects now live just long enough to be promoted and die later:
+``most objects die young'' no longer holds for them (mid-life crisis).}
+\par\textbf{Answer.} (a) 10/s, 6 MB/s, every 2 s. (b) 1.5 MB/s, every 400 s. (c) 10/s; 15 MB/s, every 0.8 s; 3.75 MB/s, every 160 s. (d) 7.5 vs 18.75 MB/s.
+\refbib{\texttt{rules/09\_gc-internals.md}; Kokosa 2e ch.~7 (generations, budgets).}
+\end{sol}
+
+% ---------------------------------------------------------------- Q5
+\questao{Card table and write barrier (hard).}
+\origem{original exercise on card marking, built on \texttt{rules/09\_gc-internals.md} ``Phases'' (card table, write barrier) and deck slide
+``Card table and write barrier: old $\to$ young references''.}
+
+A long-lived cache holds a gen2 array of $2^{20}$ object references (8 MiB of slots, ignore the header). Model: one card covers 256 bytes of the
+heap; the write barrier marks the card of the written slot when the stored reference points to a gen0/gen1 object; at each gen0 GC the collector scans
+every slot under a marked card and then clears the cards.
+\begin{enumerate}[label=(\alph*)]
+\item How many cards cover the array?
+\item Between two gen0 GCs the program stores 10,000 freshly allocated objects into 10,000 \emph{consecutive} slots (starting on a card boundary).
+How many cards are dirty, and how many bytes of the array must the next gen0 GC scan?
+\item Same 10,000 stores, but into uniformly random slots. Expected number of dirty cards and bytes to scan? With 100,000 random stores?
+\item Which of these stores run the barrier but mark no card: \texttt{cache[i] = null;} \texttt{cache[i] = cache[j];} (both gen2) \texttt{cache[i] = new Entry();}?
+\item Give two layout changes that remove most of this cost.
+\end{enumerate}
+\resolespaco
+\begin{sol}
+\begin{notacao}
+\item $C$: number of cards; $k$: number of stores; expected distinct cards hit by $k$ uniform stores: $C[1 - (1 - 1/C)^k] \approx C(1 - e^{-k/C})$.
+\end{notacao}
+\passo{1 (a)}{$C = 2^{20} \cdot 8 / 256 = 32{,}768$ cards.}
+\passo{2 (b)}{$10{,}000 \times 8 = 80{,}000$ B span $\lceil 80{,}000/256 \rceil = 313$ cards; scan $313 \times 256$ B $= 78.25$ KiB.}
+\passo{3 (c)}{$32{,}768\,[1 - (1 - 1/32{,}768)^{10{,}000}] \approx 8{,}618$ cards ($27.5\times$ more), i.e.\ $\approx 2.10$ MiB scanned at every gen0 GC.
+With 100,000 random stores, 95.3\,\% of the cards are dirty: the gen0 GC scans almost the whole 8 MiB array --- the gen2 cache has become part of the young generation's root set.}
+\passo{4 (d)}{Storing \texttt{null} and storing an old (gen2) object run the barrier but mark nothing: no old$\to$young pointer is created. Only \texttt{new Entry()} (gen0) marks a card.}
+\passo{5 (e)}{(i) Keep the cache's payload in value types (\texttt{struct} entries, keys/values as indices into arrays of unmanaged data): no references, no barrier, nothing to scan.
+(ii) Batch and cluster updates (rebuild a segment, then swap one reference) so stores hit few cards; or let entries be created once and reused, so they are old when stored.}
+\par\textbf{Answer.} (a) 32,768. (b) 313 cards, 78.25 KiB. (c) $\approx 8{,}618$ cards, $\approx 2.10$ MiB; 95.3\,\% of cards at 100,000 stores. (d) the first two.
+(e) value-type layout; clustered/batched or old-object stores.
+\refbib{\texttt{rules/09\_gc-internals.md} ``Phases'' and pitfall ``Large reference-rich caches in gen2''; Kokosa 2e ch.~8 Mark Phase (card tables). The 256-byte card is a modelling assumption of this exercise.}
+\end{sol}
+
+% ---------------------------------------------------------------- Q6
+\questao{Temporary buffers in the LOH (medium).}
+\origem{original exercise on large-object churn, built on \texttt{rules/09\_gc-internals.md} ``Heap layout'' and pitfall ``Allocating many 85,000+ B temporary buffers'';
+deck slides ``The .NET heaps: SOH, LOH, POH'' and ``Latency controls''.}
+
+An upload service allocates a temporary \texttt{byte[256 * 1024]} per request at 400 requests/s; each buffer dies when its request ends.
+Model: a gen2 GC is triggered whenever 200 MB has been allocated in the LOH since the last gen2 GC. The service also holds a 1.5 GB reference-rich cache in gen2.
+\begin{enumerate}[label=(\alph*)]
+\item What is the LOH allocation rate, and how many gen2 GCs per minute does it cause?
+\item The buffers are dead when the GC runs. Why is each of these gen2 GCs still expensive?
+\item After hours, the LOH is large although few buffers are live. Explain with how the LOH is collected.
+\item Propose three fixes that do not change the request semantics, and say which removes the gen2 trigger.
+\end{enumerate}
+\resolespaco
+\begin{sol}
+\passo{1 (a)}{$400 \times 256$ KB $= 100$ MB/s into the LOH; one gen2 GC per $200/100 = 2$ s, i.e.\ 30 per minute.}
+\passo{2 (b)}{A gen2 GC is a full GC: it marks everything reachable, including the 1.5 GB cache, whatever triggered it. Background GC moves most of that marking off the
+application threads, but the CPU work and the short blocking phases remain, 30 times a minute.}
+{\sloppy \passo{3 (c)}{LOH objects are only collected by gen2 GCs and the LOH is swept, not compacted, by default: freed buffers become free-list holes between surviving
+objects. A later large request that fits no hole (external fragmentation, Question 3) extends the LOH. Setting \texttt{LargeObjectHeapCompactionMode} (class \texttt{GCSettings}) to \texttt{CompactOnce} compacts it at the next full blocking GC.}\par}
+\passo{4 (d)}{(i) Reuse buffers: a pool or one preallocated buffer per connection --- no LOH allocation, removes the trigger. (ii) Process the upload in chunks below
+85,000 B (e.g.\ four 64 KiB chunks): they are gen0 objects that die young in cheap gen0 GCs --- also removes the LOH trigger. (iii) Stream into a pipe instead of
+materializing the body (Class 13). For long-lived buffers that must stay pinned for I/O, allocate them once on the POH.}
+\par\textbf{Answer.} (a) 100 MB/s, 30 gen2 GCs/min. (b) Full marking of the whole heap each time. (c) Sweep-only LOH $\Rightarrow$ fragmentation. (d) Reuse, chunk below 85,000 B, stream; (i) and (ii) remove the trigger.
+\refbib{\texttt{rules/09\_gc-internals.md}; MS Learn \emph{Fundamentals of garbage collection} (LOH); Kokosa 2e ch.~5 Memory Partitioning.}
+\end{sol}
+
+% ---------------------------------------------------------------- Q7
+\questao{What a finalizer costs (medium).}
+\origem{original exercise on finalization, built on \texttt{rules/09\_gc-internals.md} ``Lifetime (Kokosa ch 12)'' and deck slide ``IDisposable'';
+answers observed with \texttt{Listas/check/L09/GcFacts}.}
+
+\begin{lstlisting}[language=CSharp]
+sealed class Finalizable : IDisposable
+{
+    public static int Count;
+    public void Dispose() => GC.SuppressFinalize(this);
+    ~Finalizable() => Interlocked.Increment(ref Count);
+}
+
+[MethodImpl(MethodImplOptions.NoInlining)]
+static WeakReference Make(bool dispose)
+{
+    var f = new Finalizable();
+    if (dispose) f.Dispose();
+    return new WeakReference(f, trackResurrection: true);   // "long" weak reference
+}
+\end{lstlisting}
+{\sloppy In a Release build, \texttt{w = Make(false)} is followed by \texttt{GC.Collect();} and \texttt{GC.WaitForPendingFinalizers();}, then by a second \texttt{GC.Collect();}.\par}
+\begin{enumerate}[label=(\alph*)]
+\item Predict \texttt{Count} and \texttt{w.IsAlive} after the first and after the second collection. Explain each step of the object's life.
+\item Repeat for \texttt{Make(true)}.
+\item A request handler creates one \texttt{Finalizable} (holding a 50-object graph) per request and never disposes it. What extra work does the GC do per object, and on which thread do the finalizers run?
+\end{enumerate}
+\resolespaco
+\begin{sol}
+\passo{1 (a)}{At allocation the object is registered in the finalization queue. First GC: it is unreachable, so it is moved to the f-reachable queue, which is a
+root --- the object (and everything it references) \emph{survives} and is promoted; the finalizer thread runs \texttt{\textasciitilde Finalizable}: \texttt{Count = 1}, and the long weak reference is still alive
+because the memory has not been reclaimed. Second GC: nothing references it any more and it is not registered for finalization: reclaimed, \texttt{IsAlive = false}.
+Observed: \texttt{Count == 1} and alive after the first GC; dead after the second.}
+\passo{2 (b)}{\texttt{SuppressFinalize} removes the registration: the first GC reclaims it directly. Observed: \texttt{Count == 0} and \texttt{IsAlive == false} after the first GC.}
+\passo{3 (c)}{Per object: registration at allocation, an extra survival (the object and its 50-object graph are marked, promoted to gen1 and copied), a finalizer call, and a later GC
+to free it --- the whole graph pays a mid-life promotion. Finalizers run on the single finalizer thread; if it falls behind, the queue and the heap grow. Observed for 10,000 undisposed objects:
+10,000 finalizer calls after a full GC + \texttt{WaitForPendingFinalizers}.}
+\par\textbf{Answer.} (a) After GC 1: \texttt{Count = 1}, alive; after GC 2: dead. (b) After GC 1: \texttt{Count = 0}, dead. (c) One extra GC survived with its graph, plus the finalizer call on one thread: implement \texttt{IDisposable} and call \texttt{SuppressFinalize}.
+\refbib{\texttt{rules/09\_gc-internals.md} ``Lifetime''; Kokosa 2e ch.~12 Object Lifetime; Richter 4e ch.~21.}
+\end{sol}
+
+% ---------------------------------------------------------------- Q8
+\questao{Object graph versus struct array (hard).}
+\origem{original exercise on tracing cost, built on \texttt{rules/09\_gc-internals.md} ``Tracing cost scales with references, not bytes'' and its code pattern
+(\texttt{struct Node} with index links); measured with \texttt{Listas/check/L09/GcFacts}.}
+
+\begin{lstlisting}[language=CSharp]
+sealed class NodeObj { public NodeObj? Next; public float Weight; }
+struct NodeVal { public int Next; public float Weight; }
+
+NodeObj? head = null;
+for (int i = 0; i < 1_000_000; i++) head = new NodeObj { Next = head, Weight = i };
+
+var arr = new NodeVal[1_000_000];
+for (int i = 0; i < 1_000_000; i++) arr[i] = new NodeVal { Next = i - 1, Weight = i };
+\end{lstlisting}
+\begin{enumerate}[label=(\alph*)]
+\item On 64-bit .NET, how many bytes does each version allocate? Derive the size of one \texttt{NodeObj}.
+\item In which generation is \texttt{arr} right after allocation, and why?
+\item How many objects must the mark phase visit for each structure, and what does it do with the contents of \texttt{arr}?
+\item Which of the two loops executes write barriers?
+\item The program times one full blocking compacting GC with only the list live, then with only the array live. Predict the ratio's order of magnitude.
+\end{enumerate}
+\resolespaco
+\begin{sol}
+\begin{notacao}
+\item Object layout on 64-bit: 8 B header + 8 B method-table pointer, then fields; arrays add an 8 B length; sizes rounded to 8 B.
+\end{notacao}
+\passo{1 (a)}{\texttt{NodeObj}: $8 + 8 + 8\ (\texttt{Next}) + 4\ (\texttt{Weight}) + 4$ padding $= 32$ B, so $32{,}000{,}000$ B for the list.
+\texttt{NodeVal} is 8 B, so the array is $24 + 8 \times 10^6 = 8{,}000{,}024$ B: $4\times$ less. Observed with \texttt{GC.GetAllocatedBytesForCurrentThread}: 32,000,016--32,000,024 B (a few bytes of
+unrelated runtime allocation) and exactly 8,000,024 B.}
+\passo{2 (b)}{8 MB $\ge$ 85,000 B: allocated in the LOH, which \texttt{GC.GetGeneration} reports as generation 2 (observed: 2).}
+\passo{3 (c)}{List: $10^6$ objects to mark, each found by following a reference. Array: one object; its element type contains no references, so the GC does not scan its contents at all.}
+\passo{4 (d)}{Only the list loop: \texttt{Next = head} stores a reference into a heap object. \texttt{arr[i] = new NodeVal\{...\}} copies 8 bytes of plain data.}
+\passo{5 (e)}{Observed (four runs, this machine): 131--199 ms with the list live versus 0.61--0.84 ms with only the array live: more than $150\times$. The cost follows the number
+of live objects and references (mark + relocate), not the bytes.}
+\par\textbf{Answer.} (a) 32,000,000 B vs 8,000,024 B (32 B per node). (b) Gen2 (LOH). (c) $10^6$ vs 1, contents skipped. (d) The list loop. (e) Two orders of magnitude or more.
+\refbib{\texttt{rules/09\_gc-internals.md}; Kokosa 2e ch.~8 Mark Phase; Class 07 (data-oriented layout).}
+\end{sol}
+
+% ---------------------------------------------------------------- Q9
+\questao{Diagnosing a mid-life crisis from counters (medium).}
+\origem{original exercise on reading GC counters, built on \texttt{rules/09\_gc-internals.md} ``Mid-life crisis'' and ``Measuring''; deck slides ``The mid-life crisis'' and
+``Observing the GC from outside: the tool chain''.}
+
+\texttt{dotnet-counters} over one minute of steady load, for a service that keeps per-session objects in a cache with a 90-second sliding expiry:
+\begin{center}\small
+\begin{tabular}{lr}\toprule
+Counter & Value\\\midrule
+Allocation rate & 250 MB/s\\
+Gen0 GC count & 480 per minute\\
+Gen1 GC count & 120 per minute\\
+Gen2 GC count & 12 per minute\\
+Bytes promoted into gen2 per gen1 GC (GCStats) & 9 MB\\
+GC heap size (min--max over the minute) & 1.20--1.29 GB\\
+\% time in GC & 18\,\%\\\bottomrule
+\end{tabular}
+\end{center}
+\begin{enumerate}[label=(\alph*)]
+\item How many MB are allocated per gen0 GC? What fraction of gen0 GCs are gen1 GCs, and of gen1 GCs gen2 GCs? How often does a gen2 GC run?
+\item Compute the promotion rate into gen2 and the MB promoted between two gen2 GCs. Compare with the heap-size saw-tooth. What does it tell you?
+\item Explain the mechanism and give three remedies, saying which trace evidence would confirm each worked.
+\end{enumerate}
+\resolespaco
+\begin{sol}
+\passo{1 (a)}{$250 \times 60 / 480 = 31.25$ MB per gen0 GC; gen1/gen0 $= 120/480 = 25\,\%$; gen2/gen1 $= 12/120 = 10\,\%$; gen2 every $60/12 = 5$ s.}
+\passo{2 (b)}{$120 \times 9 / 60 = 18$ MB/s into gen2; $18 \times 5 = 90$ MB between gen2 GCs, which matches the saw-tooth amplitude $1.29 - 1.20 = 0.09$ GB: gen2 grows
+by what gen1 promotes, and each gen2 GC frees about the same amount. Objects reach gen2 and then die there.}
+\passo{3 (c)}{Mid-life crisis: session objects survive gen0 and gen1 (the 90 s expiry outlives both) and die in gen2, so each is copied twice and freed by an expensive full GC.
+Remedies: (i) store session state as value-type arrays/slots that are preallocated (immortal; nothing new is promoted) --- evidence: promoted bytes per gen1 GC near 0, gen2 count drops;
+(ii) shorten lifetimes so temporaries die in gen0 (do not cache derived per-request objects) --- evidence: gen1 promotion falls; (iii) reuse entries instead of reallocating them on refresh --- evidence: allocation rate and gen2 count fall. Report \% time in GC and gen2 pause percentiles before and after.}
+\par\textbf{Answer.} (a) 31.25 MB; 25\,\%; 10\,\%; every 5 s. (b) 18 MB/s, 90 MB, equal to the saw-tooth: a mid-life crisis. (c) See step 3.
+\refbib{\texttt{rules/09\_gc-internals.md}; Kokosa 2e ch.~7 and 12; PerfView GCStats.}
+\end{sol}
+
+% ---------------------------------------------------------------- Q10
+\questao{Choosing a GC flavour for a small container (basic).}
+\origem{original exercise on GC configuration, built on \texttt{rules/09\_gc-internals.md} ``Flavours'' and ``Tuning knobs''; deck slides ``GC flavours: Workstation, Server, DATAS'' and
+``Configuring the GC''; MS Learn \emph{GC runtime config}.}
+
+An API runs in containers limited to 2 CPUs and 512 MiB of memory, several replicas per node, with variable load.
+\begin{enumerate}[label=(\alph*)]
+\item Compare Workstation (background), Server without DATAS, and Server with DATAS on number of heaps, throughput, pause behaviour and working set in this container.
+\item With no explicit setting, what heap hard limit does the GC derive from a 512 MiB container limit (MS Learn: the larger of 20 MB and 75\,\% of the limit)?
+\item Which would you start with, and how would you decide? Show the project-file lines that select your choice.
+\end{enumerate}
+\resolespaco
+\begin{sol}
+\passo{1 (a)}{Workstation: one heap, GC on the allocating thread, smallest footprint, lowest throughput under parallel allocation. Server without DATAS: one heap and one GC thread per
+logical CPU the container exposes (2), larger gen0 budgets: more throughput and more memory. Server with DATAS (default for Server GC since .NET 9): starts small and adapts the heap
+count and budgets to the live data, so its footprint approaches Workstation's at low load.}
+\passo{2 (b)}{$\max(20\ \text{MB},\ 0.75 \times 512\ \text{MiB}) = 384$ MiB.}
+\passo{3 (c)}{Start with Server GC + DATAS (or stay on the Workstation default if memory per replica is the binding constraint), and decide with a load test comparing throughput,
+p99 pause and peak working set side by side.}
+\begin{lstlisting}[language=XML]
+<PropertyGroup>
+  <ServerGarbageCollection>true</ServerGarbageCollection>
+  <ConcurrentGarbageCollection>true</ConcurrentGarbageCollection>
+</PropertyGroup>
+<!-- comparison run without DATAS:
+<ItemGroup><RuntimeHostConfigurationOption Include="System.GC.DynamicAdaptationMode" Value="0" /></ItemGroup> -->
+\end{lstlisting}
+\par\textbf{Answer.} (a) 1 heap / 2 heaps / adaptive; throughput rises and footprint rises from Workstation to Server, DATAS in between. (b) 384 MiB. (c) Server + DATAS (or Workstation), chosen by measured throughput, pauses and working set.
+\refbib{\texttt{rules/09\_gc-internals.md} ``Flavours'' and pitfall on Server GC in 1--2 core containers; Kokosa 2e ch.~11 GC Flavors and Settings.}
+\end{sol}
+
+% ---------------------------------------------------------------- Q11
+\questao{No-GC regions, the POH and uninitialized arrays (medium).}
+\origem{original exercise on latency APIs, built on \texttt{rules/09\_gc-internals.md} ``Tuning knobs'' and its code patterns; deck slides ``Allocation APIs that help the GC'' and
+``Latency controls (use sparingly)''; observed with \texttt{Listas/check/L09/GcFacts}.}
+
+\begin{lstlisting}[language=CSharp]
+int before = GC.CollectionCount(0);
+bool started = GC.TryStartNoGCRegion(16 * 1024 * 1024);
+int c0 = GC.CollectionCount(0);
+var keep = new List<byte[]>();
+for (int i = 0; i < 1024; i++) keep.Add(new byte[1000]);
+bool noGc = GC.CollectionCount(0) == c0;
+GC.EndNoGCRegion();
+
+byte[] io = GC.AllocateArray<byte>(4096, pinned: true);
+double[] scratch = GC.AllocateUninitializedArray<double>(1 << 20);
+\end{lstlisting}
+\begin{enumerate}[label=(\alph*)]
+\item Why is \texttt{c0} read \emph{after} \texttt{TryStartNoGCRegion} and not before? What did the program observe for \texttt{c0 - before}?
+\item What is \texttt{noGc}? What happens if the code inside the region allocates more than the 16 MB it asked for?
+\item What does \texttt{GC.GetGeneration(io)} report, where does \texttt{io} live, and when is it preferable to \texttt{fixed}?
+\item What must code using \texttt{scratch} guarantee?
+\end{enumerate}
+\resolespaco
+\begin{sol}
+\passo{1 (a)}{\texttt{TryStartNoGCRegion} may itself perform a GC first, to guarantee that the requested amount can then be allocated without one. Observed: \texttt{c0 - before = 1};
+the first version of the check, which read the count before the call, failed for that reason.}
+\passo{2 (b)}{\texttt{noGc == true} (observed): about 1 MB was allocated inside a 16 MB region. If the allocations exceed the requested size, a GC can occur and the region ends;
+\texttt{EndNoGCRegion} then throws \texttt{InvalidOperationException}. That is why the deck's pattern checks \texttt{GCSettings.LatencyMode == GCLatencyMode.NoGCRegion} before ending it.}
+\passo{3 (c)}{Observed: 2. The array lives on the Pinned Object Heap, collected with gen2 and never moved, so its address can be handed to native I/O for its whole lifetime
+without pinning handles that fragment gen0. Use it for long-lived pinned buffers; for a short pin around one call, \texttt{fixed} is cheaper and leaves no long-lived object.}
+\passo{4 (d)}{Its contents are undefined (zeroing skipped): every element must be written before it is read, and it must never be exposed (e.g.\ serialized) before being fully overwritten.}
+\par\textbf{Answer.} (a) The call can run a GC itself (observed: 1). (b) \texttt{true}; exceeding the budget ends the region and \texttt{EndNoGCRegion} throws. (c) 2, POH, long-lived pinned buffers. (d) Write before read.
+\refbib{\texttt{rules/09\_gc-internals.md} ``Tuning knobs'' and code patterns; Kokosa 2e ch.~15 Programmatical APIs; MS Learn \texttt{GC.TryStartNoGCRegion}.}
+\end{sol}
+
+\end{document}

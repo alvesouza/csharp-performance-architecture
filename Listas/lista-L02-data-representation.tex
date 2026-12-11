@@ -1,0 +1,579 @@
+% =============================================================================
+% L02 --- exercise list with answer key, one source file.
+% Preamble and macros follow the MPE list template (econometria-avancada-01-mpe,
+% Listas/lista-L05-book-exercises.tex), plus listings for code.
+%
+% TWO BUILDS (run from Listas/, each twice):
+%   pdflatex -interaction=nonstopmode -halt-on-error lista-L02-data-representation.tex
+%   pdflatex -interaction=nonstopmode -halt-on-error -jobname=lista-L02-data-representation-gabarito "\def\buildkey{}\input{lista-L02-data-representation.tex}"
+% Check: pdffonts on both PDFs -> Type 1 only, uni = yes.
+% Numbers: python Listas/check/L02-check.py ; C#/C programs: Listas/check/L02/
+% =============================================================================
+\documentclass[11pt,a4paper]{article}
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage{lmodern}   % Type 1 vector fonts (replaces PK bitmaps)
+\usepackage{cmap}      % ToUnicode CMap -> copyable text and accents
+\usepackage[english]{babel}
+\usepackage{amsmath,amssymb,amsfonts}
+\usepackage[a4paper,margin=2.2cm]{geometry}
+\usepackage{enumitem}
+\usepackage{fancyhdr}
+\usepackage{comment}
+% One cut file per job: parallel builds in one folder would otherwise share comment.cut and
+% swap solutions. Redefine DefaultCutFileName; overriding CommentCutFile alone is reset by comment.sty.
+\def\DefaultCutFileName{\def\CommentCutFile{\jobname.cut}}
+\usepackage{needspace}
+\usepackage{xcolor}
+\usepackage{microtype}
+\usepackage{booktabs}
+\usepackage{array}
+\usepackage{textcomp}
+\usepackage{listings}
+\usepackage{xurl}
+\usepackage[hidelinks]{hyperref}
+
+% ====================== CONFIGURATION ======================
+\newif\ifsolucoes
+\ifdefined\buildkey\solucoestrue\else\solucoesfalse\fi
+
+\newcommand{\disciplina}{Writing Efficient C\#/.NET by Leveraging Computer Architecture}
+\newcommand{\listatema}{L02 --- Data representation and bit-level tricks}
+\newcommand{\espacoresol}{4.5cm}   % height of the solving space in the blank list
+
+% ====================== MACHINERY ======================
+\ifsolucoes\includecomment{sol}\else\excludecomment{sol}\fi
+
+\pagestyle{fancy}\fancyhf{}
+\lhead{\footnotesize\disciplina}
+\rhead{\footnotesize List L02\ifsolucoes{} --- Solutions\fi}
+\cfoot{\footnotesize\thepage}
+\renewcommand{\headrulewidth}{0.3pt}
+\setlength{\headheight}{14pt}
+
+\setlist{topsep=2pt,itemsep=2pt}
+\newcounter{questao}
+\renewcommand{\theequation}{Q\thequestao.\arabic{equation}}
+
+% Question (automatic numbering; resets the equation counter)
+\newcommand{\questao}[1]{\refstepcounter{questao}\setcounter{equation}{0}\medskip\needspace{5\baselineskip}\noindent
+  \textbf{Question \thequestao.}~#1\par}
+% Source line that opens every real exercise
+\newcommand{\fonte}[1]{\par\noindent{\small\textit{Source:} #1}\par\smallskip}
+% Origin line that opens every original exercise (never a book source line)
+\newcommand{\origem}[1]{\par\noindent{\small\sloppy\textit{Origin:} #1\par}\smallskip}
+% What a statement refers to outside itself (figure, table, earlier problem, code)
+\newenvironment{refmaterial}{\par\smallskip\noindent\begingroup\small\textbf{Referenced material.}~}{\endgroup\par\smallskip}
+
+% Notation list that opens a solution
+\newenvironment{notacao}{\par\smallskip\noindent\textbf{Notation.}\begin{itemize}[leftmargin=1.4em,topsep=1pt,itemsep=0pt]\small}{\end{itemize}}
+\allowdisplaybreaks
+
+% Solving space in the blank list
+\newcommand{\resolespaco}{\ifsolucoes\else\par\textit{Solution:}\vspace{\espacoresol}\par\fi}
+
+% Solution step (use inside sol)
+\newcommand{\passo}[2]{\par\smallskip\noindent\textbf{Step --- #1.}~#2}
+\newcommand{\intuicao}[1]{\par\smallskip\noindent\textit{Intuition.}~#1}
+\newcommand{\refbib}[1]{\par\smallskip\noindent{\footnotesize\color{black!60}\textbf{Ref:} #1}}
+\newcommand{\resposta}[1]{\par\smallskip\noindent\textbf{Answer.}~#1}
+
+% Code
+\lstset{basicstyle=\ttfamily\small,columns=fullflexible,keepspaces=true,breaklines=true,
+  upquote=true,showstringspaces=false,frame=single,framerule=0.3pt,rulecolor=\color{black!30},
+  xleftmargin=0.5em,xrightmargin=0.5em,aboveskip=4pt,belowskip=4pt,
+  keywordstyle=\color{blue!55!black}\bfseries,commentstyle=\color{black!55}\itshape}
+\lstdefinelanguage{CSharp}[Sharp]{C}{morekeywords={var,readonly,record,init,nameof,unchecked,checked,stackalloc,ref,in,out,sealed,static,unsafe,fixed,where}}
+\lstdefinelanguage{asm}{morecomment=[l]{;},morecomment=[l]{\#},sensitive=false}
+
+% =============================================================================
+\begin{document}
+\begin{center}
+  {\Large\bfseries \disciplina}\\[2pt]
+  {\large Exercise list: \listatema}\ifsolucoes\\[2pt]\textit{Solutions}\fi
+\end{center}
+\vspace{2pt}
+\sloppy
+
+{\footnotesize\sloppy\noindent\textbf{Instructions.} Scope: \texttt{rules/02\_data-representation.md} and the deck
+\nolinkurl{Aula/class-02/class-02-data-representation.pdf}. Questions 1--6 are Practice Problems of Bryant and
+O'Hallaron, \textit{Computer Systems: A Programmer's Perspective}, 3rd ed.\ (CS:APP), Ch.~2, reproduced from
+the book PDF; the book prints their solutions at the chapter end. What a statement refers to follows it
+in a \emph{Referenced material} block. The C\#/.NET books of this unit have no exercises, so Questions
+7--10 are original and say so in their \emph{Origin} line. \texttt{Listas/check/L02-check.py} reproduces
+the numbers; the C program \texttt{Listas/check/L02/csapp\_ch2.c} (gcc 15.2, \texttt{-fwrapv}) and the
+C\# program in \texttt{Listas/check/L02/} (.NET 10) produced every program output quoted below. Show your
+steps.\par}
+
+\bigskip
+% ---------------------------------------------------------------- Q1
+\questao{Unsigned and two's-complement values of 4-bit patterns (basic).}
+\fonte{Bryant and O'Hallaron, \textit{Computer Systems: A Programmer's Perspective}, 3rd ed.\ (2015),
+Ch.~2, \S2.2.3, Practice Problem 2.17, printed pp.~101--102 [PDF pp.~101--102]; solution in the book at
+the chapter end (p.~184).}
+
+Assuming $w = 4$, we can assign a numeric value to each possible hexadecimal digit, assuming either an
+unsigned or a two's-complement interpretation. Fill in the following table according to these
+interpretations by writing out the nonzero powers of 2 in the summations shown in Equations 2.1 and 2.3:
+\begin{center}\small
+\begin{tabular}{llll}
+\toprule
+\multicolumn{2}{c}{$\vec x$} & & \\
+Hexadecimal & Binary & $B2U_4(\vec x)$ & $B2T_4(\vec x)$\\
+\midrule
+0xA & [1010] & $2^3+2^1=10$ & $-2^3+2^1=-6$\\
+0x1 & & & \\
+0xB & & & \\
+0x2 & & & \\
+0x7 & & & \\
+0xC & & & \\
+\bottomrule
+\end{tabular}
+\end{center}
+\begin{refmaterial}
+Equation (2.1): $B2U_w(\vec x)\doteq\sum_{i=0}^{w-1}x_i2^i$. Equation (2.3):
+$B2T_w(\vec x)\doteq -x_{w-1}2^{w-1}+\sum_{i=0}^{w-2}x_i2^i$.
+\end{refmaterial}
+\resolespaco
+\begin{sol}
+\begin{notacao}
+\item $\vec x=[x_3x_2x_1x_0]$; bit 3 weighs $+2^3$ in $B2U_4$ and $-2^3$ in $B2T_4$.
+\end{notacao}
+\passo{1, rows}{\small
+\begin{tabular}{llll}
+0x1 & [0001] & $2^0=1$ & $2^0=1$\\
+0xB & [1011] & $2^3+2^1+2^0=11$ & $-2^3+2^1+2^0=-5$\\
+0x2 & [0010] & $2^1=2$ & $2^1=2$\\
+0x7 & [0111] & $2^2+2^1+2^0=7$ & $2^2+2^1+2^0=7$\\
+0xC & [1100] & $2^3+2^2=12$ & $-2^3+2^2=-4$\\
+\end{tabular}}
+\passo{2, the pattern}{Digits 0--7 have $x_3=0$ and the same value in both readings; digits 8--F
+have $x_3=1$ and $B2T_4=B2U_4-16$ (e.g.\ $11-16=-5$). This is the reinterpretation that a C\# cast
+between \texttt{int} and \texttt{uint} performs on 32 bits.}
+\resposta{0x1: 1, 1; 0xB: 11, $-5$; 0x2: 2, 2; 0x7: 7, 7; 0xC: 12, $-4$. The values agree with the book's
+solution; its first row prints the sum for 0xA as ``$-2^3+2^2=-6$'', a typo for $-2^3+2^1$.}
+\refbib{CS:APP 3e \S2.2.3; \texttt{rules/02\_data-representation.md}, ``Two's complement''.}
+\end{sol}
+
+% ---------------------------------------------------------------- Q2
+\questao{Two's-complement addition and overflow, 5 bits (medium).}
+\fonte{Bryant and O'Hallaron, \textit{CS:APP}, 3rd ed.\ (2015), Ch.~2, \S2.3.2, Practice Problem 2.29,
+printed pp.~129--130 [PDF pp.~129--130]; solution in the book at the chapter end (p.~188).}
+
+Fill in the following table in the style of Figure 2.25. Give the integer values of the 5-bit
+arguments, the values of both their integer and two's-complement sums, the bit-level representation of
+the two's-complement sum, and the case from the derivation of Equation 2.13.
+\begin{center}\small
+\begin{tabular}{llllll}
+\toprule
+$x$ & $y$ & $x+y$ & $x+^{\mathrm t}_5y$ & Case\\
+\midrule
+{}[10100] & [10001] & & & \\
+{}[11000] & [11000] & & & \\
+{}[10111] & [01000] & & & \\
+{}[00010] & [00101] & & & \\
+{}[01100] & [00100] & & & \\
+\bottomrule
+\end{tabular}
+\end{center}
+\begin{refmaterial}
+Equation (2.13), for $T\!Min_w\le x,y\le T\!Max_w$:
+\[
+x+^{\mathrm t}_w y=\begin{cases}x+y-2^w, & 2^{w-1}\le x+y \quad\text{Positive overflow}\\
+x+y, & -2^{w-1}\le x+y<2^{w-1}\quad\text{Normal}\\
+x+y+2^w, & x+y<-2^{w-1}\quad\text{Negative overflow}\end{cases}
+\]
+The derivation splits $z=x+y$ into Case 1: $-2^w\le z<-2^{w-1}$ (negative overflow); Case 2:
+$-2^{w-1}\le z<0$; Case 3: $0\le z<2^{w-1}$; Case 4: $2^{w-1}\le z<2^w$ (positive overflow).
+Figure 2.25 (Two's-complement addition examples, $w=4$), one example per row:
+\begin{center}\small
+\begin{tabular}{lllll}
+\toprule
+$x$ & $y$ & $x+y$ & $x+^{\mathrm t}_4y$ & Case\\
+\midrule
+$-8$ [1000] & $-5$ [1011] & $-13$ [10011] & 3 [0011] & 1\\
+$-8$ [1000] & $-8$ [1000] & $-16$ [10000] & 0 [0000] & 1\\
+$-8$ [1000] & 5 [0101] & $-3$ [11101] & $-3$ [1101] & 2\\
+2 [0010] & 5 [0101] & 7 [00111] & 7 [0111] & 3\\
+5 [0101] & 5 [0101] & 10 [01010] & $-6$ [1010] & 4\\
+\bottomrule
+\end{tabular}
+\end{center}
+``The bit-level representation of the 4-bit two's-complement sum can be obtained by performing binary
+addition of the operands and truncating the result to 4 bits.''
+\end{refmaterial}
+\resolespaco
+\begin{sol}
+\begin{notacao}
+\item $w=5$: $T\!Min_5=-16$, $T\!Max_5=15$, $2^5=32$; $x+^{\mathrm t}_5y$: the 5-bit truncated sum read
+as two's complement.
+\end{notacao}
+\passo{1, rows}{\small
+\begin{tabular}{lllll}
+$x$ & $y$ & $x+y$ & $x+^{\mathrm t}_5y$ & Case\\
+$-12$ [10100] & $-15$ [10001] & $-27$ [100101] & 5 [00101] & 1\\
+$-8$ [11000] & $-8$ [11000] & $-16$ [110000] & $-16$ [10000] & 2\\
+$-9$ [10111] & 8 [01000] & $-1$ [111111] & $-1$ [11111] & 2\\
+2 [00010] & 5 [00101] & 7 [000111] & 7 [00111] & 3\\
+12 [01100] & 4 [00100] & 16 [010000] & $-16$ [10000] & 4\\
+\end{tabular}}
+\passo{2, overflow check}{Row 1: two negatives give a nonnegative result, negative overflow ($-27+32=5$).
+Row 5: two positives give a negative result, positive overflow ($16-32=-16$). Row 2 sits exactly at
+$T\!Min_5=-16$ and does not overflow (Case 2).}
+\resposta{As in the table; this agrees with the book's solution. In C\#, \texttt{int} arithmetic wraps the
+same way on 32 bits unless the code is in a \texttt{checked} context.}
+\refbib{CS:APP 3e \S2.3.2, Eq.~(2.13), Fig.~2.24--2.25; \texttt{rules/02\_data-representation.md},
+``Integer arithmetic''.}
+\end{sol}
+
+% ---------------------------------------------------------------- Q3
+\questao{Signed division by 16 without division (medium).}
+\fonte{Bryant and O'Hallaron, \textit{CS:APP}, 3rd ed.\ (2015), Ch.~2, \S2.3.7, Practice Problem 2.42,
+printed p.~143 [PDF p.~143]; solution in the book at the chapter end (p.~192).}
+
+Write a function \texttt{div16} that returns the value \texttt{x/16} for integer argument \texttt{x}. Your
+function should not use division, modulus, multiplication, any conditionals (\texttt{if} or \texttt{?:}),
+any comparison operators (e.g., \texttt{<}, \texttt{>}, or \texttt{==}), or any loops. You may assume that
+data type \texttt{int} is 32 bits long and uses a two's-complement representation, and that right shifts
+are performed arithmetically.
+\resolespaco
+\begin{sol}
+\begin{notacao}
+\item C (and C\#) integer division rounds toward zero; an arithmetic right shift by $k$ rounds toward
+$-\infty$; for $x<0$ the identity $\lceil x/2^k\rceil=\lfloor (x+2^k-1)/2^k\rfloor$ fixes the rounding.
+\end{notacao}
+\passo{1, the bias}{\texttt{x >> 31} is all ones for $x<0$ and all zeros otherwise, so
+\texttt{(x >> 31) \& 0xF} is 15 for negative $x$ and 0 otherwise: the bias $2^4-1$ only when needed.}
+\begin{lstlisting}[language=C]
+int div16(int x) {
+    int bias = (x >> 31) & 0xF;   /* 15 if x < 0, else 0 */
+    return (x + bias) >> 4;
+}
+\end{lstlisting}
+\passo{2, test}{\texttt{csapp\_ch2.c} compares \texttt{div16(x)} with \texttt{x/16} for all
+$x\in[-100000,100000]$ and the extremes; observed: ``\texttt{div16 ok; div16(-17)=-1 div16(-1)=0
+div16(INT\_MIN)=-134217728}''. Without the bias, $-17\gg 4=-2$ and $-1\gg 4=-1$ would be wrong.}
+\resposta{\texttt{(x + ((x >> 31) \& 0xF)) >> 4}, as in the book. This is exactly the sequence the JIT
+emits for \texttt{x / 16} on a signed \texttt{int}; for \texttt{uint} the bias is unnecessary and a plain
+\texttt{shr} suffices.}
+\refbib{CS:APP 3e \S2.3.7; \texttt{rules/02\_data-representation.md}, ``Integer arithmetic'' and
+self-check question 2.}
+\end{sol}
+
+% ---------------------------------------------------------------- Q4
+\questao{Puzzles on int and unsigned (hard).}
+\fonte{Bryant and O'Hallaron, \textit{CS:APP}, 3rd ed.\ (2015), Ch.~2, \S2.3.8, Practice Problem 2.44,
+printed p.~144 [PDF p.~144]; solution in the book at the chapter end (p.~193).}
+
+Assume data type \texttt{int} is 32 bits long and uses a two's-complement representation for signed
+values. Right shifts are performed arithmetically for signed values and logically for unsigned values.
+The variables are declared and initialized as follows:
+\begin{lstlisting}[language=C]
+int x = foo(); /* Arbitrary value */
+int y = bar(); /* Arbitrary value */
+
+unsigned ux = x;
+unsigned uy = y;
+\end{lstlisting}
+For each of the following C expressions, either (1) argue that it is true (evaluates to 1) for all
+values of \texttt{x} and \texttt{y}, or (2) give values of \texttt{x} and \texttt{y} for which it is
+false (evaluates to 0):
+\begin{enumerate}[label=\Alph*.]
+\item \texttt{(x > 0) || (x-1 < 0)}
+\item \texttt{(x \& 7) != 7 || (x<<29 < 0)}
+\item \texttt{(x * x) >= 0}
+\item \texttt{x < 0 || -x <= 0}
+\item \texttt{x > 0 || -x >= 0}
+\item \texttt{x+y == uy+ux}
+\item \texttt{x*\textasciitilde y + uy*ux == -x}
+\end{enumerate}
+\resolespaco
+\begin{sol}
+\begin{notacao}
+\item $T\!Min=-2^{31}$, $T\!Max=2^{31}-1$; arithmetic is modulo $2^{32}$ (the C program uses
+\texttt{-fwrapv} to get that behavior defined).
+\end{notacao}
+\passo{A, false}{$x=T\!Min$: $x>0$ fails and $x-1$ wraps to $T\!Max\ge 0$. Observed: 0.}
+\passo{B, true}{If the low three bits are 111, then \texttt{x<<29} puts bit 2 (a 1) into the sign
+bit, so the result is negative.}
+\passo{C, false}{$x=65535$: $65535^2=4{,}294{,}836{,}225\equiv -131{,}071 \pmod{2^{32}}$. Observed:
+\texttt{x*x=-131071}.}
+\passo{D, true}{If $x\ge 0$ then $-x\le 0$ exactly (no positive number overflows when negated).}
+\passo{E, false}{$x=T\!Min$: $-T\!Min=T\!Min<0$. Observed: 0.}
+\passo{F, true}{The signed operands are converted to unsigned; addition is the same bit operation on
+the same bit patterns, so both sides are equal.}
+\passo{G, true}{$\sim y=-y-1$, so $x\cdot\sim y+x y=x(-y-1)+xy=-x$, and modular arithmetic preserves
+the identity whether computed as signed or unsigned.}
+\resposta{False: A ($x=T\!Min$), C ($x=65535$), E ($x=T\!Min$). True: B, D, F, G. Same as the book; the
+C program confirmed the three counterexamples and found no violation of B, D, F, G on a set of edge
+values.}
+\intuicao{In C\# these expressions behave the same in an \texttt{unchecked} context; mixing \texttt{int}
+and \texttt{uint} in a comparison promotes both to \texttt{long} instead, which changes F.}
+\refbib{CS:APP 3e \S2.2--2.3; \texttt{rules/02\_data-representation.md}, pitfalls.}
+\end{sol}
+
+% ---------------------------------------------------------------- Q5
+\questao{The Patriot missile clock (medium).}
+\fonte{Bryant and O'Hallaron, \textit{CS:APP}, 3rd ed.\ (2015), Ch.~2, \S2.4.1, Practice Problem 2.46,
+printed pp.~147--148 [PDF pp.~147--148]; solution in the book at the chapter end (p.~194).}
+
+The imprecision of floating-point arithmetic can have disastrous effects. On February 25, 1991, during
+the first Gulf War, an American Patriot Missile battery in Dharan, Saudi Arabia, failed to intercept an
+incoming Iraqi Scud missile. The Scud struck an American Army barracks and killed 28 soldiers. The US
+General Accounting Office (GAO) conducted a detailed analysis of the failure [76] and determined that
+the underlying cause was an imprecision in a numeric calculation. In this exercise, you will reproduce
+part of the GAO's analysis.
+
+The Patriot system contains an internal clock, implemented as a counter that is incremented every 0.1
+seconds. To determine the time in seconds, the program would multiply the value of this counter by a
+24-bit quantity that was a fractional binary approximation to $\frac{1}{10}$. In particular, the binary
+representation of $\frac{1}{10}$ is the nonterminating sequence $0.000110011[0011]\ldots_2$, where the
+portion in brackets is repeated indefinitely. The program approximated 0.1, as a value $x$, by
+considering just the first 23 bits of the sequence to the right of the binary point:
+$x=0.00011001100110011001100$. (See Problem 2.51 for a discussion of how they could have approximated
+0.1 more precisely.)
+\begin{enumerate}[label=\Alph*.]
+\item What is the binary representation of $0.1-x$?
+\item What is the approximate decimal value of $0.1-x$?
+\item The clock starts at 0 when the system is first powered up and keeps counting up from there. In
+this case, the system had been running for around 100 hours. What was the difference between the actual
+time and the time computed by the software?
+\item The system predicts where an incoming missile will appear based on its velocity and the time of
+the last radar detection. Given that a Scud travels at around 2,000 meters per second, how far off was
+its prediction?
+\end{enumerate}
+\resolespaco
+\begin{sol}
+\begin{notacao}
+\item $x$: the 23-bit truncation of $0.1$; $\varepsilon=0.1-x$: error per tick; ticks in 100 h:
+$100\cdot 3600\cdot 10=3.6\times 10^6$.
+\end{notacao}
+\passo{A}{The first 23 bits of $0.1$ are kept; what remains starts at bit 24:
+\[0.1-x=0.000000000000000000000001100[1100]\ldots_2.\]}
+\passo{B}{That is the binary expansion of $0.1$ shifted right by 20 places:
+$\varepsilon=2^{-20}\cdot 0.1\approx 9.54\times 10^{-8}$.}
+\passo{C}{$3.6\times 10^6\times 9.54\times 10^{-8}\approx 0.343$ s.}
+\passo{D}{$0.343\times 2000\approx 687$ m.}
+\resposta{A: $0.000000000000000000000001100[1100]\ldots_2$; B: $\approx 9.54\times10^{-8}$; C:
+$\approx 0.343$ s; D: $\approx 687$ m. Same as the book; \texttt{L02-check.py} verifies
+$\varepsilon=0.1\cdot 2^{-20}$ exactly with rational arithmetic.}
+\intuicao{A relative error of $10^{-6}$ became an absolute error that grows linearly with uptime. The
+same happens when a \texttt{float} accumulates a long sum (Question 10).}
+\refbib{CS:APP 3e \S2.4.1; \texttt{rules/02\_data-representation.md}, ``IEEE 754'', pitfalls.}
+\end{sol}
+
+% ---------------------------------------------------------------- Q6
+\questao{Casting between int, float and double (medium).}
+\fonte{Bryant and O'Hallaron, \textit{CS:APP}, 3rd ed.\ (2015), Ch.~2, \S2.4.6, Practice Problem 2.54,
+printed pp.~161--162 [PDF pp.~161--162]; solution in the book at the chapter end (pp.~196--197).}
+
+Assume variables \texttt{x}, \texttt{f}, and \texttt{d} are of type \texttt{int}, \texttt{float}, and
+\texttt{double}, respectively. Their values are arbitrary, except that neither \texttt{f} nor \texttt{d}
+equals $+\infty$, $-\infty$, or $NaN$. For each of the following C expressions, either argue that it
+will always be true (i.e., evaluate to 1) or give a value for the variables such that it is not true
+(i.e., evaluates to 0).
+\begin{enumerate}[label=\Alph*.]
+\item \texttt{x == (int)(double) x}
+\item \texttt{x == (int)(float) x}
+\item \texttt{d == (double)(float) d}
+\item \texttt{f == (float)(double) f}
+\item \texttt{f == -(-f)}
+\item \texttt{1.0/2 == 1/2.0}
+\item \texttt{d*d >= 0.0}
+\item \texttt{(f+d)-f == d}
+\end{enumerate}
+\begin{refmaterial}
+The conversion rules stated just before the problem (\S2.4.6): from \texttt{int} to \texttt{float} the
+number cannot overflow but may be rounded; from \texttt{int} or \texttt{float} to \texttt{double} the
+exact value is preserved; from \texttt{double} to \texttt{float} the value can overflow to $\pm\infty$
+or be rounded; from \texttt{float} or \texttt{double} to \texttt{int} the value is rounded toward zero
+and may overflow, in which case Intel-compatible processors produce $T\!Min_w$ (the ``integer
+indefinite'' value).
+\end{refmaterial}
+\resolespaco
+\begin{sol}
+\passo{A, true}{\texttt{double} has 53 significand bits, enough for every 32-bit \texttt{int}.}
+\passo{B, false}{\texttt{float} has 24 bits. $x=T\!Max$ rounds to $2^{31}$, which overflows on the way
+back. Observed: \texttt{(int)(float)x=-2147483648}.}
+\passo{C, false}{$d=10^{40}$ overflows to $+\infty$ as a \texttt{float} (observed \texttt{inf}); $d=0.1$
+also fails because rounding to 24 bits changes it (observed 0).}
+\passo{D, true}{Every \texttt{float} is exactly representable as a \texttt{double}.}
+\passo{E, true}{Negation only flips the sign bit.}
+\passo{F, true}{Both sides convert to \texttt{double} and compute $0.5$ exactly.}
+\passo{G, true}{A square is never negative; it may overflow to $+\infty$, still $\ge 0$ ($NaN$ is excluded).}
+\passo{H, false}{$f=10^{20}$, $d=1.0$: $f+d$ rounds back to $f$, so the left side is 0. Observed:
+\texttt{(f+d)-f = 0}.}
+\resposta{True: A, D, E, F, G. False: B ($x=T\!Max$), C ($d=10^{40}$), H ($f=10^{20}, d=1$). Same as the
+book. C\# follows IEEE 754 for \texttt{float}/\texttt{double} in the same way, but an out-of-range cast
+to \texttt{int} saturates in current .NET instead of returning $T\!Min$. Observed on .NET 10:
+\texttt{(int)(float)int.MaxValue=2147483647}, so $x=T\!Max$ is \emph{not} a counterexample to B in
+C\#; $x=2^{24}+1=16777217$ is (observed \texttt{(int)(float)16777217=16777216}).}
+\refbib{CS:APP 3e \S2.4.6; \texttt{rules/02\_data-representation.md}, ``IEEE 754''.}
+\end{sol}
+
+% ---------------------------------------------------------------- Q7
+\questao{Predict the output: wrap-around, shifts and \texttt{checked} in C\# (basic).}
+\origem{original exercise on C\# integer semantics, built on \texttt{rules/02\_data-representation.md},
+``Integer arithmetic'', ``Shifts in C\#'', pitfalls and self-check question 1; deck class 02, slides
+``unchecked'' and ``Shifts, masks and multiplication by constants''.}
+
+With \texttt{int a = int.MaxValue, n = 33, m = -1, neg = -16; sbyte s = -128;} in a project with default
+settings, what does each expression produce?
+\begin{center}\small
+(1) \texttt{a + 1}\quad (2) \texttt{1 << n}\quad (3) \texttt{1L << n}\quad (4) \texttt{neg >> 2}\quad
+(5) \texttt{neg >>> 2}\quad (6) \texttt{(uint)m}\\ (7) \texttt{(sbyte)(s * -1)}\quad
+(8) \texttt{checked(a + 1)}\quad (9) \texttt{Math.Abs(int.MinValue)}\quad (10) \texttt{AbsNoBranch(int.MinValue)}
+\end{center}
+where \texttt{static int AbsNoBranch(int x) \{ int m = x >> 31; return (x \textasciicircum{} m) - m; \}}.
+Explain each in one line.
+\resolespaco
+\begin{sol}
+\passo{observed output}{(.NET 10, Release):\\
+\texttt{a+1=-2147483648\quad 1<<n=2\quad 1L<<33=8589934592\quad -16>>2=-4}\\
+\texttt{-16>>>2=1073741820\quad (uint)m=4294967295\quad (sbyte)(s*-1)=-128};\\ \texttt{checked(a+1)} and \texttt{Math.Abs(int.MinValue)}
+throw \texttt{OverflowException}; \texttt{AbsNoBranch(int.MinValue)=-2147483648}.}
+\passo{explanations}{
+(1) unchecked by default: $T\!Max+1$ wraps to $T\!Min$.
+(2) the count is masked to \texttt{n \& 31 = 1}, so the result is 2, not 0.
+(3) for \texttt{long} the mask is \texttt{\& 63}: a real $2^{33}$.
+(4) \texttt{>>} on a signed type is arithmetic: $\lfloor -16/4\rfloor=-4$.
+(5) \texttt{>>>} (C\# 11) is logical: zeros enter from the left, $(2^{32}-16)/4=1073741820$.
+(6) same bits reinterpreted: $2^{32}-1$.
+(7) \texttt{s * -1} is computed in \texttt{int} (128); the cast keeps the low byte, $-128$.
+(8) \texttt{checked} adds an overflow test and throws.
+(9) $|T\!Min|$ is not representable, so \texttt{Math.Abs} throws.
+(10) the mask version silently returns $T\!Min$ (negation of $T\!Min$ is $T\!Min$).}
+\resposta{As observed above. The one-line rules: unchecked wraps, shift counts are masked, \texttt{>>} is
+arithmetic on signed types, casts keep bits, and $T\!Min$ has no positive counterpart.}
+\refbib{\texttt{rules/02\_data-representation.md}, ``Integer arithmetic'', ``Shifts in C\#'', pitfalls;
+CS:APP 3e \S2.2.5, \S2.3.}
+\end{sol}
+
+% ---------------------------------------------------------------- Q8
+\questao{The one-compare range check (medium).}
+\origem{original exercise on unsigned range checks, built on \texttt{rules/02\_data-representation.md},
+``Unsigned range checks'' and self-check question 3; deck class 02, slide ``Signed vs.\ unsigned: the
+one-compare range check''.}
+
+\begin{enumerate}[label=(\alph*)]
+\item Prove that for 32-bit \texttt{int} values with \texttt{lo <= hi},
+\texttt{(uint)(x - lo) <= (uint)(hi - lo)} is equivalent to \texttt{lo <= x \&\& x <= hi}, even when
+\texttt{x - lo} overflows.
+\item Why does the JIT write an array bounds check as \texttt{(uint)i < (uint)a.Length}, and why can
+writing that test yourself in front of a loop remove the JIT's own check?
+\item Write a test that would catch a wrong derivation.
+\end{enumerate}
+\resolespaco
+\begin{sol}
+\begin{notacao}
+\item All subtractions are computed modulo $2^{32}$; \texttt{(uint)v} is $v \bmod 2^{32}\in[0,2^{32})$.
+Write $d=hi-lo$, with $0\le d\le 2^{32}-1$.
+\end{notacao}
+\passo{a1, the right side}{Since $lo\le hi$, the true value $hi-lo$ lies in $[0,2^{32}-1]$, so
+\texttt{(uint)(hi - lo)} $=d$ exactly, even if the \texttt{int} subtraction wrapped.}
+\passo{a2, $lo\le x\le hi$}{Then $0\le x-lo\le d$, so \texttt{(uint)(x - lo)} $=x-lo\le d$: true.}
+\passo{a3, $x<lo$}{Then $x-lo\in[-(2^{32}-1),-1]$ and \texttt{(uint)(x - lo)} $=2^{32}+x-lo$. This exceeds
+$d=hi-lo$ iff $2^{32}+x>hi$, which holds because $x\ge -2^{31}$ and $hi\le 2^{31}-1$: false.}
+\passo{a4, $x>hi$}{Then $d<x-lo\le 2^{32}-1$, so \texttt{(uint)(x - lo)} $=x-lo>d$: false.}
+\passo{b}{A negative index becomes a huge unsigned value, so one unsigned compare covers both $i<0$ and
+$i\ge$ \texttt{Length}. If your own guard \texttt{if ((uint)i >= (uint)a.Length) Throw();} dominates the
+access, the JIT's range analysis knows $0\le i<$ \texttt{Length} and drops its check.}
+\passo{c}{The program in \texttt{Listas/check/L02/} tests the 8-bit analogue exhaustively (all
+$lo\le hi$, all $x$, $\approx 8.4$ million cases) and 5 million random 32-bit cases, a third of them near
+the borders. Observed: ``\texttt{Q8 mismatches: 8-bit exhaustive=0, 32-bit random=0}''.}
+\resposta{(a) Equivalent by the three cases above. (b) One unsigned compare covers both bounds, and a
+visible guard proves the range to the JIT. (c) Exhaustive on 8 bits plus random on 32 bits; no mismatch
+observed.}
+\refbib{\texttt{rules/02\_data-representation.md}, ``Unsigned range checks''; \texttt{rules/03\_machine-code-jit.md},
+``Arrays''; CS:APP 3e \S2.2.4.}
+\end{sol}
+
+% ---------------------------------------------------------------- Q9
+\questao{Four ways to count bits (medium).}
+\origem{original exercise on popcount implementations, built on \texttt{rules/02\_data-representation.md},
+``Bit hacks'', ``\texttt{BitOperations}'', the popcount code pattern and self-check questions 5--6;
+deck class 02, slides ``Worked example: four ways to count bits'' and ``How SWAR adds 64 numbers at
+once''.}
+
+Use the four functions of the rule file (\texttt{PopNaive}, \texttt{PopKernighan}, \texttt{PopSwar},
+\texttt{PopIntrinsic} $=$ \texttt{BitOperations.PopCount}).
+\begin{enumerate}[label=(\alph*)]
+\item How many loop iterations do \texttt{PopNaive} and \texttt{PopKernighan} run for
+\texttt{0x8000\_0000\_0000\_0000} and for \texttt{ulong.MaxValue}? For which inputs is Kernighan faster
+than SWAR, and for which is it slower?
+\item Apply the first three SWAR steps to the byte \texttt{0xD6} $=$ \texttt{11010110} and give the
+intermediate bit patterns.
+\item How do you confirm that \texttt{PopIntrinsic} compiled to a single \texttt{popcnt}?
+\end{enumerate}
+\resolespaco
+\begin{sol}
+\passo{a}{\texttt{PopNaive} always runs 64 iterations. Kernighan runs once per set bit: 1 for
+\texttt{0x8000\ldots}, 64 for \texttt{ulong.MaxValue} (observed 1 and 64). SWAR is a fixed 12 or so
+instructions with no branch, so Kernighan wins for very sparse words (a few set bits) and loses for dense
+ones; on random data its loop exit also mispredicts.}
+\passo{b}{Step 1, \texttt{x - ((x>>1) \& 0x55)}: \texttt{11010110 - 01000001 = 10010101}, i.e.\ 2-bit
+counts 2,1,1,1. Step 2, \texttt{(x \& 0x33) + ((x>>2) \& 0x33)}: \texttt{00010001 + 00100001 = 00110010},
+4-bit counts 3,2. Step 3, \texttt{(x + (x>>4)) \& 0x0F}: \texttt{0101} $=5$. Observed:
+``\texttt{step1=10010101 step2=00110010 step3=5}''.}
+\passo{c}{Run with \texttt{DOTNET\_JitDisasm="*PopIntrinsic*"} (the wildcard is needed for a local
+function, whose name is mangled). Observed on this machine (\texttt{Popcnt.X64.IsSupported=True}):}
+\begin{lstlisting}[language=asm]
+; Assembly listing for method Program:<<Main>$>g__PopIntrinsic|0_5(ulong):int (Tier0)
+       xor      eax, eax
+       popcnt   rax, qword ptr [rbp+0x10]
+\end{lstlisting}
+\noindent Even the Tier0 code (the program ends before Tier1 is installed) expands the intrinsic.
+On a CPU without POPCNT the same call uses a software fallback.
+\resposta{(a) 64/1 and 64/64 iterations; Kernighan wins only on sparse words. (b) 10010101, 00110010,
+5. (c) \texttt{DOTNET\_JitDisasm} shows one \texttt{popcnt}. The program checks that all four functions
+agree on 100,006 inputs (0 mismatches observed).}
+\refbib{\texttt{rules/02\_data-representation.md}, ``Bit hacks'', ``\texttt{BitOperations}'';
+\texttt{rules/03\_machine-code-jit.md}, ``Reading tools''.}
+\end{sol}
+
+% ---------------------------------------------------------------- Q10
+\questao{IEEE 754 at work: encoding, accumulation, reassociation (hard).}
+\origem{original exercise on IEEE 754 consequences for performance code, built on
+\texttt{rules/02\_data-representation.md}, ``IEEE 754'', ``\texttt{decimal}'', pitfalls and self-check
+questions 4, 7, 8; deck class 02, slides ``IEEE 754 floating point'' and ``Floating-point consequences
+for performance''; CS:APP 3e \S2.4.2--2.4.5.}
+
+\begin{enumerate}[label=(\alph*)]
+\item Encode $-6.5$ as an IEEE 754 single: sign, biased exponent, fraction, and the 32-bit pattern in hex.
+\item A loop adds \texttt{0.1f} ten million times into a \texttt{float}, and \texttt{0.1} into a
+\texttt{double}. Predict the qualitative result of each and explain the size of the \texttt{float} error.
+\item With \texttt{double p = 1e20, r = -1e20, c = 3.14}, compare \texttt{(p + r) + c} and
+\texttt{p + (r + c)}. What does this imply for the JIT and the loop \texttt{for (...) sum += a[i];} over
+\texttt{double[]}?
+\item When is \texttt{decimal} the right type despite its cost?
+\end{enumerate}
+\resolespaco
+\begin{sol}
+\begin{notacao}
+\item $V=(-1)^s\,M\,2^E$; single: 1 sign bit, 8 exponent bits with bias 127, 23 fraction bits;
+$\epsilon_{f}=2^{-23}$ is the gap after 1.0 in \texttt{float}.
+\end{notacao}
+\passo{a}{$6.5=110.1_2=1.101_2\times 2^2$: $s=1$, $e=2+127=129=10000001_2$, $f=1010\ldots0$, so the
+pattern is \texttt{1 10000001 10100000000000000000000} $=$ \texttt{0xC0D00000}. Observed with
+\texttt{BitConverter.SingleToInt32Bits}: \texttt{0xC0D00000}, exponent 129, fraction \texttt{0x500000}.}
+\passo{b}{The exact sum is $10^6$. The \texttt{double} result is close (observed
+\texttt{999999.9998389754}). The \texttt{float} result is far off (observed \texttt{1087937}): once the
+sum is near $2^{19}$--$2^{20}$, the spacing of \texttt{float} values is $2^{19}\cdot 2^{-23}=0.0625$ or
+more, so every addition of $0.1$ is rounded to a multiple of that spacing, with an error of up to half a
+spacing each time; ten million such roundings add up. Use \texttt{double}, pairwise or Kahan summation
+for long sums.}
+\passo{c}{Observed: \texttt{(p+r)+c=3.14} and \texttt{p+(r+c)=0}. Floating-point addition is not
+associative, so the JIT must keep the source order: it cannot split \texttt{sum += a[i]} into several
+partial sums (multiple accumulators) or vectorize it, because that would change the result. You do it by
+hand when the change in rounding is acceptable (units 04 and 10).}
+\passo{d}{When decimal fractions must be exact (money, accounting: observed \texttt{0.1m*3==0.3m} is
+\texttt{True}, \texttt{0.1*3==0.3} is \texttt{False}), and the volume is small enough that a software
+128-bit type is affordable; never for physical measurements in a numeric kernel.}
+\resposta{(a) \texttt{0xC0D00000}. (b) \texttt{double} $\approx 10^6$, \texttt{float} $\approx 1.088\times
+10^6$ (8.8\% too high on this run). (c) 3.14 vs 0: no automatic reassociation. (d) Exact base-10
+amounts.}
+\refbib{\texttt{rules/02\_data-representation.md}, ``IEEE 754'', ``\texttt{decimal}''; CS:APP 3e
+\S2.4.2, \S2.4.5; \texttt{rules/04\_pipelines-ilp.md}, ``Reassociation''.}
+\end{sol}
+
+\end{document}

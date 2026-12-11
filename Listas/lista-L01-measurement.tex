@@ -1,0 +1,555 @@
+% =============================================================================
+% L01 --- exercise list with answer key, one source file.
+% Preamble and macros follow the MPE list template (econometria-avancada-01-mpe,
+% Listas/lista-L05-book-exercises.tex), plus listings for code.
+%
+% TWO BUILDS (run from Listas/, each twice):
+%   pdflatex -interaction=nonstopmode -halt-on-error lista-L01-measurement.tex
+%   pdflatex -interaction=nonstopmode -halt-on-error -jobname=lista-L01-measurement-gabarito "\def\buildkey{}\input{lista-L01-measurement.tex}"
+% Check: pdffonts on both PDFs -> Type 1 only, uni = yes.
+% Numbers: python Listas/check/L01-check.py ; C#/C programs: Listas/check/L01/
+% =============================================================================
+\documentclass[11pt,a4paper]{article}
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage{lmodern}   % Type 1 vector fonts (replaces PK bitmaps)
+\usepackage{cmap}      % ToUnicode CMap -> copyable text and accents
+\usepackage[english]{babel}
+\usepackage{amsmath,amssymb,amsfonts}
+\usepackage[a4paper,margin=2.2cm]{geometry}
+\usepackage{enumitem}
+\usepackage{fancyhdr}
+\usepackage{comment}
+% One cut file per job: parallel builds in one folder would otherwise share comment.cut and
+% swap solutions. Redefine DefaultCutFileName; overriding CommentCutFile alone is reset by comment.sty.
+\def\DefaultCutFileName{\def\CommentCutFile{\jobname.cut}}
+\usepackage{needspace}
+\usepackage{xcolor}
+\usepackage{microtype}
+\usepackage{booktabs}
+\usepackage{array}
+\usepackage{textcomp}
+\usepackage{listings}
+\usepackage{xurl}
+\usepackage[hidelinks]{hyperref}
+
+% ====================== CONFIGURATION ======================
+\newif\ifsolucoes
+\ifdefined\buildkey\solucoestrue\else\solucoesfalse\fi
+
+\newcommand{\disciplina}{Writing Efficient C\#/.NET by Leveraging Computer Architecture}
+\newcommand{\listatema}{L01 --- Measurement and the performance model}
+\newcommand{\espacoresol}{4.5cm}   % height of the solving space in the blank list
+
+% ====================== MACHINERY ======================
+\ifsolucoes\includecomment{sol}\else\excludecomment{sol}\fi
+
+\pagestyle{fancy}\fancyhf{}
+\lhead{\footnotesize\disciplina}
+\rhead{\footnotesize List L01\ifsolucoes{} --- Solutions\fi}
+\cfoot{\footnotesize\thepage}
+\renewcommand{\headrulewidth}{0.3pt}
+\setlength{\headheight}{14pt}
+
+\setlist{topsep=2pt,itemsep=2pt}
+\newcounter{questao}
+\renewcommand{\theequation}{Q\thequestao.\arabic{equation}}
+
+% Question (automatic numbering; resets the equation counter)
+\newcommand{\questao}[1]{\refstepcounter{questao}\setcounter{equation}{0}\medskip\needspace{5\baselineskip}\noindent
+  \textbf{Question \thequestao.}~#1\par}
+% Source line that opens every real exercise
+\newcommand{\fonte}[1]{\par\noindent{\small\textit{Source:} #1}\par\smallskip}
+% Origin line that opens every original exercise (never a book source line)
+\newcommand{\origem}[1]{\par\noindent{\small\sloppy\textit{Origin:} #1\par}\smallskip}
+% What a statement refers to outside itself (figure, table, earlier problem, code)
+\newenvironment{refmaterial}{\par\smallskip\noindent\begingroup\small\textbf{Referenced material.}~}{\endgroup\par\smallskip}
+
+% Notation list that opens a solution
+\newenvironment{notacao}{\par\smallskip\noindent\textbf{Notation.}\begin{itemize}[leftmargin=1.4em,topsep=1pt,itemsep=0pt]\small}{\end{itemize}}
+\allowdisplaybreaks
+
+% Solving space in the blank list
+\newcommand{\resolespaco}{\ifsolucoes\else\par\textit{Solution:}\vspace{\espacoresol}\par\fi}
+
+% Solution step (use inside sol)
+\newcommand{\passo}[2]{\par\smallskip\noindent\textbf{Step --- #1.}~#2}
+\newcommand{\intuicao}[1]{\par\smallskip\noindent\textit{Intuition.}~#1}
+\newcommand{\refbib}[1]{\par\smallskip\noindent{\footnotesize\color{black!60}\textbf{Ref:} #1}}
+\newcommand{\resposta}[1]{\par\smallskip\noindent\textbf{Answer.}~#1}
+
+% Code
+\lstset{basicstyle=\ttfamily\small,columns=fullflexible,keepspaces=true,breaklines=true,
+  upquote=true,showstringspaces=false,frame=single,framerule=0.3pt,rulecolor=\color{black!30},
+  xleftmargin=0.5em,xrightmargin=0.5em,aboveskip=4pt,belowskip=4pt,
+  keywordstyle=\color{blue!55!black}\bfseries,commentstyle=\color{black!55}\itshape}
+\lstdefinelanguage{CSharp}[Sharp]{C}{morekeywords={var,readonly,record,init,nameof,unchecked,checked,stackalloc,ref,in,out,sealed,static,unsafe,fixed,where}}
+\lstdefinelanguage{asm}{morecomment=[l]{;},morecomment=[l]{\#},sensitive=false}
+
+% =============================================================================
+\begin{document}
+\begin{center}
+  {\Large\bfseries \disciplina}\\[2pt]
+  {\large Exercise list: \listatema}\ifsolucoes\\[2pt]\textit{Solutions}\fi
+\end{center}
+\vspace{2pt}
+\sloppy
+
+{\footnotesize\noindent\textbf{Instructions.} Scope: \texttt{rules/01\_measurement.md} and the deck
+\texttt{Aula/class-01/class-01-measurement.pdf}. Questions 1--5 are real textbook exercises: Bryant and
+O'Hallaron, \textit{Computer Systems: A Programmer's Perspective}, 3rd ed.\ (CS:APP) and Hennessy and
+Patterson, \textit{Computer Architecture: A Quantitative Approach}, 6th ed.\ (H\&P). Their statements are
+reproduced from the book PDFs; what a statement refers to follows it in a \emph{Referenced material}
+block. The C\#/.NET books of this unit have no exercises, so Questions 6--10 are original and say so in
+their \emph{Origin} line. \texttt{Listas/check/L01-check.py} reproduces every number of the answer key;
+the benchmark of Question 8 is built and run from \texttt{Listas/check/L01/}. Show your steps.\par}
+
+\bigskip
+% ---------------------------------------------------------------- Q1
+\questao{Amdahl's law on a road trip (basic).}
+\fonte{Bryant and O'Hallaron, \textit{Computer Systems: A Programmer's Perspective}, 3rd ed.\ (2015),
+Ch.~1, \S1.9.1, Practice Problem 1.1, printed pp.~58--59 [PDF pp.~58--59]; solution in the book at the
+chapter end (p.~64).}
+
+Suppose you work as a truck driver, and you have been hired to carry a load of potatoes from Boise,
+Idaho, to Minneapolis, Minnesota, a total distance of 2,500 kilometers. You estimate you can average
+100 km/hr driving within the speed limits, requiring a total of 25 hours for the trip.
+\begin{enumerate}[label=\Alph*.]
+\item You hear on the news that Montana has just abolished its speed limit, which constitutes 1,500 km
+of the trip. Your truck can travel at 150 km/hr. What will be your speedup for the trip?
+\item You can buy a new turbocharger for your truck at www.fasttrucks.com. They stock a variety of
+models, but the faster you want to go, the more it will cost. How fast must you travel through Montana
+to get an overall speedup for your trip of $1.67\times$?
+\end{enumerate}
+\begin{refmaterial}
+Equation (1.1) of \S1.9.1: if a part of the system that takes a fraction $\alpha$ of the time $T_{old}$
+is sped up by a factor $k$, then $T_{new}=(1-\alpha)T_{old}+(\alpha T_{old})/k$ and the speedup is
+$S=T_{old}/T_{new}=1/[(1-\alpha)+\alpha/k]$.
+\end{refmaterial}
+\resolespaco
+\begin{sol}
+\begin{notacao}
+\item $\alpha$: fraction of the original time that is sped up; $k$: speedup factor of that part;
+$S$: overall speedup $T_{old}/T_{new}$.
+\end{notacao}
+\passo{1, the fraction}{Montana is 1,500 km at 100 km/h $=15$ h of the 25 h, so $\alpha=15/25=0.6$.}
+\passo{2, part A}{At 150 km/h, $k=150/100=1.5$. Directly: Montana takes $1500/150=10$ h, the rest
+$1000/100=10$ h, so $T_{new}=20$ h and
+\begin{equation}
+S=\frac{25}{20}=\frac{1}{0.4+0.6/1.5}=1.25.
+\end{equation}}
+\passo{3, part B}{$S=1.67$ needs $T_{new}=25/1.67\approx 15$ h. The 1,000 km outside Montana still take
+10 h, so Montana must take about 5 h: $1500/5=300$ km/h ($k=3$; check $1/(0.4+0.6/3)=1.67$).}
+\resposta{A: $1.25\times$. B: about 300 km/h through Montana. This agrees with the book's solution.
+Even an infinitely fast Montana leg gives only $S_\infty=1/0.4=2.5\times$.}
+\refbib{CS:APP 3e \S1.9.1, Eq.~(1.1)--(1.2); \texttt{rules/01\_measurement.md}, ``Amdahl's law''; deck
+class 01, slide ``Amdahl's law''.}
+\end{sol}
+
+% ---------------------------------------------------------------- Q2
+\questao{Solving Amdahl's law for $k$ (basic).}
+\fonte{Bryant and O'Hallaron, \textit{CS:APP}, 3rd ed.\ (2015), Ch.~1, \S1.9.1, Practice Problem 1.2,
+printed p.~59 [PDF p.~59]; solution in the book at the chapter end (p.~64).}
+
+A car manufacturing company has promised their customers that the next release of a new engine will
+show a $4\times$ performance improvement. You have been assigned the task of delivering on that promise.
+You have determined that only 90\% of the engine can be improved. How much (i.e., what value of $k$)
+would you need to improve this part to meet the overall performance target of the engine?
+\begin{refmaterial}
+Equation (1.1): $S=1/[(1-\alpha)+\alpha/k]$, with $\alpha$ the fraction of the original time that is
+improved by the factor $k$.
+\end{refmaterial}
+\resolespaco
+\begin{sol}
+\begin{notacao}
+\item $S=4$: target overall speedup; $\alpha=0.9$: improvable fraction; $k$: required factor.
+\end{notacao}
+\passo{1, invert Eq.~(1.1)}{$1/S=(1-\alpha)+\alpha/k$, so
+\begin{equation}
+k=\frac{\alpha}{1/S-(1-\alpha)}=\frac{0.9}{0.25-0.1}=6.
+\end{equation}}
+\passo{2, sanity check}{$1/(0.1+0.9/6)=1/0.25=4$. The ceiling is $S_\infty=1/0.1=10$, so a target of 4
+is reachable, but it already needs a $6\times$ improvement of 90\% of the engine.}
+\resposta{$k=6$ (the book's answer is the same).}
+\refbib{CS:APP 3e \S1.9.1; \texttt{rules/01\_measurement.md}, ``Amdahl's law'' (code pattern
+\texttt{Amdahl(alpha, k)}).}
+\end{sol}
+
+% ---------------------------------------------------------------- Q3
+\questao{Cycles per element: which version wins for which $n$? (basic).}
+\fonte{Bryant and O'Hallaron, \textit{CS:APP}, 3rd ed.\ (2015), Ch.~5, \S5.2, Practice Problem 5.2,
+printed p.~540 [PDF p.~540]; solution in the book at the chapter end (p.~609).}
+
+Later in this chapter we will start with a single function and generate many different variants that
+preserve the function's behavior, but with different performance characteristics. For three of these
+variants, we found that the run times (in clock cycles) can be approximated by the following functions:
+\begin{center}
+Version 1: $60 + 35n$\qquad Version 2: $136 + 4n$\qquad Version 3: $157 + 1.25n$
+\end{center}
+For what values of $n$ would each version be the fastest of the three? Remember that $n$ will always
+be an integer.
+\resolespaco
+\begin{sol}
+\begin{notacao}
+\item $T_v(n)$: cycles of version $v$ for $n$ elements; the slope of $T_v$ is its CPE, the intercept its
+fixed overhead.
+\end{notacao}
+\passo{1, pairwise crossovers}{
+$T_1<T_2 \iff 60+35n<136+4n \iff 31n<76 \iff n<2.45$;\;
+$T_2<T_3 \iff 136+4n<157+1.25n \iff 2.75n<21 \iff n<7.64$;\;
+$T_1<T_3 \iff 33.75n<97 \iff n<2.87$.}
+\passo{2, integers}{For $n\le 2$ version 1 beats both others. For $3\le n\le 7$ version 2 beats
+version 1 ($n>2.45$) and version 3 ($n<7.64$). For $n\ge 8$ version 3 beats version 2, and version 1 is
+already worse than version 2. Check at the borders: $T(2)=(130,144,159.5)$, $T(3)=(165,148,160.75)$,
+$T(7)=(305,164,165.75)$, $T(8)=(340,168,167)$.}
+\resposta{Version 1 for $n\le 2$, version 2 for $3\le n\le 7$, version 3 for $n\ge 8$ (as in the book).
+Lesson for benchmarking: the version with the lowest CPE only wins once $n$ is large enough to amortize
+its overhead, so always sweep $n$ with \texttt{[Params]}.}
+\refbib{CS:APP 3e \S5.2; \texttt{rules/01\_measurement.md}, ``Cycles per element (CPE)''.}
+\end{sol}
+
+% ---------------------------------------------------------------- Q4
+\questao{Amdahl's law from the \emph{new} execution time (medium).}
+\fonte{Hennessy and Patterson, \textit{Computer Architecture: A Quantitative Approach}, 6th ed.\ (2017),
+Ch.~1, Exercise 1.13, printed p.~74 [PDF p.~106]; no answer in the book; a solution is in the on-disk
+\textit{Solutions Manual} (Chapter 1 Solutions).}
+
+Assume that we make an enhancement to a computer that improves some mode of execution by a factor of
+10. Enhanced mode is used 50\% of the time, measured as a percentage of the execution time when the
+enhanced mode is in use. Recall that Amdahl's Law depends on the fraction of the original, unenhanced
+execution time that could make use of enhanced mode. Thus we cannot directly use this 50\% measurement
+to compute speedup with Amdahl's Law.
+\begin{enumerate}[label=\alph*.]
+\item What is the speedup we have obtained from fast mode?
+\item What percentage of the original execution time has been converted to fast mode?
+\end{enumerate}
+\resolespaco
+\begin{sol}
+\begin{notacao}
+\item $T_{new}$: execution time with the enhancement; $T_{old}$: time without it; $x$: fraction of
+$T_{old}$ that runs in enhanced mode.
+\end{notacao}
+\passo{1, rebuild the old time}{Half of $T_{new}$ runs unenhanced and took the same time before; the
+other half runs $10\times$ faster, so it took $10\cdot 0.5\,T_{new}$ before:
+\begin{equation}
+T_{old}=0.5\,T_{new}+10\cdot 0.5\,T_{new}=5.5\,T_{new}\;\Rightarrow\;S=5.5.
+\end{equation}}
+\passo{2, fraction of the old time}{$x=5\,T_{new}/5.5\,T_{new}=10/11\approx 0.909$. Check with
+Amdahl: $1/[(1-10/11)+(10/11)/10]=1/(2/11)=5.5$.}
+\resposta{(a) $5.5\times$. (b) about 90.9\% of the original time. Both agree with the Solutions Manual
+($5.5$; $10/11\approx 0.91$).}
+\intuicao{A profiler run on the \emph{optimized} program reports fractions of the new time. To predict
+or explain a speedup you need the fractions of the old time; this exercise is the conversion.}
+\refbib{H\&P 6e \S1.9 (Amdahl's Law); \texttt{rules/01\_measurement.md}, ``Amdahl's law''.}
+\end{sol}
+
+% ---------------------------------------------------------------- Q5
+\questao{Amdahl's law with a side effect (medium).}
+\fonte{Hennessy and Patterson, \textit{Computer Architecture: A Quantitative Approach}, 6th ed.\ (2017),
+Ch.~1, Exercise 1.14, printed p.~74 [PDF p.~106]; no answer in the book; a solution is in the on-disk
+\textit{Solutions Manual} (Chapter 1 Solutions).}
+
+When making changes to optimize part of a processor, it is often the case that speeding up one type of
+instruction comes at the cost of slowing down something else. For example, if we put in a complicated
+fast floating-point unit, that takes space, and something might have to be moved farther away from the
+middle to accommodate it, adding an extra cycle in delay to reach that unit. The basic Amdahl's Law
+equation does not take into account this trade-off.
+\begin{enumerate}[label=\alph*.]
+\item If the new fast floating-point unit speeds up floating-point operations by, on average, 2x, and
+floating-point operations take 20\% of the original program's execution time, what is the overall
+speedup (ignoring the penalty to any other instructions)?
+\item Now assume that speeding up the floating-point unit slowed down data cache accesses, resulting in a
+1.5x slowdown (or 2/3 speedup). Data cache accesses consume 10\% of the execution time. What is the
+overall speedup now?
+\item After implementing the new floating-point operations, what percentage of execution time is spent
+on floating-point operations? What percentage is spent on data cache accesses?
+\end{enumerate}
+\resolespaco
+\begin{sol}
+\begin{notacao}
+\item All times are fractions of the original execution time $T_{old}=1$.
+\end{notacao}
+\passo{a}{$T_{new}=0.8+0.2/2=0.9$, so $S=1/0.9\approx 1.111$.}
+\passo{b}{Split the old time into FP (0.2), data cache (0.1) and the rest (0.7):
+\begin{equation}
+T_{new}=0.7+\frac{0.2}{2}+0.1\times 1.5=0.95,\qquad S=\frac{1}{0.95}\approx 1.053.
+\end{equation}}
+\passo{c}{Shares of the new time: FP $0.1/0.95\approx 10.5\%$, data cache $0.15/0.95\approx 15.8\%$.}
+\resposta{(a) $1.11$; (b) $1.05$; (c) 10.5\% floating point and 15.8\% data cache. All three agree with
+the Solutions Manual.}
+\intuicao{The generalized law is $T_{new}=\sum_i f_i/k_i$ with $k_i<1$ for the parts that get slower.
+In .NET the same shape appears when an optimization in one method costs elsewhere (a larger inlined
+body that evicts hot code from the I-cache, a cached table that raises GC work).}
+\refbib{H\&P 6e \S1.9; \texttt{rules/01\_measurement.md}, ``Amdahl's law'', pitfall ``Believing a
+microbenchmark speedup survives in the application''.}
+\end{sol}
+
+% ---------------------------------------------------------------- Q6
+\questao{A CPE model and the Amdahl ceiling (basic).}
+\origem{original exercise on CPE and Amdahl's law, built on \texttt{rules/01\_measurement.md},
+``Cycles per element (CPE)'' and ``Amdahl's law'' (self-check questions 1--2), and CS:APP 3e \S5.2,
+pp.~538--540.}
+
+A loop over $n$ elements takes $T(n)=200+1.5n$ clock cycles.
+\begin{enumerate}[label=(\alph*)]
+\item What is its CPE, and what is the fixed overhead?
+\item For which $n$ does the overhead fall below 1\% of the total?
+\item The clock is pinned at $f=4.0$ GHz. Give the time per element in ns, and the time for $n=10^6$.
+\item A profiler shows that 30\% of the program's time is spent in parsing. What is the best possible
+overall speedup from making parsing infinitely fast? And from making it $3\times$ faster?
+\end{enumerate}
+\resolespaco
+\begin{sol}
+\begin{notacao}
+\item CPE: slope of $T(n)$; $a$: intercept (overhead); $f$: clock frequency; $\alpha$: fraction of time
+in parsing.
+\end{notacao}
+\passo{a}{CPE $=1.5$ cycles per element; overhead $a=200$ cycles.}
+\passo{b}{$200/(200+1.5n)<0.01 \iff 20000<200+1.5n \iff n>13200$, i.e.\ $n\ge 13201$.}
+\passo{c}{ns/element $=\text{CPE}/f=1.5/4.0=0.375$ ns. For $n=10^6$: $T=1{,}500{,}200$ cycles
+$=375.05\,\mu$s.}
+\passo{d}{$S_\infty=1/(1-0.3)=1.4286$; with $k=3$: $1/(0.7+0.1)=1.25$.}
+\resposta{(a) CPE $1.5$, overhead 200 cycles; (b) $n\ge 13{,}201$; (c) 0.375 ns/element, about
+$375\,\mu$s for $10^6$ elements; (d) at most $1.43\times$; $1.25\times$ for a $3\times$ faster parser.}
+\refbib{\texttt{rules/01\_measurement.md}, ``Key concepts''; CS:APP 3e \S1.9.1, \S5.2.}
+\end{sol}
+
+% ---------------------------------------------------------------- Q7
+\questao{Reading a BenchmarkDotNet summary (medium).}
+\origem{original exercise on reading BenchmarkDotNet statistics, built on \texttt{rules/01\_measurement.md},
+``Statistics to read'' and ``BenchmarkDotNet (BDN) model''; deck class 01, slides ``Reading the summary
+table'' and ``Enough statistics to not fool yourself''. The table is invented for the exercise.}
+
+A summary from one BDN run (\texttt{[MemoryDiagnoser]}, 15 measured iterations per benchmark, clock
+pinned at 3.0 GHz, turbo off) for summing an \texttt{int[]} of $N=1{,}048{,}576$ elements:
+\begin{center}\small
+\begin{tabular}{lrrrrrrr}
+\toprule
+Method & Mean & Error & StdDev & Median & Ratio & RatioSD & Allocated\\
+\midrule
+ArrayLoop (baseline) & 352.1 $\mu$s & 3.3 $\mu$s & 3.1 $\mu$s & 351.8 $\mu$s & 1.00 & 0.01 & -\\
+SpanLoop & 349.0 $\mu$s & 22.9 $\mu$s & 21.4 $\mu$s & 338.6 $\mu$s & 0.99 & 0.06 & -\\
+Unrolled4 & 181.4 $\mu$s & 1.8 $\mu$s & 1.7 $\mu$s & 181.2 $\mu$s & 0.52 & 0.01 & -\\
+\bottomrule
+\end{tabular}
+\end{center}
+\begin{enumerate}[label=(\alph*)]
+\item Compute the coefficient of variation of each row. Which rows meet the lab target $\text{CV}<3\%$?
+\item BDN's Error is the half-width of the 99.9\% confidence interval of the mean. Show that the Error
+column follows from StdDev and the 15 iterations ($t_{0.9995,\,14}=4.1405$).
+\item A colleague concludes ``\texttt{SpanLoop} is 1\% faster than \texttt{ArrayLoop}''. Is that
+supported? Use the intervals and the Median.
+\item Convert the means to ns/element and to CPE. Which bound does each result suggest
+(single dependency chain vs.\ two loads per cycle)?
+\item What does ``-'' in \texttt{Allocated} mean, and why is \texttt{Allocated} a better regression
+signal than \texttt{Mean}?
+\end{enumerate}
+\resolespaco
+\begin{sol}
+\begin{notacao}
+\item $\bar x$: Mean; $s$: StdDev; $n=15$ iterations; $\text{CV}=s/\bar x$;
+$\text{Error}=t_{0.9995,\,n-1}\,s/\sqrt n$; $f=3.0$ GHz.
+\end{notacao}
+\passo{a}{CV $=3.1/352.1=0.88\%$, $21.4/349.0=6.13\%$, $1.7/181.4=0.94\%$. \texttt{ArrayLoop} and
+\texttt{Unrolled4} meet the target; \texttt{SpanLoop} does not (its measurement was disturbed).}
+\passo{b}{$t/\sqrt{15}=4.1405/3.873=1.069$, so Error $\approx 1.069\,s$: $1.069\times 3.1=3.3$,
+$1.069\times 21.4=22.9$, $1.069\times 1.7=1.8\,\mu$s, as printed.}
+\passo{c}{99.9\% intervals: ArrayLoop $[348.8,\,355.4]$, SpanLoop $[326.1,\,371.9]$: they overlap, and
+the ratio $0.99\pm 0.06$ contains 1. The Median of SpanLoop (338.6) is well below its Mean (349.0): a few
+slow iterations (outliers from another process, a frequency dip) pulled the mean up. The claim is not
+supported; rerun on a quiet machine until the CV is below 3\%. On the same machine the two loops
+compile to nearly the same code, so equality is the expected result.}
+\passo{d}{ns/element $=\bar x/N$: $352.1\,\mu\text{s}/1{,}048{,}576=0.336$ ns (CPE $=0.336\times 3.0
+=1.01$); SpanLoop $0.333$ ns (CPE $1.00$); Unrolled4 $0.173$ ns (CPE $0.52$). CPE $\approx 1$ is the
+latency bound of one integer-add chain (latency 1); CPE $\approx 0.5$ is the throughput bound of two
+loads per cycle, reached once four accumulators break the chain (unit 04).}
+\passo{e}{``-'' means zero bytes allocated per operation. Allocation depends only on the code path, not
+on noise, so a change from 0 B to 24 B is an exact, reproducible signal, while a 3\% change in Mean may
+be noise.}
+\resposta{(a) 0.88\%, 6.13\%, 0.94\%: SpanLoop fails the target. (b) Error $=1.069\times$StdDev. (c) No:
+intervals overlap and RatioSD covers 1. (d) CPE $\approx 1.0$, $1.0$, $0.52$. (e) No allocation; it is
+deterministic.}
+\refbib{\texttt{rules/01\_measurement.md}, ``Statistics to read'', ``Allocation is a performance
+number''; CS:APP 3e \S5.2 (CPE), \S5.7.2 (bounds).}
+\end{sol}
+
+% ---------------------------------------------------------------- Q8
+\questao{Why this \texttt{Stopwatch} measurement lies, and the BenchmarkDotNet fix (medium).}
+\origem{original exercise on benchmark methodology, built on \texttt{rules/01\_measurement.md}, ``Why a
+\texttt{Stopwatch} loop lies'' and ``Code patterns''; deck class 01, slides ``Stopwatch'' and ``A first
+benchmark''.}
+
+A colleague runs this from Visual Studio (Debug configuration, debugger attached) and reports
+``\texttt{Sum} takes 0.42 ms on 1M elements''.
+\begin{lstlisting}[language=CSharp]
+using System.Diagnostics;
+
+int[] data = new int[1_000_000];               // all zeros
+var sw = Stopwatch.StartNew();
+for (int r = 0; r < 100; r++) Sum(data);       // result discarded
+Console.WriteLine(sw.ElapsedMilliseconds / 100.0 + " ms");
+
+static int Sum(int[] a) { int s = 0; for (int i = 0; i < a.Length; i++) s += a[i]; return s; }
+\end{lstlisting}
+\begin{enumerate}[label=(\alph*)]
+\item List every reason this number may be wrong, and the BenchmarkDotNet mechanism that removes each.
+\item Write a correct BDN benchmark for \texttt{Sum} over the sizes $10^3$ and $10^6$, with the result
+consumed and allocation reported. Give the command line that runs it.
+\end{enumerate}
+\resolespaco
+\begin{sol}
+\passo{a, the flaws}{
+\begin{enumerate}[label=\arabic*.,leftmargin=1.5em]
+\item \emph{Debug build and debugger}: unoptimized code. BDN refuses non-optimized assemblies and runs
+\texttt{-c Release} in a separate process.
+\item \emph{Tiers}: the first calls run Tier0 code; \texttt{Sum} may switch to Tier1 (or OSR) in the
+middle of the 100 calls, so the number mixes two programs. BDN runs pilot and warm-up iterations first.
+\item \emph{Dead code}: the result is discarded; once \texttt{Sum} is inlined the JIT may remove the
+loop. BDN consumes the value returned by a benchmark method.
+\item \emph{Timer resolution}: \texttt{ElapsedMilliseconds} is an integer; 42 ms total gives a
+resolution of 0.01 ms per call (2.4\%), and a faster run would round badly. BDN picks the invocation
+count so that one iteration is long relative to the timer resolution and uses \texttt{Elapsed} ticks.
+\item \emph{One sample}: no dispersion, no confidence interval, no baseline. BDN runs many iterations,
+removes outliers, reports Mean/Error/StdDev/Median and a Ratio against a baseline in the same run.
+\item \emph{First touch and environment}: page faults on the freshly allocated array and the clock
+ramping up land inside the interval. BDN allocates in \texttt{[GlobalSetup]} and warms up first.
+\end{enumerate}}
+\passo{b, the benchmark}{Built and run (\texttt{-{}-job dry}, a smoke test) from \texttt{Listas/check/L01/}
+on .NET 10:}
+\begin{lstlisting}[language=CSharp]
+using BenchmarkDotNet.Attributes;
+using BenchmarkDotNet.Running;
+
+BenchmarkSwitcher.FromAssembly(typeof(SumBench).Assembly).Run(args);
+
+[MemoryDiagnoser]
+public class SumBench
+{
+    [Params(1_000, 1_000_000)] public int N;
+    private int[] _data = [];
+
+    [GlobalSetup]
+    public void Setup()
+    {
+        var rng = new Random(42);
+        _data = new int[N];
+        for (int i = 0; i < N; i++) _data[i] = rng.Next(100);
+    }
+
+    [Benchmark(Baseline = true)]
+    public int Sum()
+    {
+        int s = 0;
+        int[] a = _data;
+        for (int i = 0; i < a.Length; i++) s += a[i];
+        return s;                       // returned => consumed => not eliminated
+    }
+}
+\end{lstlisting}
+\noindent Command:\\ \texttt{dotnet run -c Release -{}- -{}-filter "*SumBench*"}. Random data in \texttt{[GlobalSetup]}
+(fixed seed) keeps generation out of the timed region; one class with one baseline per size gives the
+Ratio column once other variants are added.
+\resposta{Six flaws: Debug/debugger, tier mixing, dead-code elimination, millisecond timer, a single
+sample without baseline, first-touch effects. The BDN class above removes all of them.}
+\refbib{\texttt{rules/01\_measurement.md}, ``Why a \texttt{Stopwatch} loop lies'', ``BenchmarkDotNet
+(BDN) model'', ``Code patterns''; Watson 2e ch.~1.}
+\end{sol}
+
+% ---------------------------------------------------------------- Q9
+\questao{Tiers, PGO and the cost of a benchmark plan (medium).}
+\origem{original exercise on tiered compilation and BDN configuration, built on
+\texttt{rules/01\_measurement.md}, ``Tiered compilation and warm-up'', ``BenchmarkDotNet (BDN) model'',
+pitfalls; deck class 01, slides ``How .NET runs your code: tiered compilation'' and ``Controlling the
+runtime from a benchmark''.}
+
+\begin{enumerate}[label=(\alph*)]
+\item A benchmark class has\\ \texttt{[Params(1\_024, 32\_768, 1\_048\_576, 33\_554\_432)]}, three
+\texttt{[Benchmark]} methods, and is run with \texttt{-{}-runtimes net8.0 net10.0}. How many benchmark
+cases does BDN run? Each case runs in its own process: why?
+\item Describe what runs during the first calls of a method with a hot loop, then after enough calls,
+in .NET 10 with default settings (Tier0, OSR, instrumented tier, Tier1 with Dynamic PGO). Which
+environment variable turns Dynamic PGO off for a comparison job?
+\item One benchmark mutates its input, so its author adds \texttt{[IterationSetup]} to rebuild the array
+before each iteration. The benchmark body takes about 2 $\mu$s. What goes wrong, and what is the
+alternative?
+\item Why is a microbenchmark whose input is a \texttt{static readonly int Size = 1000} field at risk of
+measuring something other than the production loop?
+\end{enumerate}
+\resolespaco
+\begin{sol}
+\passo{a}{Cases multiply: $4\times 3\times 2=24$. Each case runs in a separate generated process
+(a job), so the JIT state, tier history, GC heap and PGO profile of one case cannot leak into the next.}
+\passo{b}{First calls: Tier0 code (fast JIT, almost no optimization). A Tier0 method stuck in a long
+loop is moved to optimized code mid-loop by OSR. After a call-count threshold the method is rejitted,
+first as an instrumented version that records types at virtual/interface call sites and branch counts,
+then at Tier1 with those profiles (guarded devirtualization, hot/cold block layout). Turn PGO off with
+\texttt{DOTNET\_TieredPGO=0} (BDN: \texttt{Job.WithEnvironmentVariables}).}
+\passo{c}{\texttt{[IterationSetup]} disables invocation batching: each iteration then runs the 2 $\mu$s
+body once, so timer overhead and setup noise dominate. The rule is to use it only for benchmarks of
+100 ms or more per invocation. Alternatives: copy from a pristine array inside the benchmark and measure
+the copy as a separate baseline, or make the operation non-destructive.}
+\passo{d}{At Tier1 the class is already initialized, so \texttt{static readonly} values are treated as
+constants: the loop bound becomes the literal 1000, and the JIT may unroll or fold work that the
+production loop, whose bound is a run-time value, cannot. Use \texttt{[Params]} or an instance field
+set in \texttt{[GlobalSetup]}.}
+\resposta{(a) 24 cases, one process each. (b) Tier0 $\to$ (OSR) $\to$ instrumented $\to$ Tier1+PGO;
+\texttt{DOTNET\_TieredPGO=0}. (c) Batching off, timer overhead dominates; avoid it under 100 ms.
+(d) The bound is folded to a constant at Tier1.}
+\refbib{\texttt{rules/01\_measurement.md}, ``Tiered compilation and warm-up'', ``BenchmarkDotNet (BDN)
+model'', pitfalls; \texttt{rules/03\_machine-code-jit.md}, ``Reading tools'' (\texttt{static readonly}).}
+\end{sol}
+
+% ---------------------------------------------------------------- Q10
+\questao{Finding the cache knees in a size sweep (hard).}
+\origem{original exercise on the memory-size sweep, built on \texttt{rules/01\_measurement.md},
+``The memory-size sweep'' (self-check question 7); deck class 01, slide ``Worked example: what shape
+should ns/element have?''; CS:APP 3e \S6.6.1. The data are invented for the exercise.}
+
+A BDN sweep sums an \texttt{int[]} (4 bytes per element, four accumulators) while doubling the working
+set. The CPU's documentation says: L1d 48 KiB per core, L2 1.25 MiB per core, L3 24 MiB shared; the
+clock is pinned at 3.0 GHz. Median ns/element:
+\begin{center}\small
+\begin{tabular}{l*{7}{r}}
+\toprule
+Working set & 16 KiB & 32 KiB & 64 KiB & 128 KiB & 256 KiB & 512 KiB & 1 MiB\\
+ns/element & 0.167 & 0.167 & 0.181 & 0.196 & 0.197 & 0.199 & 0.214\\
+\midrule
+Working set & 2 MiB & 4 MiB & 8 MiB & 16 MiB & 32 MiB & 64 MiB & 128 MiB\\
+ns/element & 0.248 & 0.251 & 0.253 & 0.271 & 0.372 & 0.401 & 0.405\\
+\bottomrule
+\end{tabular}
+\end{center}
+\begin{enumerate}[label=(\alph*)]
+\item Identify the plateaus and the knees, and match each knee to a cache level.
+\item Why do the knees appear at 1--2 MiB and 16--32 MiB, before the nominal 1.25 MiB and 24 MiB
+capacities rather than exactly at them?
+\item Express the L1 plateau as CPE and the DRAM plateau as a bandwidth in GB/s. Which limit sets each?
+\item In the application, this scan over a 64 MiB array takes 40\% of the time. Storing the values as
+\texttt{short} (2 bytes) halves the bytes. Assuming the scan stays bandwidth-bound, what is the expected
+overall speedup?
+\end{enumerate}
+\resolespaco
+\begin{sol}
+\begin{notacao}
+\item $t$: ns/element; $f=3.0$ GHz; CPE $=t\cdot f$; bandwidth $=4\text{ B}/t$.
+\end{notacao}
+\passo{a}{Plateaus: $\approx 0.167$ (16--32 KiB, L1), $\approx 0.196$ (128--512 KiB, L2), $\approx 0.25$
+(2--8 MiB, L3), $\approx 0.40$ (64--128 MiB, DRAM). Knees: between 32 and 64 KiB (L1d = 48 KiB), between
+512 KiB and 2 MiB (L2 = 1.25 MiB), between 16 and 64 MiB (L3 = 24 MiB).}
+\passo{b}{A sweep point is a power of two, and the cache is not available to the array alone: code,
+stack, the runtime's data and other processes occupy lines; the replacement policy is not perfect LRU;
+the L3 is shared and may hold copies of L2 lines (inclusive designs), so its effective capacity for one
+array is lower. The transition is therefore gradual and starts before the nominal size.}
+\passo{c}{L1: CPE $=0.167\times 3.0=0.50$, the two-loads-per-cycle throughput bound. DRAM:
+$4/0.401=9.98$ GB/s, the single-core streaming bandwidth (latency is hidden by the prefetcher, so the
+bound is bytes per second, not latency).}
+\passo{d}{Bandwidth-bound means time $\propto$ bytes, so the scan gets $k=2$; with $\alpha=0.4$:
+$S=1/(0.6+0.4/2)=1.25$.}
+\resposta{(a) Knees at about 48 KiB, 1--2 MiB and 16--32 MiB, matching L1, L2, L3. (b) Shared and
+imperfect caches: the usable capacity is below the nominal one. (c) CPE $0.50$; about 10 GB/s.
+(d) $1.25\times$ overall.}
+\refbib{\texttt{rules/01\_measurement.md}, ``The memory-size sweep''; \texttt{rules/06\_memory-hierarchy.md},
+``Hierarchy''; CS:APP 3e \S6.6.1 (the memory mountain).}
+\end{sol}
+
+\end{document}

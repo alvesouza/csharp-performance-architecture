@@ -1,0 +1,605 @@
+% =============================================================================
+% L07 --- exercise list with answer key, one source file.
+% Preamble and macros follow the MPE list template (econometria-avancada-01-mpe,
+% Listas/lista-L05-book-exercises.tex), plus listings for code.
+%
+% TWO BUILDS (run from Listas/, each twice):
+%   pdflatex -interaction=nonstopmode -halt-on-error lista-L07-data-oriented-layout.tex
+%   pdflatex -interaction=nonstopmode -halt-on-error -jobname=lista-L07-data-oriented-layout-gabarito "\def\buildkey{}\input{lista-L07-data-oriented-layout.tex}"
+% Check: pdffonts on both PDFs -> Type 1 only, uni = yes.
+% Numbers: python Listas/check/L07-check.py ; C#/C programs: Listas/check/L07/
+% =============================================================================
+\documentclass[11pt,a4paper]{article}
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage{lmodern}   % Type 1 vector fonts (replaces PK bitmaps)
+\usepackage{cmap}      % ToUnicode CMap -> copyable text and accents
+\usepackage[english]{babel}
+\usepackage{amsmath,amssymb,amsfonts}
+\usepackage[a4paper,margin=2.2cm]{geometry}
+\usepackage{enumitem}
+\usepackage{fancyhdr}
+\usepackage{comment}
+% One cut file per job: parallel builds in one folder would otherwise share comment.cut and
+% swap solutions. Redefine DefaultCutFileName; overriding CommentCutFile alone is reset by comment.sty.
+\def\DefaultCutFileName{\def\CommentCutFile{\jobname.cut}}
+\usepackage{needspace}
+\usepackage{xcolor}
+\usepackage{microtype}
+\usepackage{booktabs}
+\usepackage{array}
+\usepackage{textcomp}
+\usepackage{listings}
+\usepackage{xurl}
+\usepackage[hidelinks]{hyperref}
+
+% ====================== CONFIGURATION ======================
+\newif\ifsolucoes
+\ifdefined\buildkey\solucoestrue\else\solucoesfalse\fi
+
+\newcommand{\disciplina}{Writing Efficient C\#/.NET by Leveraging Computer Architecture}
+\newcommand{\listatema}{L07 --- Data-oriented layout and value types}
+\newcommand{\espacoresol}{4.5cm}   % height of the solving space in the blank list
+
+% ====================== MACHINERY ======================
+\ifsolucoes\includecomment{sol}\else\excludecomment{sol}\fi
+
+\pagestyle{fancy}\fancyhf{}
+\lhead{\footnotesize\disciplina}
+\rhead{\footnotesize List L07\ifsolucoes{} --- Solutions\fi}
+\cfoot{\footnotesize\thepage}
+\renewcommand{\headrulewidth}{0.3pt}
+\setlength{\headheight}{14pt}
+
+\setlist{topsep=2pt,itemsep=2pt}
+\newcounter{questao}
+\renewcommand{\theequation}{Q\thequestao.\arabic{equation}}
+
+% Question (automatic numbering; resets the equation counter)
+\newcommand{\questao}[1]{\refstepcounter{questao}\setcounter{equation}{0}\medskip\needspace{5\baselineskip}\noindent
+  \textbf{Question \thequestao.}~#1\par}
+% Source line that opens every real exercise
+\newcommand{\fonte}[1]{\par\noindent{\small\textit{Source:} #1}\par\smallskip}
+% Origin line that opens every original exercise (never a book source line)
+\newcommand{\origem}[1]{\par\noindent{\small\sloppy\textit{Origin:} #1\par}\smallskip}
+% What a statement refers to outside itself (figure, table, earlier problem, code)
+\newenvironment{refmaterial}{\par\smallskip\noindent\begingroup\small\textbf{Referenced material.}~}{\endgroup\par\smallskip}
+
+% Notation list that opens a solution
+\newenvironment{notacao}{\par\smallskip\noindent\textbf{Notation.}\begin{itemize}[leftmargin=1.4em,topsep=1pt,itemsep=0pt]\small}{\end{itemize}}
+\allowdisplaybreaks
+
+% Solving space in the blank list
+\newcommand{\resolespaco}{\ifsolucoes\else\par\textit{Solution:}\vspace{\espacoresol}\par\fi}
+
+% Solution step (use inside sol)
+\newcommand{\passo}[2]{\par\smallskip\noindent\textbf{Step --- #1.}~#2}
+\newcommand{\intuicao}[1]{\par\smallskip\noindent\textit{Intuition.}~#1}
+\newcommand{\refbib}[1]{\par\smallskip\noindent{\footnotesize\color{black!60}\textbf{Ref:} #1}}
+\newcommand{\resposta}[1]{\par\smallskip\noindent\textbf{Answer.}~#1}
+
+% Code
+\lstset{basicstyle=\ttfamily\small,columns=fullflexible,keepspaces=true,breaklines=true,
+  upquote=true,showstringspaces=false,frame=single,framerule=0.3pt,rulecolor=\color{black!30},
+  xleftmargin=0.5em,xrightmargin=0.5em,aboveskip=4pt,belowskip=4pt,
+  keywordstyle=\color{blue!55!black}\bfseries,commentstyle=\color{black!55}\itshape}
+\lstdefinelanguage{CSharp}[Sharp]{C}{morekeywords={var,readonly,record,init,nameof,unchecked,checked,stackalloc,ref,in,out,sealed,static,unsafe,fixed,where}}
+\lstdefinelanguage{asm}{morecomment=[l]{;},morecomment=[l]{\#},sensitive=false}
+
+% =============================================================================
+\begin{document}
+\begin{center}
+  {\Large\bfseries \disciplina}\\[2pt]
+  {\large Exercise list: \listatema}\ifsolucoes\\[2pt]\textit{Solutions}\fi
+\end{center}
+\vspace{2pt}
+\sloppy
+\tolerance=2000\emergencystretch=3em
+{\footnotesize\noindent\textbf{Instructions.} Scope: \texttt{rules/07\_data-oriented-layout.md} and the deck
+\texttt{Aula/\allowbreak class-07/\allowbreak class-07-data-oriented-layout.pdf}. Questions 1--5 are real exercises
+from Bryant and O'Hallaron, \textit{Computer Systems: A Programmer's Perspective}, 3rd ed.\ (CS:APP),
+\S3.9 (structure alignment) and Ch.~6 (locality of arrays of structures); their statements are reproduced
+from the book PDF and what they refer to follows in a \emph{Referenced material} block. Fabian's
+\textit{Data-Oriented Design}, Kokosa's \textit{Pro .NET Memory Management} and the other C\# books of
+this unit have no exercises, so Questions 6--10 are original and say so in their \emph{Origin} line.
+\texttt{Listas/check/L07-check.py} asserts every number; \texttt{Listas/check/L07/structs.c} (gcc)
+checks the C layouts and \texttt{Listas/check/L07/Program.cs} (.NET 10) prints the C\# sizes, allocations
+and behaviours quoted in the solutions. Show your steps.\par}
+
+\bigskip
+% ---------------------------------------------------------------- Q1
+\questao{Field offsets, size and alignment of C structures (medium).}
+\fonte{Bryant and O'Hallaron, \textit{CS:APP}, 3rd ed.\ (2015), Ch.~3, \S3.9.3, Practice Problem 3.44,
+printed p.~311 [PDF p.~311]; solution in the book at the chapter end (p.~381). The printed solutions of
+parts A and E contain errors; see the answer.}
+
+For each of the following structure declarations, determine the offset of each field, the total size of
+the structure, and its alignment requirement for x86-64:
+\begin{enumerate}[label=\Alph*.]
+\item \texttt{struct P1 \{ short i; int c; int *j; short *d; \};}
+\item \texttt{struct P2 \{ int i[2]; char c[8]; short s[4]; long *j; \};}
+\item \texttt{struct P3 \{ long w[2]; int *c[2] \};}
+\item \texttt{struct P4 \{ char w[16]; char *c[2] \};}
+\item \texttt{struct P5 \{ struct P4 a[2]; struct P1 t \};}
+\end{enumerate}
+\begin{refmaterial}
+\S3.9.3, p.~309: the x86-64 alignment rule ``is based on the principle that any primitive object of $K$
+bytes must have an address that is a multiple of $K$'': $K=1$: \texttt{char}; $K=2$: \texttt{short};
+$K=4$: \texttt{int}, \texttt{float}; $K=8$: \texttt{long}, \texttt{double}, \texttt{char *}. The compiler
+inserts gaps between fields so that each field satisfies its requirement, and padding at the end so that
+each element of an array of structures does too (p.~310).
+\end{refmaterial}
+\resolespaco
+\begin{sol}
+\begin{notacao}
+\item Offset of a field $=$ the previous end rounded up to the field's $K$; alignment of the struct $=$
+the largest $K$ of its fields; size $=$ the last end rounded up to that alignment.
+\end{notacao}
+\passo{A, P1}{\texttt{i} at 0 (2 bytes); \texttt{c} needs a multiple of 4: offset 4 (2-byte gap);
+\texttt{j} at 8; \texttt{d} at 16; end 24. Size 24, alignment 8.}
+\passo{B, P2}{\texttt{i} 0--7, \texttt{c} 8--15, \texttt{s} 16--23, \texttt{j} 24. Size 32, alignment 8.}
+\passo{C, P3}{\texttt{w} 0--15, \texttt{c} 16--31. Size 32, alignment 8.}
+\passo{D, P4}{\texttt{w} 0--15 (chars need no gap), \texttt{c} 16--31. Size 32, alignment 8.}
+\passo{E, P5}{\texttt{a} is two 32-byte \texttt{P4}s: 0--63; \texttt{t} (a \texttt{P1}, 24 bytes,
+alignment 8) at 64; end 88. Size 88, alignment 8.}
+\resposta{A: 0, 4, 8, 16; 24; 8. B: 0, 8, 16, 24; 32; 8. C: 0, 16; 32; 8. D: 0, 16; 32; 8. E: 0, 64; 88; 8.
+\texttt{structs.c} compiled with gcc prints exactly these values (\texttt{long} spelled \texttt{long long},
+because MinGW on Windows has a 4-byte \texttt{long} while the book's x86-64 Linux has 8). The book's
+printed solution for A (offsets 0, 2, 6, 14, size 16) ignores the alignment of \texttt{c}, \texttt{j},
+\texttt{d}, and its E (\texttt{t} at 24, size 40) uses 12 bytes per \texttt{P4}; B--D agree.}
+\refbib{CS:APP 3e \S3.9.3; \texttt{rules/07\_data-oriented-layout.md}, ``Field layout and alignment'';
+deck class 07, slide ``Alignment and padding (CS:APP 3.9.3)''.}
+\end{sol}
+
+% ---------------------------------------------------------------- Q2
+\questao{Rearranging fields to minimize waste (medium).}
+\fonte{Bryant and O'Hallaron, \textit{CS:APP}, 3rd ed.\ (2015), Ch.~3, \S3.9.3, Practice Problem 3.45,
+printed pp.~311--312 [PDF pp.~311--312]; solution in the book at the chapter end (pp.~381--382). The
+printed answers to A and B contain an error; see the answer.}
+
+Answer the following for the structure declaration
+\begin{lstlisting}[language=C]
+struct {
+    int   *a;
+    float  b;
+    char   c;
+    short  d;
+    long   e;
+    double f;
+    int    g;
+    char  *h;
+} rec;
+\end{lstlisting}
+\begin{enumerate}[label=\Alph*.]
+\item What are the byte offsets of all the fields in the structure?
+\item What is the total size of the structure?
+\item Rearrange the fields of the structure to minimize wasted space, and then show the byte offsets and
+total size for the rearranged structure.
+\end{enumerate}
+\begin{refmaterial}
+The alignment rule of \S3.9.3 quoted in Question 1 ($K$-byte primitives at multiples of $K$; pointers,
+\texttt{long} and \texttt{double} have $K=8$).
+\end{refmaterial}
+\resolespaco
+\begin{sol}
+\begin{notacao}
+\item Sizes: \texttt{a}, \texttt{h}, \texttt{e}, \texttt{f}: 8; \texttt{b}, \texttt{g}: 4; \texttt{d}: 2;
+\texttt{c}: 1. Data bytes: $4\cdot 8+2\cdot 4+2+1=43$.
+\end{notacao}
+\passo{A}{\texttt{a} 0; \texttt{b} 8; \texttt{c} 12; \texttt{d} needs an even offset: 14 (1-byte gap);
+\texttt{e} 16; \texttt{f} 24; \texttt{g} 32; \texttt{h} needs a multiple of 8: 40 (4-byte gap).}
+\passo{B}{End of \texttt{h} $=48$, already a multiple of 8: size 48 (5 bytes of gaps).}
+\passo{C}{Order by decreasing size: \texttt{a} 0, \texttt{h} 8, \texttt{f} 16, \texttt{e} 24,
+\texttt{b} 32, \texttt{g} 36, \texttt{d} 40, \texttt{c} 42; end 43, padded to 48. The 5 wasted bytes move
+to the end; since $43$ data bytes must round up to a multiple of 8, 48 is the minimum.}
+\resposta{A: 0, 8, 12, 14, 16, 24, 32, 40. B: 48 bytes. C: \{a, h, f, e, b, g, d, c\} at 0, 8, 16, 24,
+32, 36, 40, 42, total 48 (gcc prints the same for both orders). The book's printed solution puts
+\texttt{d} at 16 and gets 56 bytes for B; \texttt{d} fits at 14 right after \texttt{c}, so the original
+order already achieves the minimum 48. Its part C (48 bytes) agrees.}
+\intuicao{Sorting fields by decreasing size never adds padding inside the struct; C\# \texttt{class}es get
+this automatically (auto layout), C\# structs keep declaration order (Question 7).}
+\refbib{CS:APP 3e \S3.9.3; \texttt{rules/07\_data-oriented-layout.md}, ``Field layout and alignment''.}
+\end{sol}
+
+% ---------------------------------------------------------------- Q3
+\questao{Spatial locality of three ways to clear an array of structs (basic).}
+\fonte{Bryant and O'Hallaron, \textit{CS:APP}, 3rd ed.\ (2015), Ch.~6, \S6.2.1, Practice Problem 6.8 and
+Figure 6.20, printed p.~645 [PDF p.~645]; solution in the book at the chapter end (p.~699).}
+
+The three functions in Figure 6.20 perform the same operation with varying degrees of spatial locality.
+Rank-order the functions with respect to the spatial locality enjoyed by each. Explain how you arrived at
+your ranking.
+\begin{refmaterial}
+Figure 6.20, ``Code examples for Practice Problem 6.8'':
+\begin{lstlisting}[language=C]
+/* (a) An array of structs */            /* (b) The clear1 function */
+#define N 1000                           void clear1(point *p, int n)
+                                         {
+typedef struct {                             int i, j;
+    int vel[3];
+    int acc[3];                              for (i = 0; i < n; i++) {
+} point;                                         for (j = 0; j < 3; j++)
+                                                     p[i].vel[j] = 0;
+point p[N];                                      for (j = 0; j < 3; j++)
+                                                     p[i].acc[j] = 0;
+                                             }
+                                         }
+
+/* (c) The clear2 function */            /* (d) The clear3 function */
+void clear2(point *p, int n)             void clear3(point *p, int n)
+{                                        {
+    int i, j;                                int i, j;
+
+    for (i = 0; i < n; i++) {                for (j = 0; j < 3; j++) {
+        for (j = 0; j < 3; j++) {                for (i = 0; i < n; i++)
+            p[i].vel[j] = 0;                         p[i].vel[j] = 0;
+            p[i].acc[j] = 0;                     for (i = 0; i < n; i++)
+        }                                            p[i].acc[j] = 0;
+    }                                        }
+}                                        }
+\end{lstlisting}
+\end{refmaterial}
+\resolespaco
+\begin{sol}
+\begin{notacao}
+\item A \texttt{point} is 24 bytes: \texttt{vel[0..2]} at offsets 0, 4, 8; \texttt{acc[0..2]} at 12, 16,
+20. \texttt{p[i]} starts at $24i$.
+\end{notacao}
+\passo{clear1}{Writes offsets 0, 4, 8, 12, 16, 20 of struct $i$, then struct $i+1$: exactly the memory
+order, stride 1 (4 bytes).}
+\passo{clear2}{Visits struct after struct, but inside one struct jumps 0, 12, 4, 16, 8, 20: every write
+lands in the same 24 bytes (one or two lines), so it is close to clear1, but not stride 1.}
+\passo{clear3}{The inner loop runs over $i$: stride 24 bytes through all 1000 structs, six times (one pass
+per field element). Each pass touches every line of the 24 KB array; if the array does not stay in
+cache, each pass re-fetches it.}
+\resposta{clear1 (best, stride 1) $>$ clear2 (in-struct jumps) $>$ clear3 (strided passes across the
+whole array), the book's ranking.}
+\intuicao{clear3 is the access pattern of a column-wise ``system'' over an array of structures; if a loop
+really must process one field across all entities, store that field in its own array (SoA,
+Question 10), and the strided pass becomes stride 1.}
+\refbib{CS:APP 3e \S6.2.1; \texttt{rules/07\_data-oriented-layout.md}, ``AoS vs.\ SoA''; deck class 07,
+slide ``Motivation: how much of each line do you use?''.}
+\end{sol}
+
+% ---------------------------------------------------------------- Q4
+\questao{Two passes, one field each, over an array of structs (medium).}
+\fonte{Bryant and O'Hallaron, \textit{CS:APP}, 3rd ed.\ (2015), Ch.~6, \S6.5, Practice Problem 6.18,
+printed pp.~673--674 [PDF pp.~673--674]; solution in the book at the chapter end (p.~702). The printed
+solution does not match the 3rd-edition numbers; see Step 4.}
+
+The heart of the recent hit game \textit{SimAquarium} is a tight loop that calculates the average position
+of 512 algae. You are evaluating its cache performance on a machine with a 2,048-byte direct-mapped data
+cache with 32-byte blocks ($B=32$). You are given the following definitions:
+\begin{lstlisting}[language=C]
+struct algae_position {
+    int x;
+    int y;
+};
+
+struct algae_position grid[32][32];
+int total_x = 0, total_y = 0;
+int i, j;
+\end{lstlisting}
+You should also assume the following:
+\begin{itemize}
+\item \texttt{sizeof(int) = 4}.
+\item \texttt{grid} begins at memory address 0.
+\item The cache is initially empty.
+\item The only memory accesses are to the entries of the array \texttt{grid}. Variables \texttt{i},
+\texttt{j}, \texttt{total\_x}, and \texttt{total\_y} are stored in registers.
+\end{itemize}
+Determine the cache performance for the following code:
+\begin{lstlisting}[language=C]
+for (i = 31; i >= 0; i--) {
+    for (j = 31; j >= 0; j--) {
+        total_x += grid[i][j].x;
+    }
+}
+
+for (i = 31; i >= 0; i--) {
+    for (j = 31; j >= 0; j--) {
+        total_y += grid[i][j].y;
+    }
+}
+\end{lstlisting}
+\begin{enumerate}[label=\Alph*.]
+\item What is the total number of reads?
+\item What is the total number of reads that miss in the cache?
+\item What is the miss rate?
+\end{enumerate}
+\resolespaco
+\begin{sol}
+\begin{notacao}
+\item A struct is 8 bytes; \texttt{grid} is $1024\cdot 8=8192$ bytes $=256$ blocks; one 32-byte block
+holds \emph{four} structs. The cache has $2048/32=64$ lines: a quarter of the grid.
+\end{notacao}
+\passo{1, A}{Each loop reads 1024 ints: 2048 reads.}
+\passo{2, first loop}{The scan goes through memory in (descending) order. Each block is first touched by
+one \texttt{.x} read (miss) and then three more \texttt{.x} reads in the same block (hits): $1024/4=256$
+misses.}
+\passo{3, second loop}{After the first loop the cache holds only the last 64 blocks read (the lowest
+addresses, rows 0--7). The second loop starts again at the top of the grid, whose blocks were evicted, and
+by the time it reaches rows 0--7 they have been replaced by rows 8--15 that map to the same lines. Again
+256 misses.}
+\passo{4, B and C}{$256+256=512$ misses; miss rate $512/2048=25\%$. The book's printed solution (1,024
+misses, 50\%, ``each 32-byte cache line holds two contiguous \texttt{algae\_position} structures'') is the
+2nd-edition answer, where the same problem had 256 algae, a 1,024-byte cache and 16-byte blocks (two
+8-byte structs per block). With 32-byte blocks a block holds four structs, as the simulator in
+\texttt{L07-check.py} confirms (1536 hits, 512 misses).}
+\resposta{A 2048 reads; B 512 misses; C 25\%.}
+\intuicao{Each pass fetches whole structs but uses half of every byte it brings in: the \texttt{.x} pass
+drags the \texttt{y} fields through the cache and vice versa. Two arrays \texttt{int x[1024], y[1024]}
+(SoA) would make each pass read only what it uses: 128 misses per pass instead of 256.}
+\refbib{CS:APP 3e \S6.5; CS:APP 2nd ed., Practice Problem 6.17 (same problem with 16-byte blocks);
+\texttt{rules/07\_data-oriented-layout.md}, ``AoS vs.\ SoA''.}
+\end{sol}
+
+% ---------------------------------------------------------------- Q5
+\questao{One pass, both fields (basic).}
+\fonte{Bryant and O'Hallaron, \textit{CS:APP}, 3rd ed.\ (2015), Ch.~6, \S6.5, Practice Problem 6.20,
+printed pp.~674--675 [PDF pp.~674--675]; solution in the book at the chapter end (p.~702). The printed
+numbers do not match the 3rd-edition statement; see the answer.}
+
+Given the assumptions of Practice Problem 6.18, determine the cache performance of the following code:
+\begin{lstlisting}[language=C]
+for (i = 31; i >= 0; i--){
+    for (j = 31; j >= 0; j--) {
+        total_x += grid[i][j].x;
+        total_y += grid[i][j].y;
+    }
+}
+\end{lstlisting}
+\begin{enumerate}[label=\Alph*.]
+\item What is the total number of reads?
+\item What is the total number of reads that hit in the cache?
+\item What is the hit rate?
+\item What would the hit rate be if the cache were twice as big?
+\end{enumerate}
+\begin{refmaterial}
+Assumptions of Practice Problem 6.18, as stated in Question 4: a 2,048-byte direct-mapped data cache with
+32-byte blocks; \texttt{struct algae\_position \{ int x; int y; \}}; \texttt{struct algae\_position
+grid[32][32]} beginning at address 0; \texttt{sizeof(int) = 4}; the cache is initially empty; only the
+accesses to \texttt{grid} touch memory (\texttt{i}, \texttt{j}, \texttt{total\_x}, \texttt{total\_y} in
+registers).
+\end{refmaterial}
+\resolespaco
+\begin{sol}
+\passo{1, A}{2 reads per struct, 1024 structs: 2048 reads.}
+\passo{2, B and C}{Stride-1 order: each 32-byte block (four structs, eight reads) is touched once with one
+cold miss and seven hits. Misses $=256$ blocks, hits $=2048-256=1792$, hit rate $1792/2048=87.5\%$.}
+\passo{3, D}{All misses are cold misses (each block is read once, completely, and never again), so a
+bigger cache changes nothing: still 87.5\%.}
+\resposta{A 2048; B 1792 hits; C 87.5\%; D unchanged, 87.5\%. The book's reasoning (only cold misses; D
+unchanged) is right, but its numbers (1,536 hits, 75\%) again assume two structs per block from the
+2nd-edition version; the simulator gives (1792 hits, 256 misses) for both 2048 and 4096 bytes.}
+\intuicao{When the loop uses \emph{every} field of each struct, AoS is already optimal: compare with
+Question 4, where the same data split into two single-field passes doubled the misses.}
+\refbib{CS:APP 3e \S6.5; \texttt{rules/07\_data-oriented-layout.md}, ``AoS vs.\ SoA'' (``AoS is better
+when every access touches all fields'').}
+\end{sol}
+
+% ---------------------------------------------------------------- Q6
+\questao{A particle as a class and as a struct (basic).}
+\origem{original exercise on .NET object layout, built on \texttt{rules/07\_data-oriented-layout.md},
+``Reference-type layout'' and ``Value types'' (self-check question 1); deck class 07, slides ``A
+reference-type object on x64'' and ``Worked example: three particle layouts''; Kokosa 2e ch.~4.}
+
+\begin{lstlisting}[language=CSharp]
+public sealed class ParticleC { public float X, Y, Vx, Vy; }
+public struct       ParticleS { public float X, Y, Vx, Vy; }
+\end{lstlisting}
+On 64-bit .NET:
+\begin{enumerate}[label=(\alph*)]
+\item How many bytes does one \texttt{ParticleC} object occupy on the heap? Draw its layout.
+\item How many bytes do \texttt{new ParticleS[1000]} and \texttt{new ParticleC[1000]} allocate? What does
+the second one \emph{not} include?
+\item How would you check (a) and (b) from C\# without a profiler?
+\item A loop updates \texttt{X += Vx*dt} for all elements. Per element, how many bytes of memory does the
+loop touch in each layout, and how many dependent loads does the class version need?
+\end{enumerate}
+\resolespaco
+\begin{sol}
+\passo{a}{8-byte object header (at offset $-8$ from the reference), 8-byte MethodTable pointer (where the
+reference points), 16 bytes of fields: 32 bytes.}
+\passo{b}{\texttt{ParticleS[1000]}: header 8 + MethodTable 8 + length 8 $=24$, plus $1000\times 16$:
+16{,}024 bytes. \texttt{ParticleC[1000]}: $24+1000\times 8=8{,}024$ bytes of \emph{references}, all null:
+the 1000 objects (another 32{,}000 bytes) are not allocated yet.}
+\passo{c}{\texttt{Unsafe.SizeOf<ParticleS>()} returns 16; \texttt{GC.\allowbreak GetAllocatedBytes\allowbreak ForCurrentThread()}
+before and after many allocations gives bytes per allocation. \texttt{Listas/check/L07/Program.cs}
+(.NET 10, x64) printed: \texttt{SizeOf<ParticleS>() = 16}, 32 bytes per \texttt{ParticleC}, 16024 bytes per
+\texttt{ParticleS[1000]}, 8024 bytes per \texttt{ParticleC[1000]}.}
+\passo{d}{Struct array: the 16 bytes of the element, contiguous, one load per field. Class: the 8-byte
+reference in the array, then the object (fields at offsets 8--23 from the reference, inside a 32-byte object somewhere on the
+heap): two dependent loads (reference, then field), and the 16 header bytes travel through the cache with
+every object. If the objects are scattered, each element can cost a cache miss the prefetcher cannot
+predict.}
+\resposta{(a) 32 bytes. (b) 16{,}024 and 8{,}024 bytes; the latter excludes the objects. (c)
+\texttt{Unsafe.SizeOf} and allocated-bytes counters (observed values above). (d) 16 contiguous bytes vs.\
+8 + 32 bytes with a dependent load.}
+\refbib{\texttt{rules/07\_data-oriented-layout.md}, ``Reference-type layout'', ``Value types'';
+Kokosa 2e ch.~4; \texttt{rules/06\_memory-hierarchy.md}, ``C\# data structures and locality''.}
+\end{sol}
+
+% ---------------------------------------------------------------- Q7
+\questao{Field order and padding in C\# structs (basic).}
+\origem{original exercise on struct layout in C\#, built on \texttt{rules/07\_data-oriented-layout.md},
+``Field layout and alignment'' (self-check question 2) and ``Layout control'' code pattern; deck class 07,
+slide ``[StructLayout]''; CS:APP 3e \S3.9.3.}
+
+\begin{lstlisting}[language=CSharp]
+public struct A { public byte a; public long b; public byte c; public int d; }
+[StructLayout(LayoutKind.Sequential, Pack = 1)]
+public struct WireHeader { public byte Version; public uint Length; }
+\end{lstlisting}
+\begin{enumerate}[label=(\alph*)]
+\item Give the offsets and \texttt{Unsafe.SizeOf<A>()}. Reorder \texttt{A}'s fields to minimize the size;
+give the new size. What is the size of an array of $10^6$ of each?
+\item Do the same for \texttt{\{byte, long, byte\}} versus \texttt{\{long, byte, byte\}}.
+\item What is \texttt{Unsafe.SizeOf<WireHeader>()}, and what does \texttt{Pack = 1} cost?
+\item Why does the C\# compiler not reorder \texttt{A} for you, while it does reorder the fields of a
+class?
+\end{enumerate}
+\resolespaco
+\begin{sol}
+\passo{a}{Sequential layout: \texttt{a} 0, \texttt{b} 8 (7-byte gap), \texttt{c} 16, \texttt{d} 20 (3-byte
+gap), size 24. Ordered by size \texttt{\{long b; int d; byte a; byte c;\}}: 0, 8, 12, 13, end 14, padded
+to 16. $10^6$ elements: 24 MB vs.\ 16 MB (plus the 24-byte array header): a third less memory traffic for
+a scan.}
+\passo{b}{\texttt{\{byte, long, byte\}}: 0, 8, 16, size 24; \texttt{\{long, byte, byte\}}: 0, 8, 9, size
+16.}
+\passo{c}{5 bytes: no padding, so \texttt{Length} sits at offset 1, unaligned. x86-64 tolerates it (an
+access that crosses a cache line is slower); the format matches a wire protocol byte for byte.}
+\passo{d}{Structs default to \texttt{LayoutKind.Sequential} because they are often used for interop
+and their layout must then match the declaration (the guarantee is about the unmanaged layout; for
+structs containing references the runtime may reorder anyway). Classes use auto layout. You can opt in
+with \texttt{[StructLayout(LayoutKind.Auto)]}, or simply order fields by decreasing size.}
+\resposta{(a) 0/8/16/20, 24 bytes; reordered 16 bytes; 24 MB vs.\ 16 MB per million. (b) 24 vs.\ 16.
+(c) 5 bytes, unaligned field. (d) Sequential is the struct default. Observed with \texttt{Unsafe.SizeOf} in
+\texttt{L07/Program.cs} on .NET 10: 24, 16, 24, 16, 5.}
+\refbib{\texttt{rules/07\_data-oriented-layout.md}, ``Field layout and alignment''; Richter 4e ch.~5;
+CS:APP 3e \S3.9.3.}
+\end{sol}
+
+% ---------------------------------------------------------------- Q8
+\questao{Which lines box? Measure it (medium).}
+\origem{original exercise on boxing, built on \texttt{rules/07\_data-oriented-layout.md}, ``Value types'',
+``Avoiding boxing'', ``Struct design rules'' (self-check question 3); deck class 07, slides ``Boxing: the
+hidden allocation'' and ``record struct''; Richter 4e ch.~5.}
+
+For each line, say whether it allocates, and why. \texttt{Compare} is
+\texttt{static int Compare<T>(T x, T y) where T : IComparable<T> => x.CompareTo(y);}
+\begin{lstlisting}[language=CSharp]
+object o = 5;                                   // (1)
+IComparable c = 5;                              // (2)
+int r = Compare(5, 6);                          // (3)
+string s = $"{n}";          // n is an int      // (4)
+struct KeyPlain { public int A, B; }            // (5) dictionary key, lookup d[new KeyPlain(1, 2)]
+readonly record struct KeyRec(int A, int B);    // (6) dictionary key, lookup d[new KeyRec(1, 2)]
+\end{lstlisting}
+Then describe how to measure the bytes allocated per execution of each line in a plain console program.
+\resolespaco
+\begin{sol}
+\passo{1--2}{Both box: converting an \texttt{int} to \texttt{object} or to a non-generic interface
+allocates a heap object (header 8 + MethodTable 8 + 4-byte value, rounded to 24 bytes).}
+\passo{3}{No allocation: the generic method is instantiated for \texttt{int}, and
+\texttt{x.CompareTo(y)} is a constrained call to \texttt{int.CompareTo(int)}, direct and inlinable.}
+\passo{4}{No boxing: since C\# 10 an interpolated string goes through
+\texttt{DefaultInterpolatedStringHandler}, whose generic \texttt{AppendFormatted<T>} formats the
+\texttt{int} without boxing. It does allocate the result string, exactly like \texttt{n.ToString()}.}
+\passo{5}{\texttt{KeyPlain} does not implement \texttt{IEquatable<KeyPlain>}, so
+\texttt{EqualityComparer<KeyPlain>.Default} falls back to \texttt{object.Equals}/\texttt{GetHashCode}:
+the key is boxed for the hash and for the equality test, and the default \texttt{ValueType} methods may
+use reflection. Every lookup allocates.}
+\passo{6}{\texttt{record struct} generates \texttt{IEquatable<KeyRec>}, \texttt{Equals(KeyRec)} and
+\texttt{GetHashCode()}: no boxing, no allocation.}
+\passo{measurement}{Run the line many times (e.g.\ $10^5$) after one warm-up call, read
+\texttt{GC.GetAllocatedBytesForCurrentThread()} before and after, divide by the count. Store the result in
+a static field, so the JIT cannot prove the box unused (since .NET 10 the JIT can stack-allocate boxes
+that do not escape, which would hide the allocation). \texttt{Listas/check/L07/Program.cs} does this and
+printed on .NET 10: (1) 24 B, (2) 24 B, (3) 0 B, (4) 32 B (the string, same as \texttt{n.ToString()} for
+$n=12345$), (5) 72 B per lookup, (6) 0 B. In a benchmark, \texttt{[MemoryDiagnoser]} shows the same as
+the \texttt{Allocated} column.}
+\resposta{(1) and (2) box (24 B); (3) does not; (4) does not box but allocates the string; (5) boxes on
+every lookup (72 B observed); (6) allocates nothing.}
+\refbib{Sections ``Avoiding boxing'' and ``Struct design rules'' of
+\texttt{rules/07\_data-oriented-layout.md}; sections ``Devirtualization'' (constrained calls) and
+``Deabstraction'' of \texttt{rules/03\_machine-code-jit.md}; Richter 4e ch.~5.}
+\end{sol}
+
+% ---------------------------------------------------------------- Q9
+\questao{The hidden copy behind an \texttt{in} parameter (medium).}
+\origem{original exercise on defensive copies, built on \texttt{rules/07\_data-oriented-layout.md},
+``Struct design rules'' (Wagner item 3) and pitfall ``Calling a method on a non-\texttt{readonly} struct
+through an \texttt{in} parameter'' (self-check question 4); deck class 07, slide ``ref''.}
+
+\begin{lstlisting}[language=CSharp]
+public struct Counter
+{
+    private int _n;
+    public void Inc() => _n++;
+    public readonly int N => _n;
+}
+static int BumpIn(in Counter c)   { c.Inc(); return c.N; }
+static int BumpRef(ref Counter c) { c.Inc(); return c.N; }
+
+var counter = new Counter();
+Console.WriteLine($"{BumpIn(in counter)} {counter.N}");
+Console.WriteLine($"{BumpRef(ref counter)} {counter.N}");
+\end{lstlisting}
+\begin{enumerate}[label=(\alph*)]
+\item Predict the two output lines and explain them.
+\item Why is this a performance problem for a 64-byte struct in a hot loop, even when the method does not
+mutate anything?
+\item Give two ways to remove the copy.
+\end{enumerate}
+\resolespaco
+\begin{sol}
+\passo{a}{\texttt{in} passes a read-only reference. \texttt{Inc} is not \texttt{readonly}, so the compiler
+cannot prove it leaves \texttt{c} unchanged: it copies \texttt{c} to a temporary and calls \texttt{Inc}
+on the copy (a \emph{defensive copy}). The original stays 0, and \texttt{N} (a \texttt{readonly} member)
+reads the original: \texttt{0 0}. With \texttt{ref}, \texttt{Inc} mutates the caller's variable:
+\texttt{1 1}. Observed on .NET 10 (\texttt{L07/Program.cs}): \texttt{BumpIn} returned 0 and the counter
+stayed 0; \texttt{BumpRef} returned 1 and the counter became 1.}
+\passo{b}{The copy happens for every call of a non-\texttt{readonly} member on an \texttt{in} parameter or
+a \texttt{readonly} field: 64 bytes copied per call, in a loop that passed by \texttt{in} precisely to avoid
+copying. It is silent: the compiler issues no warning by default (there was none in this build).}
+\passo{c}{Declare the struct \texttt{readonly struct} (then \texttt{Inc} cannot compile, and no member call
+needs a copy), or mark each non-mutating member \texttt{readonly} as \texttt{N} is here. If the method
+must mutate, pass by \texttt{ref}.}
+\resposta{(a) \texttt{0 0} then \texttt{1 1}. (b) A full struct copy per call, invisible in the source.
+(c) \texttt{readonly struct} / \texttt{readonly} members, or \texttt{ref} when mutation is intended.}
+\refbib{\texttt{rules/07\_data-oriented-layout.md}, ``Struct design rules''; Wagner 2e item 3;
+Hejlsberg 4e ch.~11.}
+\end{sol}
+
+% ---------------------------------------------------------------- Q10
+\questao{AoS or SoA? Bytes fetched per useful byte, and mutating in place (hard).}
+\origem{original exercise on data-oriented layout, built on \texttt{rules/07\_data-oriented-layout.md},
+``AoS vs.\ SoA'', ``Data-oriented design'' and pitfalls (self-check questions 5--6); deck class 07, slides
+``AoS vs.\ SoA'', ``Useful-bytes arithmetic for the step'' and ``Updating structs in place''; Fabian,
+\textit{Data-Oriented Design}, ch.~1 and 4.}
+
+A simulation keeps $10^6$ particles with eight \texttt{float} fields
+(\texttt{X, Y, Z, Vx, Vy, Vz, Mass, Age}). The hot loop is \texttt{X += Vx * dt}.
+\begin{enumerate}[label=(\alph*)]
+\item Bytes brought from memory per pass, and bytes fetched per useful byte, for: (i) a \texttt{struct}
+array (AoS), (ii) a \texttt{class} array (objects allocated contiguously), (iii) SoA with one
+\texttt{float[]} per field. Assume 64-byte lines and an array far larger than the caches.
+\item Name one access pattern for which AoS is the better choice.
+\item A colleague converts to \texttt{List<ParticleS>} and writes \texttt{var p = list[i]; p.X += p.Vx *
+dt;}. What happens? \texttt{list[i].X += ...} does not compile; why? Give the correct in-place loop.
+\end{enumerate}
+\resolespaco
+\begin{sol}
+\begin{notacao}
+\item Useful bytes per particle: \texttt{X} and \texttt{Vx}, $2\times 4=8$; total useful $=8$ MB.
+\end{notacao}
+\passo{a (i) AoS}{A struct is 32 bytes, two per line, and every line holds fields of the particles being
+updated: the whole array streams through, $32$ MB, i.e.\ $32/8=4$ bytes fetched per useful byte.}
+\passo{a (ii) class}{The \texttt{ParticleC[]} holds 8-byte references (8 MB), and each object is
+$8+8+32=48$ bytes (header, MethodTable, fields): $8+48=56$ MB, ratio 7, plus a dependent load per element;
+if the objects are not contiguous, the prefetcher cannot help either.}
+\passo{a (iii) SoA}{Only \texttt{X[]} and \texttt{Vx[]} are read: $2\times 4$ MB $=8$ MB, ratio 1, two
+stride-1 streams (and the layout SIMD needs, unit 10). If bandwidth-bound, SoA is up to $4\times$ faster
+than AoS for this loop.}
+\passo{b}{Random access by entity id that touches all (or most) fields of one particle, e.g.\ a collision
+response for one pair: AoS brings the whole particle in one or two lines; SoA would touch eight arrays,
+eight lines.}
+\passo{c}{\texttt{list[i]} returns a \emph{copy} of the struct: \texttt{p.X += ...} changes the local copy
+and the list is unchanged (a silent bug). \texttt{list[i].X += ...} is rejected (error CS1612) because the
+indexer returns a value, not a variable. For an array, \texttt{arr[i].X += ...} works (the element is a
+variable). For a list, take a span over its backing array:}
+\begin{lstlisting}[language=CSharp]
+Span<ParticleS> span = CollectionsMarshal.AsSpan(list);   // no Add/Remove while it is held
+for (int i = 0; i < span.Length; i++) span[i].X += span[i].Vx * dt;
+\end{lstlisting}
+\noindent Observed in \texttt{L07/Program.cs}: after \texttt{var p = arr[0]; p.X = 1;} the element still
+reads 0; after \texttt{arr[0].X = 1} it reads 1; after the span loop both list elements are updated.
+\resposta{(a) AoS 32 MB (4:1), class 56 MB (7:1) with dependent loads, SoA 8 MB (1:1). (b) Whole-entity
+random access. (c) The copy is modified; use \texttt{arr[i].X}, \texttt{ref} locals, or
+\texttt{CollectionsMarshal.AsSpan(list)}.}
+\refbib{\texttt{rules/07\_data-oriented-layout.md}, ``AoS vs.\ SoA'', ``Data-oriented design'',
+pitfalls, ``Code patterns''; Fabian ch.~1, 4, 8.}
+\end{sol}
+
+\end{document}

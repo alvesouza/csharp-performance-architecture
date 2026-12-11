@@ -1,0 +1,361 @@
+Class 06. The Memory Hierarchy and Cache-Friendly Code. A narrated listening version.
+
+High-Performance C sharp through Computer Architecture. A self-study course.
+
+How to listen.
+
+This is the spoken version of class 06, built from the unit rules file for the memory hierarchy and from the class 06 slide deck. Nothing is read as code: loops are described by their order and their stride, and each formula is said in words. Cache sizes are spoken in kilobytes and megabytes; the course writes kibibytes in places, and the arithmetic uses powers of two throughout.
+
+There are nine teaching parts: why memory matters, the hierarchy, locality, cache organisation and lookup, misses and writes with a conflict example, prefetching and the translation lookaside buffer, the memory mountain, C sharp array shapes and loop order, and matrix multiply with tiling and pointer chasing. Then the support parts: pitfalls, a spoken formula sheet, the routines, the reading route, a self-test with pauses, a glossary, and the whole topic in five lines.
+
+A numbers rule: the latencies and sizes quoted are CS:APP's figure 6.39, for an Intel Core i7 Haswell. Your CPU differs. Check its spec sheet, and measure your own in the lab.
+
+Part one. Where this sits, and why memory matters.
+
+The previous classes covered branch prediction, class 05, and the core's compute bounds, class 04. This class is the other half of performance: feeding the core. Caches, lines, sets, prefetching, translation lookaside buffers, and how C sharp array shapes and loop orders map onto them. The next class, class 07, designs data layouts for the cache: value types, and arrays of structures against structures of arrays.
+
+The model-course lectures are CMU 15-213 lecture 9, The Memory Hierarchy, and lecture 10, Cache Memories, covering CS:APP sections 6.1 to 6.7, with the cache lab; Cornell CS 3410, fall 2025, weeks 9 and 10, Caches 1 to 3 and the Cache Simulator assignment; and MIT 6.172 lecture 14, Caching and Cache-Efficient Algorithms, and lecture 15, Cache-Oblivious Algorithms.
+
+The learning goals. Describe the hierarchy, registers, level 1, level 2, level 3 and DRAM, and why it works: locality. Split an address into tag, set index and block offset for a given cache. Classify misses as compulsory, capacity or conflict, and spot power-of-two stride conflicts. Explain hardware prefetching and the reach of the translation lookaside buffer, and why pointer chasing defeats both. Choose between a flat array, a multi-dimensional array and a jagged array, and order loops for stride-1 access. Analyse matrix-multiply loop orders, CS:APP figure 6.45, and apply loop tiling. And reproduce the memory mountain and read its ridges and slopes.
+
+The motivation. Classes 04 and 05 assumed operands were ready. In practice a load can take from a few cycles to hundreds. On CS:APP's Haswell, the level 1 data cache takes 4 cycles, level 2 takes 10, level 3 takes 40 to 75, and a miss served from main memory costs on the order of 200 cycles.
+
+During one DRAM access the core could have issued hundreds of instructions. An out-of-order window cannot hide that if every load misses. The same order-n algorithm, with the same instruction count, can differ in run time by large factors purely through its access pattern; that is CS:APP section 6.6, the memory mountain.
+
+The key idea: performance is either compute-bound, class 04, or memory-bound. Know which one your loop hits before optimising.
+
+Checklist for part one. You should be able to give the Haswell latencies for each level and say why the out-of-order window cannot hide DRAM.
+
+Part two. The hierarchy.
+
+The deck draws a pyramid of levels, from narrow at the top to wide at the bottom, with an arrow down the side labelled larger, slower, cheaper per byte.
+
+Registers at the top.
+
+Then the level 1 data cache: 32 kilobytes, 8-way, 4 cycles.
+
+Then the level 2 unified cache: 256 kilobytes, 8-way, 10 cycles.
+
+Then the level 3 shared cache: 8 megabytes, 16-way, 40 to 75 cycles.
+
+Then DRAM, with a miss penalty of about 200 cycles, as an order of magnitude.
+
+At the bottom, SSD or disk.
+
+Each level caches blocks of the level below. The unit moved between caches is a 64-byte line on current x86-64 cores. Level 1 and level 2 are per core; level 3 is shared by all cores. DRAM is two orders of magnitude slower in latency than level 1; Hennessy and Patterson chapter 2 has the figures.
+
+Checklist for part two. You should be able to recite the four levels with sizes, associativity and latency, and the line size.
+
+Part three. Locality.
+
+Temporal locality: data used now is likely to be used again soon. Accumulators, small tables and the current tile are examples.
+
+Spatial locality: data near a used address is likely to be used soon, meaning the rest of the 64-byte line.
+
+A stride-k pattern touches every k-th element. Stride 1 uses every byte of each line it fetches. A stride-k scan uses one k-th of each line, until k exceeds a line; with a stride at least the line size, it uses one element per line. That is CS:APP section 6.2.
+
+The deck contrasts two loops over an int array. The first sums every element, stride 1, so all 16 ints of each line are used. The second sums every sixteenth element, stride 16, so one int per line is used. The second loop does one sixteenth of the work, but once the array is larger than the cache it can take a similar time, because it still loads every line.
+
+Checklist for part three. You should be able to define temporal and spatial locality, and explain why the stride-16 loop is not sixteen times faster.
+
+Part four. Cache organisation and lookup.
+
+Four point one, the parameters.
+
+CS:APP describes a cache by S, E, B and m. S equals 2 to the s sets. E lines per set, also called ways. B equals 2 to the b bytes per line. m-bit addresses. The capacity C equals S times E times B.
+
+When E is 1, the cache is direct-mapped. When S is 1, it is fully associative. Otherwise it is E-way set-associative.
+
+An address splits into three fields. From the top: the tag, with t bits, where t equals m minus s minus b; then the set index, s bits; then the block offset, b bits, ending at bit zero. The middle bits choose the set, so consecutive lines land in consecutive sets.
+
+The worked example uses the level 1 above: C equals 32 kilobytes, E equals 8, B equals 64 bytes. S equals 32,768 divided by 8 times 64, which is 64. So s equals 6 and b equals 6. Address bits 0 to 5 pick the byte in the line, bits 6 to 11 pick the set, and the rest is the tag.
+
+The rules' self-check adds 48-bit addresses: then t equals 48 minus 6 minus 6, which is 36. The deck's self-check asks about a 48-kilobyte, 12-way cache with 64-byte lines: 49,152 divided by 12 times 64 is again 64 sets, so the index is bits 6 to 11.
+
+Four point two, set-associative lookup.
+
+The deck draws the address split into tag, set i and offset. The set index selects one row of the cache, set i, which holds several ways; each way has a valid bit, a stored tag and 64 bytes of data. The stored tags of all the ways in set i are compared, in parallel, with the address's tag. If one matches and is valid, it is a hit, and the offset selects the bytes within the line. If none matches, it is a miss, and one way of set i is evicted to make room.
+
+Only the E ways of one set are searched, in parallel: fast like direct-mapped, with fewer conflicts. But a line can live only in its set. E plus 1 hot lines that map to one set evict each other, even when the cache is mostly empty.
+
+Checklist for part four. You should be able to compute S, s, b and t for a given geometry, and describe a set-associative lookup from address to hit or miss.
+
+Part five. Misses, writes, and a conflict example.
+
+Five point one, the three Cs.
+
+Compulsory, or cold, misses: the first touch of a line. Reduce them by touching fewer lines, meaning smaller data.
+
+Capacity misses: the working set is larger than the cache. Reduce them by blocking, also called tiling.
+
+Conflict misses: too many hot lines map to one set, although the cache has room. Reduce them by changing strides or padding. They appear with power-of-two strides: rows of 2 to the k bytes map to the same few sets.
+
+Five point two, writes, CS:APP section 6.4.5.
+
+The typical policy is write-back, where a dirty line is written to the next level only on eviction, and write-allocate, where a store miss first loads the line. So writing an array costs a read and a later write of each line. Stores go through a store buffer; the core rarely waits for them, unless the buffer fills.
+
+Five point three, worked example: a power-of-two stride conflict.
+
+Take N equal to 1024 and a float array of N times N elements. One row is 1024 times 4 bytes, which is 4096 bytes. Now walk it column by column: the outer loop over j, the inner loop over i, summing the element at i times N plus j. Consecutive accesses are 4096 bytes apart.
+
+In the 32-kilobyte, 8-way level 1, the set index is address bits 6 to 11. Adding 4096, which is 2 to the 12, does not change bits 0 to 11. So every element of a column maps to the same set.
+
+That set holds 8 lines. Walking down a column, line 9 evicts line 1. So when column j plus 1 needs line 1 again, the same line, the next float, it is gone. Almost every access misses level 1, though the cache is nearly empty.
+
+The fixes: traverse row-wise, which is best; or pad the rows, for example to N plus 16 floats per row, so rows start in different sets. The rules suggest n plus 8 padding for double matrices. The lab tries N equal to 1024 against 1040 for this reason.
+
+Checklist for part five. You should be able to name the three Cs and the fix for each, describe write-back and write-allocate, and explain the 4096-byte column conflict.
+
+Part six. Hardware prefetching and the translation lookaside buffer.
+
+Prefetchers detect sequential and constant-stride streams and fetch lines before they are requested. They turn a latency problem into a bandwidth problem: streaming arrays run near memory bandwidth. They cannot predict the next address of a linked list or a tree, because each node is a dependent load; that is pointer chasing, and linked structures pay the full latency per hop. And they typically do not cross page boundaries freely.
+
+So the prefetcher can help a stride-8 array walk, because the next address is the current one plus a constant, but not a linked-list walk, where the next address is only known once the current load returns.
+
+The translation lookaside buffer, TLB, caches virtual-to-physical page translations. A miss triggers a page walk. The TLB reach equals entries times page size. With 4-kilobyte pages, a large random-access working set misses the TLB as well as the caches. Large strides, one access per page, pay a TLB miss on top of a cache miss. Pages and allocation are class 08's subject.
+
+The rules' self-check: 64 entries of 4-kilobyte pages give a reach of 256 kilobytes. A pattern that exceeds it while still fitting in level 2: touching one line in each of more than 64 different pages, for example a page-sized stride over 100 pages, which needs only 100 lines, 6,400 bytes, of cache.
+
+Checklist for part six. You should be able to say what prefetchers can and cannot follow, define TLB reach, and compute it.
+
+Part seven. The memory mountain.
+
+The deck's C sharp kernel reads a number of longs with a given stride, using two accumulators so the core is never the limit. It sets a limit of the element count minus the stride, then steps i by twice the stride, adding element i to the first accumulator and element i plus stride to the second. A tail loop adds the remaining elements at the stride. It returns the sum of the two accumulators.
+
+The rules' version uses four accumulators to stay memory-bound, not latency-bound: the main loop steps by four strides, feeding elements i, i plus stride, i plus two strides and i plus three strides into four accumulators, with a tail loop and a final sum. Throughput in megabytes per second is the number of elements read, the element count divided by the stride, times 8 bytes, divided by the time. Warm the range once before timing.
+
+Sweep the size from 16 kilobytes to 128 megabytes and the stride from 1 to 12. Throughput is bytes read divided by time.
+
+The deck sketches one slice of the mountain: read throughput against working-set size on a log axis. The stride-1 curve is a descending staircase: highest on the level 1 plateau, dropping to the level 2 plateau, then level 3, then the lowest plateau at DRAM. A dashed curve for a larger stride follows the same staircase but lower at every level, falling furthest at DRAM. The slide labels it schematic, not data. The ridges show temporal locality; the slopes along stride show spatial locality.
+
+Why does throughput drop with stride at a fixed size? Because each fetched line yields fewer useful bytes. Why does stride 1 stay high even in DRAM? Because the prefetcher streams the lines ahead, flattening the stride-1 edge.
+
+Checklist for part seven. You should be able to describe the kernel, the sweep, the throughput formula, and read ridges and slopes.
+
+Part eight. C sharp array shapes and loop order.
+
+Eight point one, array shapes.
+
+The deck draws three layouts. A flat double array of R times C elements, and a multi-dimensional double array of R by C, are both one block: a header followed by the elements, row-major, with element i, j at i times C plus j.
+
+A jagged array, an array of double arrays, is a header followed by references, each pointing to a separately allocated row object somewhere else on the heap, each with its own header.
+
+The flat array is one object, contiguous, with the simplest bounds-check elimination: the default for hot numeric code.
+
+The multi-dimensional array is also contiguous and row-major, but each access checks both dimensions and goes through more general code, and the JIT removes those checks less often than for a flat array. A flattened array indexed with i times n plus j is usually faster.
+
+The jagged array costs one extra dependent load per row, and rows can be anywhere in the heap. Each row is contiguous. It is fine when rows have different lengths, which is the answer to the self-check on when a jagged array is right.
+
+The rules extend the list. A list of class instances holds contiguous references, and each element access is a dependent load to wherever the object lives: pointer chasing. A list of structs, or a struct array, stores the data inline; class 07. Dictionaries and hash sets are random access by design; size them so the hot part fits in cache.
+
+That is why iterating a list of Particle objects, a class, is slower than a Particle struct array, even though both are arrays: the list holds references, and every element costs a load to a separate object.
+
+Eight point two, loop order: follow the layout.
+
+The deck shows three loops over a row-major flat array. The first walks row-wise: for each row i, compute the row start once, then for each column j add the element at row start plus j. Stride 1.
+
+The second walks column-wise: for each column j, for each row i, add the element at i times C plus j. Stride C.
+
+The third takes a span per row, from i times C with length C, and for-eaches over it, so the checks are hoisted out of the inner loop.
+
+The deck draws a six-by-six grid twice: once with arrows along each row, labelled stride 1, and once with arrows down each column, labelled stride C.
+
+The rule: the innermost loop runs over the last, contiguous, index.
+
+Checklist for part eight. You should be able to compare the three array shapes, explain why a list of classes chases pointers, and state the loop-order rule.
+
+Part nine. Matrix multiply, tiling and pointer chasing.
+
+Nine point one, loop order in matrix multiply, CS:APP section 6.6.2.
+
+The ijk order: for each i, for each j, keep a running sum; for each k, add A at i, k times B at k, j; then store the sum into C at i, j. The inner loop walks A along a row and B down a column.
+
+The ikj order: for each i, for each k, read A at i, k once into a local r; then for each j, add r times B at k, j into C at i, j. The inner loop walks B and C along rows. The rules' version takes a span over row i of C and a read-only span over row k of B, so the inner loop is a clean span loop, and C must start zeroed.
+
+CS:APP figure 6.45 classifies the six orders into three classes, for the inner loop, with large n, and cache blocks holding four 8-byte doubles, so a stride-1 stream misses 0.25 times per element.
+
+Class ijk and jik: 2 loads and 0 stores per iteration; misses: A 0.25, B 1, C 0; total 1.25.
+
+Class jki and kji: 2 loads and 1 store; misses: A 1, B 0, C 1; total 2.00.
+
+Class kij and ikj: 2 loads and 1 store; misses: A 0, B 0.25, C 0.25; total 0.50.
+
+The rules state the general form for B-byte lines: a row-wise stream misses 8 over B times per access, and a column-wise stream once per access. So ijk and jik have 1 plus 8 over B; ikj and kij have 16 over B; jki and kji have 2. With B equal 32, the book's assumption, that is 1.25, 0.5 and 2.0. With B equal 64, it is 1.125, 0.25 and 2.0. Same arithmetic, very different speed.
+
+Why is jki the worst? Its inner loop walks both A and C down columns, so both miss on every access, while B is constant. Why is ikj better than ijk although it does a store in the inner loop? Because the store is to a row that streams, so stores cost little, while ijk's column walk over B misses on every iteration.
+
+Nine point two, loop tiling, also called blocking.
+
+The deck's tiled ikj uses a tile edge T of 32, a knob to tune. Three outer loops step ii, kk and jj by T across the matrix. Inside, i runs over its tile, up to the smaller of ii plus T and n; k runs over its tile the same way; read A at i, k into r; compute the row offsets of C at i and B at k once; then j runs over its tile, adding r times the B element into the C element. The rules' version is the same, with the tile size as a parameter to sweep in the lab.
+
+The deck draws matrix B as an eight-by-eight grid of tiles, with one tile shaded: a T by T tile is reused while it is in cache.
+
+Pick T so the three active tiles fit the target cache: 3 times T squared times 8 bytes at most the cache size. For 32 kilobytes, T at most 36. For level 2, larger. For a 1-megabyte level 2, T squared at most about 43,690, so T at most about 209.
+
+The measured best may be smaller than the formula says, because the cache also holds other data and code, the level is shared or not fully usable because of associativity and conflicts, and larger tiles add index arithmetic.
+
+Tiling converts capacity misses into hits by reusing each loaded tile T times. MIT 6.172 lecture 15 goes further: recursive, cache-oblivious versions that split the problem in halves until it fits any cache, with no tuning constant. The rules cite the CS:APP web aside on blocking, MEM colon BLOCKING.
+
+So tiling attacks capacity misses, and padding attacks conflict misses.
+
+Nine point three, pointer chasing: objects all over the heap.
+
+The deck draws four nodes scattered at different places, each linked to the next by an arrow, with the caption: each next is a load whose address depends on the previous load.
+
+Linked lists, trees, lists of class instances and dictionaries of objects all work this way. Every step is a dependent load; the prefetcher cannot guess it, and the out-of-order core cannot overlap it. A cache-missing chain runs at one DRAM latency per element.
+
+Bump allocation often places objects allocated together next to each other, but insertion order, garbage-collector promotion and compaction change that.
+
+The remedy: store the data itself contiguously, as arrays of structs or of fields; class 07.
+
+Nine point four, measuring, from the rules. The hardware counters attribute with cache misses, on Windows, elevated; or on Linux, perf stat with the cache-misses and L1-dcache-load-misses events. Cache sizes come from lscpu on Linux, or CPU-Z, or a CIM query of the processor's L2 and L3 cache sizes in PowerShell on Windows.
+
+Nine point five, the lab brief.
+
+In the lab folder lab-06-memory-hierarchy: part a, reproduce the CS:APP memory mountain in C sharp, sizes times strides, read throughput. Part b, matrix multiply with N equal 1024 in a flattened double array: ijk, ikj and tiled ikj.
+
+The target: ikj with tiling at least five times faster than ijk, and a mountain with distinct level 1, level 2 and level 3 plateaus that you match to your CPU's cache sizes.
+
+Try N equal 1024 and N equal 1040 for ijk, and explain any difference with set conflicts.
+
+Report ratios against ijk and the tile sizes you tried. All numbers come from your machine; record the CPU model and cache sizes.
+
+Checklist for part nine. You should be able to recite the three classes of figure 6.45 for 32-byte and 64-byte lines, derive the jki total, describe tiling and size a tile, explain pointer chasing, and state the lab target.
+
+Support part one. Pitfalls.
+
+The error is benchmarking a working set that fits in level 1 and generalising to production size. The correction: always sweep sizes.
+
+The error is benchmarking with data left hot in cache by global setup when the real workload is cold, or the reverse, without saying which. The correction: state whether you measured warm or cold.
+
+The error is iterating a multi-dimensional array with the first index in the inner loop. The correction: innermost loop over the last index.
+
+The error is power-of-two row lengths and strides, such as 4096 bytes, or 1024 or 4096 doubles per row in a tiled kernel. The correction: pad, for example n plus 8.
+
+The error is multi-dimensional or jagged arrays in hot numeric loops without measuring against a flattened array. The correction: measure.
+
+The error is tiles too large for the target level, tiles chosen for someone else's cache, or tiled code with so much index arithmetic that it becomes compute-bound. The correction: sweep the tile size, and handle the tail when n is not a multiple of T.
+
+The error is replacing a list of classes with a struct array, then storing references inside the struct. The correction: the pointer chasing is back; store the data, not references.
+
+The error is optimising arithmetic in a loop that is memory-bound. The correction: find the bound first.
+
+The error is reading a cache-size knee as exact. The correction: the operating system, code and other data also occupy the caches.
+
+Support part two. Spoken formula sheet.
+
+Formula one, capacity. Pause. C equals S times E times B.
+
+Formula two, the tag width. Pause. t equals m minus s minus b.
+
+Formula three, the worked level 1. Pause. 32,768 divided by 8 times 64 is 64 sets; s is 6, b is 6; bits 0 to 5 offset, 6 to 11 set.
+
+Formula four, stride use. Pause. A stride-k scan uses one k-th of each line, until k exceeds a line.
+
+Formula five, TLB reach. Pause. Entries times page size; 64 times 4 kilobytes is 256 kilobytes.
+
+Formula six, misses per inner iteration for B-byte lines. Pause. ijk: 1 plus 8 over B. ikj: 16 over B. jki: 2.
+
+Formula seven, tile size. Pause. 3 times T squared times 8 bytes at most the cache size; T at most 36 for 32 kilobytes.
+
+Formula eight, mountain throughput. Pause. Elements over stride, times 8 bytes, divided by time.
+
+Support part three. Implementation, described.
+
+Routine one, ijk: three nested loops, the inner one walking B by column. Trap: a power-of-two n adds conflict misses.
+
+Routine two, ikj: hoist A at i, k into a local, then stream rows of B and C with spans. Trap: C must start at zero.
+
+Routine three, tiled ikj: three tile loops, then three inner loops bounded by the smaller of tile end and n. Trap: the tail, and a tile size from someone else's cache.
+
+Routine four, the mountain read: four accumulators, stride steps, a tail, a warm-up pass, and throughput from bytes over time. Trap: measuring the core instead of memory with a single accumulator.
+
+Routine five, row-wise traversal: compute the row offset once, or take a span per row, and loop over the last index innermost.
+
+Support part four. Reading route and exercises.
+
+Core: CS:APP third edition, sections 6.1 to 6.6: Storage Technologies; Locality; The Memory Hierarchy; Cache Memories; Writing Cache-Friendly Code; and The Impact of Caches on Program Performance, including the memory mountain, section 6.6.1, and matrix multiply, section 6.6.2. Plus the web aside on blocking.
+
+Architecture: Hennessy and Patterson, sixth edition, chapter 2, Memory Hierarchy Design, and Appendix B, Review of Memory Hierarchy. Stallings, eighth edition, chapter 4, Cache Memory, and chapter 5, Internal Memory.
+
+Reference: Agner Fog, Optimizing software in C plus plus, section 9, Optimizing memory access; and Optimizing subroutines in assembly language, section 11, Optimizing memory access.
+
+Optional: Drepper, What Every Programmer Should Know About Memory, 2007, a free PDF, not on disk.
+
+Exercises: the lab in Labs, lab-06-memory-hierarchy.
+
+Support part five. Self-test.
+
+Question one. A 32-kilobyte, 8-way cache with 64-byte lines and 48-bit addresses: S, s, b and t? Pause. 64, 6, 6 and 36.
+
+Question two. A 48-kilobyte, 12-way cache with 64-byte lines: how many sets, and which bits index? Pause. 64 sets; bits 6 to 11.
+
+Question three. Why does a column walk over a 1024 by 1024 float matrix thrash a 32-kilobyte, 8-way level 1? Pause. Rows are 4096 bytes apart, so every element of a column maps to the same set, which holds only 8 lines.
+
+Question four. Which miss type does tiling attack, and which does padding attack? Pause. Tiling attacks capacity misses; padding attacks conflict misses.
+
+Question five. Derive the misses per iteration of jki for doubles and 64-byte lines. Pause. A column-wise, 1; C column-wise, 1; B constant, 0; total 2, the worst order.
+
+Question six. Why is ikj better than ijk though it stores in the inner loop? Pause. Its streams are all row-wise, 0.25 misses per iteration with 64-byte lines, against 1.125 for ijk, whose B walk misses every time.
+
+Question seven. Why can the prefetcher help a stride-8 walk but not a linked list? Pause. The stride is a constant it can detect; the next node's address is unknown until the current load returns.
+
+Question eight. Pick a tile size for a 1-megabyte level 2 with doubles. Pause. T at most about 209; the measured best is usually smaller.
+
+Question nine. TLB reach for 64 entries of 4-kilobyte pages, and a pattern that exceeds it while fitting in level 2? Pause. 256 kilobytes; touching one line in each of more than 64 pages.
+
+Question ten. Why is a list of Particle class instances slower than a Particle struct array? Pause. The list stores references, so each element is a dependent load to a separate object; the struct array stores the data inline and contiguous.
+
+Question eleven. When is a jagged array right? Pause. When rows have different lengths; otherwise a flattened array is usually faster.
+
+Support part six. Glossary.
+
+Cache line: the 64-byte unit moved between levels.
+
+Set: a group of lines an address can map to.
+
+Way: one line slot within a set.
+
+Associativity: the number of ways per set.
+
+Tag: the high address bits stored to identify a line.
+
+Block offset: the low address bits that select the byte in a line.
+
+Compulsory miss: a miss on the first touch of a line.
+
+Capacity miss: a miss because the working set exceeds the cache.
+
+Conflict miss: a miss because too many hot lines map to one set.
+
+Write-back: writing a dirty line to the next level only on eviction.
+
+Write-allocate: loading a line on a store miss.
+
+Store buffer: the queue that holds stores until they reach the cache.
+
+Prefetcher: hardware that fetches lines of a detected stream ahead of use.
+
+TLB: the translation lookaside buffer, a cache of page translations.
+
+TLB reach: entries times page size.
+
+Memory mountain: read throughput plotted against working-set size and stride.
+
+Tiling: processing data in blocks that fit in cache to reuse them.
+
+Cache-oblivious algorithm: a recursive algorithm efficient at every cache size without a tuning constant.
+
+Pointer chasing: a chain of loads where each address depends on the previous load.
+
+Support part seven. The whole topic in five lines.
+
+One. Loads range from a few cycles in level 1 to hundreds from DRAM, and caches work because of locality.
+
+Two. An address is tag, set and offset, lines are 64 bytes, and associativity bounds how many hot lines can share a set.
+
+Three. Misses are compulsory, capacity, which tiling attacks, and conflict, which you avoid by shunning power-of-two strides and padding.
+
+Four. Prefetchers love streams and hate pointer chasing, and TLB reach limits large random working sets.
+
+Five. In C sharp, use flattened arrays, stride-1 inner loops, loop orders like ikj, and tiling, and measure.

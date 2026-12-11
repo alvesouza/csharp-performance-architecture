@@ -1,0 +1,259 @@
+Class 14. Whole-program performance: linking, startup, AOT and profiling. The capstone. A narrated script for listening.
+
+How to listen.
+
+This is the listening version of class 14, the last class of the course on efficient C sharp and dot net through computer architecture. It carries the content of the slides and the unit rules file. Formulas are spoken in words. Code and commands are never read aloud: you hear what each routine or tool does, step by step, and the trap that breaks it. Tables become spoken lists.
+
+There are seven teaching parts: linking and the three paths from C sharp to machine code; tiered compilation, Dynamic PGO, and the deployment modes compared; Native AOT in practice, trimming and code size; measuring startup honestly; sampling profilers and flame graphs; the tool chain and choosing what to fix; and the capstone method, the course in one table, and the worked log aggregator, with the lab. Then come pitfalls, a spoken formula sheet, the implementation patterns, the reading route, a self-test with pauses, a glossary, and the whole topic in five lines.
+
+The course rule, now at whole-program scale: one change at a time, a written prediction, and a ratio against a runnable baseline, reported with the CPU model, operating system, runtime version and deployment mode.
+
+Part one. Where this sits, linking, and three paths to machine code.
+
+Class 13 was the operating system, I O and async. This is the last class: from micro-kernels to whole programs — how code gets loaded and compiled, how sampling profilers see a program, and a method for the capstone, which applies classes 04 to 13 to one realistic tool.
+
+Model courses: Carnegie Mellon 15-213 lecture 7, Linking, which is CS APP chapter 7; MIT 6.172 lecture 10, Measurement and Timing, and lectures 19 to 22, the whole-program tuning projects Leiserchess, Tuning a TSP Algorithm, and Graph Optimization; and CS APP section 5.14, Identifying and Eliminating Performance Bottlenecks.
+
+By the end you can describe what happens between dotnet run and the first line of main, for the JIT, ReadyToRun and Native AOT; choose a deployment mode by startup, steady-state speed, size and compatibility; make a program Native-AOT and trimming compatible; explain how a sampling profiler works and read a flame graph; use dotnet-counters, dotnet-trace, PerfView and Linux perf in the right order; and run the profile, hypothesize, change, re-measure loop and document it.
+
+Linking, CS APP chapter 7. The linker resolves each symbol reference to one definition and relocates code and data to their final addresses. Static linking copies library code into the executable, and dead-code elimination drops unreferenced sections. Dynamic linking defers that to load or run time, through position-independent code, the global offset table, and procedure linkage table stubs with lazy binding: the first call goes through the resolver, and later calls jump directly. The loader maps the segments and starts at the entry point.
+
+Three paths from C sharp to running code. Roslyn compiles C sharp source into an IL assembly, a dll. From there, three branches. First, the JIT at run time: tier0, then tier1 with PGO. Second, ReadyToRun: precompiled code stored in the dll, with the JIT recompiling hot methods. Third, Native AOT: the ILC compiler compiles everything at publish time and links the runtime into one native executable.
+
+Native programs link at build time, statically, or at load time, dynamically. Dot net JIT programs link late: assemblies, types and methods are loaded and compiled on first use, and that work is startup time. Each method starts as a stub, the precode, that triggers the JIT on first call and is then back-patched to the compiled code — lazy binding for code generation. Startup costs are assembly loading, type loading, and JIT time for every method touched. Native AOT moves all of it to publish time: no JIT at run time, so nothing to warm up — and nothing to re-optimize later.
+
+The mapping, as a self-check: static linking corresponds to Native AOT; dynamic linking with lazy binding corresponds to the JIT's method stubs, back-patched on first call; and relocation corresponds to ReadyToRun's fix-ups of indirection cells at run time.
+
+Checklist for part one. Define symbol resolution and relocation. Explain lazy binding. Map the three native concepts onto the three dot net paths.
+
+Part two. Tiered compilation, Dynamic PGO, and the deployment modes. A recap of class 03.
+
+Three boxes. Tier0: quick, unoptimized, instrumented. Then call counts, and for loops on-stack replacement, OSR. When hot: tier1, optimized with the observed types and branches.
+
+Startup is fast because most methods never leave tier0. With Dynamic PGO, the default since dot net 8, hot tier0 code is first instrumented to record the types at virtual and interface call sites, branch frequencies and more. Tier1 then uses that profile for guarded devirtualization, inlining, and hot and cold block layout. So steady state can beat static compilation that has no profile. Benchmarks must run past warm-up; BenchmarkDotNet does this for you. Knobs for experiments: tiered PGO, tiered compilation, quick JIT for loops, and ReadyToRun set to zero to ignore precompiled code.
+
+The key idea: JIT gives a slower start and an adaptive peak. AOT gives an instant start and a static peak. Which wins depends on how long the process lives and what it does — measure both.
+
+ReadyToRun, from the Book of the Runtime's overview: precompiled native code stored in the IL assembly, version-resilient through indirection cells fixed up at run time. Startup improves, with less JIT. Hot methods are still re-jitted at tier1 with PGO, so steady state stays at JIT quality. The files are larger.
+
+The three deployment modes compared, in five dimensions.
+
+Startup: the JIT does JIT work on first calls; ReadyToRun does less JIT work; Native AOT does no JIT at all.
+
+Steady state: the JIT has tiers and Dynamic PGO; ReadyToRun's JIT recompiles hot code; Native AOT has static code with no runtime PGO.
+
+What you deploy: the JIT needs IL plus a runtime, shared or self-contained; ReadyToRun ships larger IL files; Native AOT ships one native file per operating system and CPU.
+
+Restrictions: none for the JIT; none for ReadyToRun; Native AOT allows no runtime code generation and imposes trimming rules.
+
+The switch: none for the JIT, which is the default; the publish-ReadyToRun property; or the publish-AOT property.
+
+Typical fits: AOT for command-line tools, serverless functions, and containers that scale from zero; the JIT for long-running services where peak throughput dominates; ReadyToRun as a middle ground. "Typical" is a hypothesis — the lab measures startup time, working set and throughput for your program.
+
+Checklist for part two. Say what Dynamic PGO records at tier0 and which tier1 optimizations depend on it. Explain why an AOT build can start faster but run its hot loop slower. Compare the three modes in the five dimensions.
+
+Part three. Native AOT in practice, trimming, and code size.
+
+In the project file, set publish-AOT to true. Then publish in Release for a runtime identifier, such as linux-x64 or win-x64. The build machine needs the platform's native toolchain, a linker, and you get one binary per operating system and architecture. The rules file adds invariant globalization, and is-AOT-compatible, which turns on the trim and AOT analyzers.
+
+Native AOT compiles the whole program plus the runtime ahead of time and statically links them into one native executable, after trimming away unreachable code. Benefits: fast startup, a smaller working set, no JIT at run time, and a single file. Limits: no runtime code generation, so no reflection emit and no dynamic assembly loading; reflection only on what the trimmer can see or is annotated; no Dynamic PGO, because the code is fixed at publish time, so steady-state throughput can be lower than the JIT with PGO; one build per operating system and architecture; and a native toolchain required.
+
+Analyzer warnings flag the problems: IL2026, for code that requires unreferenced code, and IL3050, for code that requires dynamic code. Fix every one; each is a possible run-time failure. Suppressing them instead is a pitfall — reflection-based JSON serialization can silently lose members after trimming.
+
+Use source generators. For JSON: a partial class deriving from the JSON serializer context, marked serializable for your record type, so the JSON code is generated at build time; then deserialize with the context's generated type information. The rules file's example deserializes a log-entry record — timestamp, level, message, and duration in milliseconds — straight from a span of UTF-8 bytes. The generated-regex attribute replaces runtime regex compilation, the library-import attribute replaces runtime interop marshalling, and configuration binding has its own generator. Three things that break under trimming and AOT, with their fixes: reflection-based JSON, fixed by the serializer-context generator; runtime-compiled regular expressions, fixed by generated regex; and P Invoke marshalling generated at run time, fixed by library import.
+
+Trimming removes code the compiler can prove unreachable. Reflection hides reachability, hence the warnings and the dynamically-accessed-members annotations. Set is-AOT-compatible to true in libraries to get the analyzers early.
+
+Code size matters at run time too. Hot code that does not fit the L1 instruction cache, the micro-op cache, or the instruction TLB stalls the front end, as in class 04, even though each method looks fast alone; Bakhvalov's Top-Down analysis calls this front-end bound. Sources of size: aggressive inlining everywhere; large generic instantiations over many value types, because each value type gets its own specialized copy while reference types share one canonical copy; unrolling; and big switch-generated code. Hot and cold splitting, from PGO, and keeping rarely taken paths, such as throw helpers, out of hot methods help the instruction cache.
+
+The key idea: smaller binaries start faster, with less to map and page in, and when the hot loop is compact they run faster too. Check both with the profiler, not by assumption.
+
+Checklist for part three. List the AOT benefits and limits. Name the two warnings. Name three things that break under trimming and the generator that fixes each. Explain how code size causes front-end stalls.
+
+Part four. Measuring startup honestly.
+
+Define the end point: time to first useful output, the first line printed or the first HTTP response, not "process exited". Also record peak working set and binary size.
+
+Control the noise: many runs, reporting the median and the spread. Cold versus warm: after a reboot or a file-cache flush, the binary comes from disk; after that, from the page cache, as class 13 showed. Say which. Measuring startup once is a pitfall.
+
+The slide's sketch, a shape only and not data: three bars on a time axis. Each starts with the same short grey stretch; then the JIT bar has the longest stretch of load and compile before first output, ReadyToRun a shorter one, and AOT the shortest.
+
+Lab tools: an external runner that launches the process repeatedly and times it, such as hyperfine, or measure-command in PowerShell, plus the process's own timestamp at first output. The rules file's in-process measurement: subtract the current process's start time from the current time, and write to standard error the milliseconds elapsed when main was entered and the working set in mebibytes.
+
+Checklist for part four. Define the end point. Name the two noise controls. Say why cold and warm must be reported.
+
+Part five. Sampling profilers and flame graphs.
+
+The four steps of a sampling profiler. A timer or PMU interrupt fires every N events. It records the instruction pointer and the call stack of the running thread. The stacks are aggregated into a count per function and per path. The result is shown as a flame graph, or as top-down and bottom-up views.
+
+A function's share of samples estimates its share of CPU time. The error shrinks with more samples: this is statistics, not exact counts; beware skid, where the sample lands a few instructions late, and inlined frames, which vanish into their callers. The overhead is low and roughly independent of how many calls happen, because the cost is per sample, per timer tick, not per call — unlike instrumentation. The profiler must map addresses to names; for JIT code it needs runtime help, the EventPipe rundown, or the perf-map-enabled environment setting for Linux perf. Without it, perf shows anonymous JIT frames and PerfView shows question marks.
+
+PMU counters — cycles, instructions, cache misses, branch misses — tell you why a hot function is slow: for example, instructions per cycle, or misses per thousand instructions. Get them through perf stat, or BenchmarkDotNet's hardware-counters attribute on Windows as administrator.
+
+CPU sampling only sees threads that run. Time spent waiting, on I O or locks, needs a thread-time or wall-clock view. So a service with low CPU and high latency calls for the thread-pool counters and a thread-time view first, not a CPU flame graph.
+
+Exclusive time is the samples in the function itself. Inclusive time includes its callees.
+
+Reading the illustrative flame graph, from the bottom. Main spans the whole width. Above it, process-file takes about two thirds of the width and write-report the rest. Above process-file, parse-line on the left and aggregate on the right. Above parse-line, string split, the widest top-level piece, and integer parse. Above aggregate, the dictionary. And above string split, a GC allocation frame.
+
+The rules. Width is the share of samples, time on CPU, which is inclusive time; height is stack depth; the left-to-right order is alphabetical or arbitrary, not time. Reading the x-axis as time is a pitfall. Look for wide plateaus: a frame whose own width is large with little above it does the work itself — that exposed width is its exclusive time. Allocation frames, GC alloc helpers, under parsing code point back to classes 08 and 09. Wide dictionary frames point to hashing and cache misses, class 06.
+
+Checklist for part five. Recite the four steps. Explain why overhead does not depend on call count. Define inclusive and exclusive time and how each appears. Say what width and horizontal order mean.
+
+Part six. The tool chain, and choosing what to fix.
+
+The tools in the order you use them. One: triage, live, with dotnet-counters monitoring the System Runtime counters of the process — on the slide it is called LogAgg — for CPU, GC, allocation rate, thread pool and exceptions. Two: CPU samples, cross-platform through EventPipe, with dotnet-trace collecting the dotnet-sampled-thread-time profile into a nettrace file, then converting it to the Speedscope format to view as a flame graph. Three: on Linux, kernel and native frames and PMU counters, with perf-map enabled: perf stat for cycles, instructions, cache misses and branch misses on the process, and perf record with call graphs. The rules file samples at 999 hertz with call graphs, then runs perf script into a file to feed a flame-graph tool.
+
+On Windows, PerfView collects ETW events and opens nettrace files too, with the CPU Stacks, GCStats and JITStats views; Watson chapter 8 explains the ETW events. PerfView's GC-collect-only mode makes a low-overhead GC-only trace, and its thread-time mode records CPU plus blocked time. Dotnet-trace's collect-linux command, with dot net 10 or later on Linux kernel 6.4 or later, records through perf events; see the Microsoft Learn page for options.
+
+Profile a Release build with a realistic input size. A 1-megabyte input profiles startup, not your algorithm. A run so short that tier0 code and JIT time dominate the samples is a pitfall; check that tier1 code was sampled, for example in the JIT statistics.
+
+Profiler and benchmark do different jobs. The profiler is macro: the whole program, real input, real I O. It answers where time and allocations go. It is statistical, with some overhead, and not for small differences. BenchmarkDotNet is micro: one method, controlled input, many iterations. It answers how much faster variant B is than A, with ratios, confidence intervals, bytes per operation and disassembly.
+
+The loop: profile, to find the hotspot; hypothesis, about which unit of the course applies; change one thing, with a micro-benchmark; re-measure end to end; then keep or revert, and go to the next hotspot.
+
+Choosing what to fix, CS APP 5.14, with Amdahl's law. Speeding up a part that takes fraction alpha of the time by a factor k gives an overall speedup S equal to 1 divided by the quantity 1 minus alpha, plus alpha divided by k. A 10 times win on 10 per cent of the runtime: 1 divided by 0.9 plus 0.01, which is 1 divided by 0.91, at most about 1.1 times overall. And if a profile shows 40 per cent of samples in JSON parsing, making parsing infinitely fast gives at most 1 divided by 0.6, about 1.67 times. Profile the whole program first, then micro-benchmark the hot spot in isolation, then confirm end to end.
+
+Checklist for part six. Recite the tool order. Separate the profiler's job from the benchmark's. State Amdahl's law for a part, and compute the two examples.
+
+Part seven. The capstone.
+
+From hotspot to technique: the course in one table. Nine rows, each a symptom, its class, and the technique.
+
+A tight loop with low instructions per cycle and a long dependency chain: class 04, multiple accumulators, hoisting, bounds-check-free loops.
+
+A high branch-miss rate on a data-dependent if: class 05, branch-free selection, or sort and partition first.
+
+A high cache-miss rate and pointer chasing: classes 06 and 07, flat arrays, struct layout, structure of arrays, tiling.
+
+Wide GC alloc helpers and a high allocation rate: class 08, spans, pooling, stack allocation, parse in place.
+
+High per cent of time in GC and gen2 collections: class 09, lifetimes, large object heap avoidance, the collector flavour.
+
+Byte or character scanning loops: class 10, the vectorized library, the 256-bit vector type.
+
+Parallel code that scales poorly: classes 11 and 12, remove sharing, padding, per-thread merge.
+
+Low CPU, high latency, a growing pool queue: class 13, async all the way, pipelines.
+
+Slow start in a short-lived process: class 14, ReadyToRun or Native AOT, trimming.
+
+The worked walk-through: a JSON log aggregator. The input is about 1 gigabyte of JSON lines; the output is the request count and bytes per endpoint and status pair. Six steps.
+
+One, naive: read all lines of the file, deserialize each line with the JSON serializer, and group with LINQ. Profile it, and write down the top three frames.
+
+Two, stream: read with a large buffer or pipelines, with no whole-file array, from classes 08 and 13.
+
+Three, parse in place: a UTF-8 JSON reader over the line bytes, comparing property names with UTF-8 literals such as status, with no strings per field.
+
+Four, aggregate without allocation: a dictionary keyed by a small struct; for string keys, look up with spans through the dictionary's alternate lookup over read-only spans of characters, from dot net 9.
+
+Five, parallelize: split the file into chunks at line boundaries, one aggregate per worker, merged once, from class 11.
+
+Six, ship: publish with the JIT and with Native AOT, and compare startup, working set and throughput.
+
+Before each step, say which counter or frame should change, and by roughly what share. After, check whether it did. The rules file gives an example prediction: removing the per-line split should cut allocations, and with them most of the GC time.
+
+The code sketch for step three, parsing one line in place. The routine takes a read-only span of UTF-8 bytes, the line, and outputs a status and a byte count, both starting at zero. Create a UTF-8 JSON reader over the line. While the reader reads a token: skip anything that is not a property name. If the property name equals the UTF-8 literal status, read the next token and get it as a 32-bit integer. Otherwise, if it equals bytes, read the next token and get it as a 64-bit integer. At the end, return whether the status is non-zero.
+
+The UTF-8 JSON reader is a ref struct over the bytes: no strings, no objects per line. The lines come from a pooled buffer, split with a vectorized index-of the newline byte. Malformed lines must be counted and skipped, not crash the run: wrap the parse and keep a counter, because the reader throws a JSON exception on invalid JSON.
+
+The capstone discipline. One hypothesis per change, a written prediction, the measurement, and the verdict. Keep the baseline runnable for the whole project. Report end-to-end throughput, startup, peak working set, and per cent of time in GC side by side, with the CPU model, operating system, runtime version and deployment mode. The capstone grade is the method, not the speedup: a measured, explained 2 times beats an unexplained 5 times.
+
+The lab: lab 14 under Labs. Take a realistic tool, such as the JSON log aggregator over about 1 gigabyte. Apply profile, hypothesize, change, re-measure, using techniques from classes 04 to 13. Publish it with the JIT and with Native AOT. Targets: at least 3 times the end-to-end throughput of the naive version; and Native AOT startup at most one third of JIT startup, with a lower working set. Deliverable: a written report with one section per change — hypothesis, evidence before, the change, evidence after, kept or reverted — before and after flame graphs, and a final table with CPU model, operating system, input size and cache state.
+
+Checklist for part seven. Match a symptom to its class and technique. Recite the six aggregator steps. Describe the in-place line parser. State the lab targets and the report's sections.
+
+Pitfalls. The error, then the correction.
+
+The error is optimizing from a micro-benchmark without a whole-program profile. The hot spot moved, or was never hot. The correction: profile first.
+
+The error is profiling a Debug build, or a run so short that tier0 and JIT time dominate. The correction: Release, realistic input, long enough.
+
+The error is reading a flame graph's x-axis as time. The correction: width is share of samples; order is arbitrary.
+
+The error is reading a CPU flame graph for a program that mostly waits. The correction: thread-time or wall-clock views.
+
+The error is missing symbols. The correction: perf map for Linux perf, symbol resolution in PerfView.
+
+The error is turning on Native AOT and expecting higher steady-state throughput. The correction: expect better startup and memory; peak throughput may not improve.
+
+The error is suppressing trim and AOT warnings because it works on my machine. The correction: fix them with generators and annotations.
+
+The error is measuring startup once, or comparing JIT and AOT on a 50-millisecond run and generalizing to a 10-hour service, or the reverse. The correction: many runs, cold and warm stated, a workload of the right lifetime.
+
+The error is changing several things at once. The correction: one change, so it can be credited or blamed.
+
+The error is reporting absolute times without CPU model, input size and cache state, or keeping a clever change that does not move the end-to-end number. The correction: ratios with context, and revert what does not help.
+
+Spoken formula sheet. Pause after each name, say it, then hear it.
+
+One, Amdahl for a part. Pause. S equals 1 divided by the quantity 1 minus alpha, plus alpha divided by k.
+
+Two, the 10 per cent case. Pause. 10 times faster on 10 per cent gives at most about 1.1 times.
+
+Three, the infinite case. Pause. S is at most 1 divided by 1 minus alpha; 40 per cent gives about 1.67.
+
+Four, the tiers. Pause. Tier0 quick and instrumented; call counts or OSR; tier1 with PGO.
+
+Five, the three paths. Pause. JIT, ReadyToRun, Native AOT.
+
+Six, the flame graph. Pause. Width is share of samples, height is stack depth, order is not time.
+
+Seven, the loop. Pause. Profile, hypothesis, one change, re-measure end to end, keep or revert.
+
+Eight, the lab targets. Pause. At least 3 times end-to-end throughput; AOT startup at most one third of JIT, with lower working set.
+
+Implementation. The rules-file patterns as orders of operations.
+
+Routine one, deployment variants, each measured separately: publish with publish-AOT for a native executable; publish with publish-ReadyToRun, still JIT and PGO at run time; and run the JIT build with tiered PGO set to zero for comparison. The trap: comparing variants built from different code.
+
+Routine two, reflection-free JSON: the log-entry record, a serializer context generated for it, and a parse-line helper deserializing from UTF-8 bytes with the generated type information. The trap: reflection-based deserialization, which trimming breaks silently.
+
+Routine three, the profiling commands of part six. The trap: forgetting the perf map, which leaves JIT frames nameless.
+
+Routine four, the in-process startup measurement of part four, complemented by external wall-clock runs. The trap: trusting a single run.
+
+Reading route. Addresses only.
+
+Bryant and O'Hallaron, CS APP third edition, chapter 7, Linking, the whole chapter, and section 5.14, Identifying and Eliminating Performance Bottlenecks. Richter, CLR via C sharp fourth edition, chapter 1, The CLR's Execution Model, and chapter 2, Building, Packaging, Deploying, and Administering Applications and Types. Watson, Writing High-Performance dot net Code second edition, chapter 3, JIT Compilation, and chapter 8, ETW Events. Microsoft Learn: Native AOT deployment, dotnet-trace, and dotnet-counters. The PerfView repository on GitHub. The Book of the Runtime's ReadyToRun overview. Stephen Toub, Performance Improvements in dot net 10 and in dot net 11. Bakhvalov, Performance Analysis and Tuning on Modern CPUs, second edition, the profiling chapters — a free PDF, not in the Livros folder, chapter numbers still to confirm. Practice: lab 14, the capstone.
+
+Self-test. Stop at each pause and answer aloud.
+
+Question one. What startup work does Native AOT move to publish time? Pause. Assembly and type loading work, and JIT compilation of every method touched.
+
+Question two. Why can a long-running JIT service outperform the same code under Native AOT? Pause. Tier1 with Dynamic PGO uses observed types and branches for devirtualization, inlining and layout; AOT code is fixed at publish time.
+
+Question three. What does Dynamic PGO record, and what depends on it? Pause. Types at virtual and interface call sites and branch frequencies; guarded devirtualization, inlining, hot and cold layout.
+
+Question four. Name two library features that break under AOT and their replacements. Pause. Reflection-based JSON, replaced by a serializer context; runtime regex compilation, replaced by generated regex; also reflection emit and dynamic loading, which have no replacement.
+
+Question five. Why is a sampling profiler's overhead roughly independent of the number of calls? Pause. It pays per sample, per timer tick, not per call.
+
+Question six. Inclusive versus exclusive time, and width and order in a flame graph? Pause. Inclusive includes callees and is a frame's width; exclusive is the frame's own exposed width. Horizontal order is alphabetical or arbitrary, not time.
+
+Question seven. 40 per cent of samples in JSON parsing: the best end-to-end speedup? Pause. 1 divided by 0.6, about 1.67 times.
+
+Question eight. Low CPU and high latency: what do you open first? Pause. The thread-pool counters and a thread-time view, because a CPU flame graph cannot see waiting.
+
+Question nine. Why must a profile come from a Release build that ran long enough? Pause. Debug and tier0 code are not what runs in production; check that tier1 code was sampled.
+
+Question ten. A change gave 3 times in the micro-benchmark but 5 per cent end to end. Two explanations, and the measurement that separates them? Pause. The method was a small share of the total, an Amdahl limit; or the benchmark's conditions, warm cache and small input, differ from the real run. A whole-program profile before and after shows the method's share and whether it shrank.
+
+Question eleven. Pick one row of the course table and design the confirming experiment. Pause. For example, a high branch-miss rate: measure branch misses with perf stat, apply branch-free selection, and confirm that misses and time drop together against the baseline.
+
+Glossary.
+
+Linker: the tool that resolves symbols and relocates code. Relocation: patching addresses to their final values. Lazy binding: resolving a call on its first use. Precode: the dot net method stub that triggers the JIT. Tier0: quick unoptimized code. Tier1: optimized code. OSR: on-stack replacement for hot loops. Dynamic PGO: profile-guided optimization from tier0 instrumentation. Guarded devirtualization: a type check plus a direct call. ReadyToRun: precompiled code inside an IL assembly. Native AOT: whole-program ahead-of-time compilation into one native file. Trimming: removing unreachable code. Source generator: build-time code that replaces runtime reflection. Front-end bound: stalled because instructions cannot be fetched or decoded fast enough. Sampling profiler: a tool that records stacks on periodic interrupts. PMU: the performance monitoring unit with hardware counters. Exclusive time: samples in a function itself. Inclusive time: samples including callees. Flame graph: stacked frames whose width is share of samples. Thread-time view: a profile that includes waiting. Perf map: the file that names JIT frames for Linux perf.
+
+The whole topic in five lines.
+
+One. JIT, ReadyToRun and Native AOT trade startup, peak speed, size and flexibility; measure for your process lifetime.
+
+Two. Sampling profilers estimate where CPU time goes; PMU counters say why; thread-time views cover waiting.
+
+Three. The method is profile, hypothesis, one change, re-measure; keep only what moves the end-to-end number.
+
+Four. Every technique in this course is a consequence of the hardware: pipelines, caches, pages, lanes, cores, devices.
+
+Five. Report ratios against a baseline, with the CPU model, never a bare number. The capstone report is your proof that you can do this on code you did not write.

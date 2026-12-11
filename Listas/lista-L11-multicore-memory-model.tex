@@ -1,0 +1,831 @@
+% =============================================================================
+% L11 --- Multicore, coherence and the .NET memory model: exercise list with answer key (one source, two PDFs).
+%   List:       pdflatex -interaction=nonstopmode -halt-on-error lista-L11-multicore-memory-model.tex            (2x)
+%   Answer key: pdflatex -interaction=nonstopmode -halt-on-error -jobname=lista-L11-multicore-memory-model-gabarito "\def\buildkey{}\input{lista-L11-multicore-memory-model.tex}"  (2x)
+% Numbers: python Listas/check/L11-check.py ; programs: Listas/check/L11/ (dotnet run -c Release).
+% =============================================================================
+\documentclass[11pt,a4paper]{article}
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage{lmodern}   % Type 1 vector fonts (replaces PK bitmaps)
+\usepackage{cmap}      % ToUnicode CMap -> copyable text and accents
+\usepackage[english]{babel}
+\usepackage{amsmath,amssymb,amsfonts}
+\usepackage[a4paper,margin=2.2cm]{geometry}
+\usepackage{enumitem}
+\usepackage{fancyhdr}
+\usepackage{comment}
+% One cut file per job: parallel builds in one folder would otherwise share comment.cut and
+% swap solutions. Redefine DefaultCutFileName; overriding CommentCutFile alone is reset by comment.sty.
+\def\DefaultCutFileName{\def\CommentCutFile{\jobname.cut}}
+\usepackage{needspace}
+\usepackage{xcolor}
+\usepackage{microtype}
+\usepackage{booktabs}
+\usepackage{array}
+\usepackage{listings}
+\usepackage[hidelinks]{hyperref}
+
+\lstset{basicstyle=\ttfamily\footnotesize,columns=fullflexible,keepspaces=true,breaklines=true,
+  frame=single,framesep=2pt,xleftmargin=4pt,xrightmargin=4pt,showstringspaces=false,
+  upquote=true,literate={≤}{{$\le$}}1 {≥}{{$\ge$}}1 {→}{{$\to$}}1}
+\lstdefinelanguage{CSharp}[Sharp]{C}{morekeywords={var,async,await,record,init,nint,nuint,stackalloc,ref,readonly,unsafe,fixed,in,out,is,not,and,or,when,static,sealed,using,namespace,yield,lock,volatile,checked,unchecked,partial,required,scoped}}
+
+% ====================== CONFIGURATION ======================
+\newif\ifsolucoes
+\ifdefined\buildkey\solucoestrue\else\solucoesfalse\fi
+
+\newcommand{\disciplina}{Writing Efficient C\#/.NET by Leveraging Computer Architecture}
+\newcommand{\listatema}{L11 --- Multicore, Coherence and the .NET Memory Model}
+\newcommand{\espacoresol}{4.5cm}   % height of the solving space in the blank list
+
+% ====================== MACHINERY ======================
+\ifsolucoes\includecomment{sol}\else\excludecomment{sol}\fi
+
+\pagestyle{fancy}\fancyhf{}
+\lhead{\footnotesize\disciplina}
+\rhead{\footnotesize List L11\ifsolucoes{} --- Solutions\fi}
+\cfoot{\footnotesize\thepage}
+\renewcommand{\headrulewidth}{0.3pt}
+\setlength{\headheight}{14pt}
+
+\setlist{topsep=2pt,itemsep=2pt}
+\newcounter{questao}
+\renewcommand{\theequation}{Q\thequestao.\arabic{equation}}
+
+\newcommand{\bloco}[3]{\bigskip\noindent
+  {\large\bfseries\color{blue!55!black}Block #1 --- #2}\hfill\textit{(#3)}\par
+  \noindent\rule{\linewidth}{0.3pt}\smallskip}
+\newcommand{\questao}[1]{\refstepcounter{questao}\setcounter{equation}{0}\medskip\needspace{5\baselineskip}\noindent
+  \textbf{Question \thequestao.}~#1\par}
+\newcommand{\fonte}[1]{\par\noindent{\small\textit{Source:} #1}\par\smallskip}
+\newcommand{\origem}[1]{\par\noindent{\small\sloppy\textit{Origin:} #1\par}\smallskip}
+\newenvironment{refmaterial}{\par\smallskip\noindent\begingroup\small\textbf{Referenced material.}~}{\endgroup\par\smallskip}
+\newenvironment{notacao}{\par\smallskip\noindent\textbf{Notation.}\begin{itemize}[leftmargin=1.4em,topsep=1pt,itemsep=0pt]\small}{\end{itemize}}
+\allowdisplaybreaks
+\newcommand{\resolespaco}{\ifsolucoes\else\par\textit{Solution:}\vspace{\espacoresol}\par\fi}
+\newcommand{\passo}[2]{\par\smallskip\noindent\textbf{Step #1.}~#2}
+\newcommand{\refbib}[1]{\par\smallskip\noindent{\footnotesize\color{black!60}\textbf{Ref:} #1}}
+
+% =============================================================================
+% ---------------------------------------------------------------- shared reference material (H&P 6e, ch. 5)
+% Printed in full inside every block that refers to it (each block is self-contained).
+\newcommand{\HPcaseOneIntro}{\textit{Case Study 1: Single Chip Multicore Multiprocessor} (H\&P 6e, printed p.~446 [PDF p.~478]):
+``A multicore SMT multiprocessor is illustrated in Figure 5.37. Only the cache contents are shown. Each core has a
+single, private cache with coherence maintained using the snooping coherence protocol of Figure 5.7. Each cache is
+direct-mapped, with four lines, each holding 2 bytes (to simplify diagram). For further simplification, the whole line
+addresses in memory are shown in the address fields in the caches, where the tag would normally exist. The coherence
+states are denoted M, S, and I for Modified, Shared, and Invalid.''\par}
+
+\newcommand{\HPfigFiveThirtySeven}{%
+\begin{center}\footnotesize
+\begin{tabular}{@{}cccc@{}}
+\multicolumn{4}{c}{Core 0}\\\toprule
+Line & State & Address & Data\\\midrule
+0 & I & AC00 & 0010\\ 1 & S & AC08 & 0008\\ 2 & M & AC10 & 0030\\ 3 & I & AC18 & 0010\\\bottomrule
+\end{tabular}\quad
+\begin{tabular}{@{}cccc@{}}
+\multicolumn{4}{c}{Core 1}\\\toprule
+Line & State & Address & Data\\\midrule
+0 & I & AC00 & 0010\\ 1 & M & AC28 & 0068\\ 2 & I & AC10 & 0010\\ 3 & S & AC18 & 0018\\\bottomrule
+\end{tabular}\quad
+\begin{tabular}{@{}cccc@{}}
+\multicolumn{4}{c}{Core3}\\\toprule
+Line & State & Address & Data\\\midrule
+0 & S & AC20 & 20\\ 1 & S & AC08 & 0008\\ 2 & I & AC10 & 0010\\ 3 & I & AC18 & 0010\\\bottomrule
+\end{tabular}\quad
+\begin{tabular}{@{}cc@{}}
+\multicolumn{2}{c}{Memory}\\\toprule
+Address & Data\\\midrule
+AC00 & 0010\\ AC08 & 0008\\ AC10 & 0010\\ AC18 & 0018\\ AC20 & 0020\\ AC28 & 0028\\ AC30 & 0030\\\bottomrule
+\end{tabular}\\[2pt]
+\textit{Figure 5.37 Multicore (point-to-point) multiprocessor.} (The cores and memory are joined by one interconnect;
+Core3's line 0 data is printed ``20'' in the figure.)
+\end{center}}
+
+\newcommand{\HPfigFiveThirtyEight}{%
+\begin{center}\footnotesize
+\begin{tabular}{@{}lcc@{}}\toprule
+Parameter & Implementation 1 Cycles & Implementation 2 Cycles\\\midrule
+$N_{memory}$ & 100 & 100\\ $N_{cache}$ & 40 & 130\\ $N_{invalidate}$ & 15 & 15\\ $N_{writeback}$ & 10 & 10\\\bottomrule
+\end{tabular}\\[2pt]
+\textit{Figure 5.38 Snooping coherence latencies.}
+\end{center}}
+
+\newcommand{\HPfigFiveFive}{%
+\par\smallskip\noindent The protocol of Figure 5.7 (printed p.~387) is the write-invalidate MSI protocol for a private
+write-back cache whose transitions H\&P list in Figure 5.5 (printed p.~384 [PDF p.~416]); Figure 5.7 draws the same
+transitions as one state diagram. Figure 5.5, rebuilt as a table:
+\begin{center}\scriptsize
+\begin{tabular}{@{}p{1.3cm}p{1.4cm}p{1.6cm}p{1.8cm}p{7.0cm}@{}}\toprule
+Request & Source & State of addressed cache block & Type of cache action & Function and explanation\\\midrule
+Read hit & Processor & Shared or modified & Normal hit & Read data in local cache.\\
+Read miss & Processor & Invalid & Normal miss & Place read miss on bus.\\
+Read miss & Processor & Shared & Replacement & Address conflict miss: place read miss on bus.\\
+Read miss & Processor & Modified & Replacement & Address conflict miss: write-back block; then place read miss on bus.\\
+Write hit & Processor & Modified & Normal hit & Write data in local cache.\\
+Write hit & Processor & Shared & Coherence & Place invalidate on bus. These operations are often called upgrade or \emph{ownership} misses, because they do not fetch the data but only change the state.\\
+Write miss & Processor & Invalid & Normal miss & Place write miss on bus.\\
+Write miss & Processor & Shared & Replacement & Address conflict miss: place write miss on bus.\\
+Write miss & Processor & Modified & Replacement & Address conflict miss: write-back block; then place write miss on bus.\\
+Read miss & Bus & Shared & No action & Allow shared cache or memory to service read miss.\\
+Read miss & Bus & Modified & Coherence & Attempt to read shared data: place cache block on bus, write-back block, and change state to shared.\\
+Invalidate & Bus & Shared & Coherence & Attempt to write shared block; invalidate the block.\\
+Write miss & Bus & Shared & Coherence & Attempt to write shared block; invalidate the cache block.\\
+Write miss & Bus & Modified & Coherence & Attempt to write block that is exclusive elsewhere; write-back the cache block and make its state invalid in the local cache.\\\bottomrule
+\end{tabular}\\[2pt]
+\parbox{0.95\linewidth}{\scriptsize\textit{Figure 5.5} (caption, excerpt): ``The cache coherence mechanism receives requests from both the core's
+processor and the shared bus and responds to these based on the type of request, whether it hits or misses in the local
+cache, and the state of the local cache block specified in the request. [\ldots] For read, misses, write misses, or
+invalidates snooped from the bus, an action is required \emph{only} if the read or write addresses match a block in the
+local cache and the block is valid.''}
+\end{center}}
+
+\newcommand{\HPfont}{Hennessy and Patterson, \textit{Computer Architecture: A Quantitative Approach}, 6th ed., Ch.~5}
+
+\begin{document}
+\sloppy
+\begin{center}
+  {\Large\bfseries \disciplina}\\[2pt]
+  {\large Exercise list: \listatema}\ifsolucoes\\[2pt]\textit{Solutions}\fi
+\end{center}
+\vspace{2pt}
+
+{\footnotesize\noindent\textbf{Instructions.} Ten exercises on Class 11 (\texttt{rules/11\_multicore-memory-model.md},
+deck \texttt{class-11-multicore-memory-model}): seven real exercises from Hennessy \& Patterson, \emph{Computer
+Architecture: A Quantitative Approach}, 6th ed., ch.~5 (Case Studies 1 and 3, Exercises), and Bryant \& O'Hallaron,
+\emph{Computer Systems: A Programmer's Perspective}, 3rd ed., ch.~12, then three original exercises on the .NET side
+(memory model, false sharing, scaling on an SMT machine), which the course's .NET books do not cover with exercises.
+Book statements are reproduced verbatim; every figure, table or earlier problem a statement uses follows it in a
+\emph{Referenced material} block. Lock-free algorithms and CAS loops belong to Class 12 and are left out.
+Levels: basic Q1, Q2, Q10; medium Q4--Q7, Q9; hard Q3, Q8. \texttt{Listas/check/L11-check.py} reproduces every number
+in the key (it includes a small simulator of the H\&P snooping protocol); the C\# programs are in
+\texttt{Listas/check/L11/} (run with \texttt{dotnet run -c Release}). Show your steps.\par}
+
+% =============================================================================
+\bloco{1}{Races and memory consistency}{Questions 1--3}
+
+% ---------------------------------------------------------------- Q1
+\questao{A lost update in \texttt{badcnt.c}: instruction orderings and progress graphs.}
+\fonte{Bryant and O'Hallaron, \textit{Computer Systems: A Programmer's Perspective}, 3rd ed., Ch.~12, Practice
+Problem 12.7, printed p.~1034 [PDF p.~1034], and Practice Problem 12.8, printed p.~1037 [PDF p.~1037]; answers at the
+chapter end, printed pp.~1073--1074.}
+
+\textbf{(Practice Problem 12.7)} Complete the table for the following instruction ordering of \texttt{badcnt.c}:
+\begin{center}\small
+\begin{tabular}{@{}cccccc@{}}\toprule
+Step & Thread & Instr. & \%rdx$_1$ & \%rdx$_2$ & cnt\\\midrule
+1&1&H$_1$&---&---&0\\ 2&1&L$_1$&&&\\ 3&2&H$_2$&&&\\ 4&2&L$_2$&&&\\ 5&2&U$_2$&&&\\
+6&2&S$_2$&&&\\ 7&1&U$_1$&&&\\ 8&1&S$_1$&&&\\ 9&1&T$_1$&&&\\ 10&2&T$_2$&&&\\\bottomrule
+\end{tabular}
+\end{center}
+Does this ordering result in a correct value for \texttt{cnt}?
+
+\textbf{(Practice Problem 12.8)} Using the progress graph in Figure 12.21, classify the following trajectories as
+either safe or unsafe.
+\begin{enumerate}[label=\Alph*.]
+\item H$_1$, L$_1$, U$_1$, S$_1$, H$_2$, L$_2$, U$_2$, S$_2$, T$_2$, T$_1$
+\item H$_2$, L$_2$, H$_1$, L$_1$, U$_1$, S$_1$, T$_1$, U$_2$, S$_2$, T$_2$
+\item H$_1$, H$_2$, L$_2$, U$_2$, S$_2$, L$_1$, U$_1$, S$_1$, T$_1$, T$_2$
+\end{enumerate}
+
+\begin{refmaterial}
+Figure 12.16, \texttt{badcnt.c} (printed p.~1032; \texttt{csapp.h} wraps the Pthreads calls):
+\begin{lstlisting}[language=C]
+/* WARNING: This code is buggy! */
+#include "csapp.h"
+
+void *thread(void *vargp); /* Thread routine prototype */
+
+/* Global shared variable */
+volatile long cnt = 0; /* Counter */
+
+int main(int argc, char **argv)
+{
+   long niters;
+   pthread_t tid1, tid2;
+
+   /* Check input argument */
+   if (argc != 2) {
+      printf("usage: %s <niters>\n", argv[0]);
+      exit(0);
+   }
+   niters = atoi(argv[1]);
+
+   /* Create threads and wait for them to finish */
+   Pthread_create(&tid1, NULL, thread, &niters);
+   Pthread_create(&tid2, NULL, thread, &niters);
+   Pthread_join(tid1, NULL);
+   Pthread_join(tid2, NULL);
+
+   /* Check result */
+   if (cnt != (2 * niters))
+      printf("BOOM! cnt=%ld\n", cnt);
+   else
+      printf("OK cnt=%ld\n", cnt);
+   exit(0);
+}
+
+/* Thread routine */
+void *thread(void *vargp)
+{
+   long i, niters = *((long *)vargp);
+
+   for (i = 0; i < niters; i++)
+      cnt++;
+
+   return NULL;
+}
+\end{lstlisting}
+Figure 12.17, assembly code for the counter loop (lines 40--41) in \texttt{badcnt.c} (printed p.~1033), with the
+book's partition of the loop for thread $i$ (the update and store lines are reproduced as printed; they stand for
+\texttt{addq \$1,\%rdx} and \texttt{movq \%rdx,cnt(\%rip)}):
+\begin{lstlisting}
+    movq  (%rdi), %rcx        |
+    testq %rcx, %rcx          |  H_i : Head
+    jle   .L2                 |
+    movl  $0, %eax            |
+.L3:
+    movq  cnt(%rip),%rdx      |  L_i : Load cnt
+    addq  %eax                |  U_i : Update cnt
+    movq  %eax,cnt(%rip)      |  S_i : Store cnt
+    addq  $1, %rax            |
+    cmpq  %rcx, %rax          |  T_i : Tail
+    jne   .L3                 |
+.L2:
+\end{lstlisting}
+``H$_i$: The block of instructions at the head of the loop. L$_i$: The instruction that loads the shared variable
+\texttt{cnt} into the accumulator register \%rdx$_i$, where \%rdx$_i$ denotes the value of register \%rdx in thread $i$.
+U$_i$: The instruction that updates (increments) \%rdx$_i$. S$_i$: The instruction that stores the updated value of
+\%rdx$_i$ back to the shared variable \texttt{cnt}. T$_i$: The block of instructions at the tail of the loop.''
+(printed p.~1033).
+
+Figure 12.21 and its definitions (printed pp.~1036--1037). The progress graph has thread 1 on the horizontal axis
+(H$_1$, L$_1$, U$_1$, S$_1$, T$_1$) and thread 2 on the vertical axis (H$_2$, L$_2$, U$_2$, S$_2$, T$_2$); a point
+$(I_1, I_2)$ is the state where thread $k$ has completed instruction $I_k$, and legal transitions move right or up.
+``For thread $i$, the instructions (L$_i$, U$_i$, S$_i$) that manipulate the contents of the shared variable
+\texttt{cnt} constitute a critical section (with respect to shared variable \texttt{cnt}) [\ldots] On the progress graph,
+the intersection of the two critical sections defines a region of the state space known as an unsafe region. [\ldots]
+Notice that the unsafe region abuts, but does not include, the states along its perimeter. For example, states
+(H$_1$, H$_2$) and (S$_1$, U$_2$) abut the unsafe region, but they are not part of it. A trajectory that skirts the
+unsafe region is known as a safe trajectory. Conversely, a trajectory that touches any part of the unsafe region is an
+unsafe trajectory.'' Caption of Figure 12.21: ``Safe and unsafe trajectories. The intersection of the critical regions
+forms an unsafe region. Trajectories that skirt the unsafe region correctly update the counter variable.''
+\end{refmaterial}
+\resolespaco
+\begin{sol}
+\begin{notacao}
+\item \%rdx$_i$: thread $i$'s copy of register \%rdx (each thread has its own register context); \texttt{cnt}: the shared counter in memory.
+\item Unsafe state: thread 1 has completed L$_1$ but not S$_1$ \emph{and} thread 2 has completed L$_2$ but not S$_2$.
+\end{notacao}
+\passo{1}{(12.7) Execute the ordering one instruction at a time. L reads \texttt{cnt} into the thread's register,
+U increments the register, S writes it back; H and T touch neither.}
+\begin{center}\small
+\begin{tabular}{@{}cccccc@{}}\toprule
+Step & Thread & Instr. & \%rdx$_1$ & \%rdx$_2$ & cnt\\\midrule
+1&1&H$_1$&---&---&0\\ 2&1&L$_1$&0&---&0\\ 3&2&H$_2$&---&---&0\\ 4&2&L$_2$&---&0&0\\ 5&2&U$_2$&---&1&0\\
+6&2&S$_2$&---&1&1\\ 7&1&U$_1$&1&---&1\\ 8&1&S$_1$&1&---&1\\ 9&1&T$_1$&1&---&1\\ 10&2&T$_2$&---&1&1\\\bottomrule
+\end{tabular}
+\end{center}
+\passo{2}{Thread 1 loaded \texttt{cnt} $=0$ at step 2 and stored $0+1$ at step 8, overwriting the 1 that thread 2
+stored at step 6. Two increments produce \texttt{cnt} $=1$: the ordering is \textbf{not} correct.}
+\passo{3}{(12.8) Track whether both threads are inside their critical sections at the same time.
+A: thread 1 runs L$_1$ U$_1$ S$_1$ before thread 2 starts L$_2$: never both inside $\Rightarrow$ \textbf{safe}.
+B: after H$_2$, L$_2$, H$_1$, L$_1$ the state is (L$_1$, L$_2$): both inside $\Rightarrow$ \textbf{unsafe} (thread 2
+later stores the stale 1 it loaded, \texttt{cnt} ends at 1).
+C: thread 2 runs L$_2$ U$_2$ S$_2$ completely before L$_1$ $\Rightarrow$ \textbf{safe}.}
+\par\textbf{Answer.} 12.7: the table above; final \texttt{cnt} $=1$, incorrect. 12.8: A safe, B unsafe, C safe. Agrees
+with the book's solutions (pp.~1073--1074); the check script replays the four orderings and gets 1, 2, 1, 2.
+\passo{4}{(.NET link.) \texttt{cnt++} on a shared \texttt{long} in C\# is the same load--add--store sequence; it is
+made atomic with \texttt{Interlocked.Increment} (a \texttt{lock xadd} on x86) or avoided by accumulating per thread,
+which is the subject of Question 8.}
+\refbib{CS:APP 3e \S12.5.1 (progress graphs); \texttt{rules/11\_multicore-memory-model.md}, ``True sharing / contention''.}
+\end{sol}
+
+% ---------------------------------------------------------------- Q2
+\questao{Two spinning threads under SC and TSO.}
+\fonte{\HPfont, Case Study 3: Memory Consistency, Exercise 5.15, printed p.~456 [PDF p.~488]; solution in the on-disk
+H\&P 6e solutions manual (ch.~5 solutions, p.~11 [PDF p.~57]).}
+5.15. [10/10] $<$5.6$>$ Consider the following code segments running on two processors P1 and P2. Assume A and B are
+initially 0.
+\begin{lstlisting}
+P1:                       P2:
+    While (B == 0);           While (A==0);
+    A=1;                      B = 1;
+\end{lstlisting}
+\begin{enumerate}[label=\alph*.]
+\item If the processors adhere to sequential consistency (SC) consistency model. What are the possible values of A
+and B at the end of the segments? Show the statement interleaving supporting your answer(s).
+\item Repeat (a) if the processors adhere to the total store order (TSO) consistency model.
+\end{enumerate}
+\resolespaco
+\begin{sol}
+\begin{notacao}
+\item SC: one global interleaving of all memory operations, each processor's in program order.
+\item TSO: as SC, except that a load may complete before an earlier store (to another address) of the same processor leaves its store buffer.
+\end{notacao}
+\passo{1}{(a) P1 can write A only after it reads $B \ne 0$; P2 can write B only after it reads $A \ne 0$. Every SC
+interleaving starts with both loops reading 0 (nothing has been written yet), e.g.\ P1: \texttt{B==0}? yes;
+P2: \texttt{A==0}? yes; P1: \texttt{B==0}? yes; \ldots\ The first write in any interleaving would need the other
+processor's write to have happened before it, which is circular. So neither store ever executes: both processors spin
+forever and A $=0$, B $=0$ is the only possible state (the segments never reach their end).}
+\passo{2}{(b) TSO relaxes only the order of a store followed by a later load. In each thread the store comes
+\emph{after} the loop's loads, and no store precedes them, so there is nothing for TSO to reorder: same result,
+A $=$ B $=0$, both spin forever.}
+\par\textbf{Answer.} Under both SC and TSO the only outcome is A $=0$, B $=0$ with both processors spinning forever
+(each waits for the other's write). Agrees with the H\&P solutions manual.
+\passo{3}{(.NET link.) Written in C\# with plain fields, \texttt{while (B == 0);} has a second danger: the JIT may read
+\texttt{B} once and spin on a register (Question 3(d)); \texttt{Volatile.Read} forces a fresh read every iteration.}
+\refbib{H\&P 6e \S5.6; \texttt{rules/11\_multicore-memory-model.md}, ``Consistency models''.}
+\end{sol}
+
+% ---------------------------------------------------------------- Q3
+\questao{The store buffer, fences and a stop flag in .NET.}
+\origem{original exercise on the .NET memory model, built on \texttt{rules/11\_multicore-memory-model.md} ``Consistency
+models'' and ``.NET memory model'', deck slides ``Hardware orderings: x86 TSO vs Arm'', ``The .NET memory model in
+practice: acquire and release'' and ``A JIT reordering you can hit on x86''; program \texttt{Listas/check/L11/MemoryModel}.}
+Two threads share \texttt{int x = 0, y = 0}:
+\begin{lstlisting}[language=CSharp]
+// Thread 1                 // Thread 2
+x = 1;                      y = 1;
+int r1 = y;                 int r2 = x;
+\end{lstlisting}
+\begin{enumerate}[label=(\alph*)]
+\item List the outcomes $(r_1, r_2)$ allowed by sequential consistency. Which extra outcome does x86-TSO allow, and
+which hardware structure produces it?
+\item A colleague proposes \texttt{Volatile.Write(ref x, 1); r1 = Volatile.Read(ref y);} (and symmetrically in thread 2)
+to rule out the extra outcome. Does it? What does?
+\item The program \texttt{MemoryModel} runs the litmus test 2{,}000{,}000 times on an Intel i7-9750H (x64, .NET 10)
+with and without \texttt{Interlocked.MemoryBarrier()} between the store and the load. Which of the two counts of
+$(0,0)$ can be asserted in a test, and which can only be reported?
+\item The same program spins a worker on \texttt{while (!Stop) n++;} (plain \texttt{bool} field) and on
+\texttt{while (!Volatile.Read(ref Stop)) n++;}, sets \texttt{Stop = true} after 500 ms and waits 2 s for each worker.
+Predict which worker stops, explain why, and why the plain version usually ``works'' in a Debug build.
+\item A loader thread runs \texttt{\_config = c; \_ready = true;} and readers run
+\texttt{if (\_ready) Use(\_config);}, all plain fields. What can a reader observe on Arm64, and which two calls fix it?
+\end{enumerate}
+\resolespaco
+\begin{sol}
+\begin{notacao}
+\item $(r_1, r_2)$: the values read by thread 1 and thread 2; SC, TSO as in Question 2.
+\item Release (\texttt{Volatile.Write}): earlier accesses cannot move after it. Acquire (\texttt{Volatile.Read}): later accesses cannot move before it. Full fence: no access moves across it in either direction.
+\end{notacao}
+\passo{1}{(a) Under SC each thread's store precedes its load, and some store is first in the global order, so at
+least one load sees a 1: $(0,1)$, $(1,0)$, $(1,1)$ are possible, $(0,0)$ is not. Under x86-TSO each core's store
+first enters its private FIFO \textbf{store buffer}; the later load to a \emph{different} address may read the cache
+before the store drains. Both threads can do this at once, so $(0,0)$ is also allowed --- the store$\to$load
+reordering, the only one TSO permits.}
+\passo{2}{(b) No. A release store followed by an acquire load is exactly the pair that release/acquire do not order:
+the release keeps \emph{earlier} accesses before the store, the acquire keeps \emph{later} accesses after the load,
+but nothing stops the load from completing before the store. A \textbf{full fence} between them is needed:
+\texttt{Interlocked.MemoryBarrier()} (\texttt{Thread.MemoryBarrier()}), or performing the store with
+\texttt{Interlocked.Exchange(ref x, 1)}, which is itself a full fence (on x86 a locked instruction or \texttt{mfence},
+which drains the store buffer before the load).}
+\passo{3}{(c) Observed in one run (\texttt{dotnet run -c Release}): $(0,0)$ appeared 1{,}074{,}314 times out of
+2{,}000{,}000 without the fence and 0 times with it. The zero is a guarantee of the memory model, so the program
+\emph{asserts} it. The unfenced count depends on timing, CPU and run (the threads are released within nanoseconds of
+each other, which makes the overlap frequent here); it demonstrates that the reordering is real on x86 but is only
+reported, never asserted.}
+\passo{4}{(d) Prediction and observation agree: the plain-flag worker did \textbf{not} stop within 2 s, the
+\texttt{Volatile.Read} worker did. Nothing in \texttt{while (!Stop) n++;} writes \texttt{Stop}, and ordinary reads
+may be combined or hoisted, so once the loop is optimized (tier-1 or on-stack replacement of the hot loop) the JIT reads
+\texttt{Stop} once and spins on a register. Unoptimized code (Debug, or tier-0 before OSR) reloads the field every
+iteration, which is why the bug hides there. \texttt{Volatile.Read} is an acquire load the JIT must perform on every
+iteration.}
+\passo{5}{(e) On Arm64 the two plain stores may become visible to another core in either order, and the reader's two
+loads may also be reordered, so a reader can see \texttt{\_ready == true} and still read a stale (e.g.\ \texttt{null})
+\texttt{\_config}. Fix: \texttt{\_config = c; Volatile.Write(ref \_ready, true);} (release: the config store cannot
+move after the flag store) and \texttt{if (Volatile.Read(ref \_ready)) Use(\_config);} (acquire: the config load cannot
+move before the flag load). x86 keeps store--store and load--load order in hardware, but the JIT may still reorder or
+hoist plain accesses, so the same fix is required there.}
+\par\textbf{Answer.} (a) SC: $(0,1)$, $(1,0)$, $(1,1)$; TSO adds $(0,0)$, caused by the store buffer.
+(b) No; a full fence (\texttt{Interlocked.MemoryBarrier}) or an \texttt{Interlocked} store is required.
+(c) Assert the fenced count ($=0$); report the unfenced one (1{,}074{,}314 of $2\times10^6$ in our run).
+(d) Only the \texttt{Volatile.Read} worker stops (observed). (e) A stale \texttt{\_config} with \texttt{\_ready} true;
+fix with \texttt{Volatile.Write} on the flag and \texttt{Volatile.Read} of the flag.
+\refbib{\texttt{rules/11\_multicore-memory-model.md} ``Consistency models'', ``.NET memory model'', pitfalls on the stop
+flag; H\&P 6e \S5.6; program \texttt{Listas/check/L11/MemoryModel/Program.cs}.}
+\end{sol}
+
+% =============================================================================
+\bloco{2}{Coherence and false sharing}{Questions 4--8}
+
+% ---------------------------------------------------------------- Q4
+\questao{Snooping transitions on a four-line cache (H\&P Case Study 1).}
+\fonte{\HPfont, Case Study 1, Exercise 5.1, printed pp.~446--447 [PDF pp.~478--479]; solution in the on-disk H\&P 6e
+solutions manual (ch.~5 solutions, p.~1 [PDF p.~47]).}
+5.1. [10/10/10/10/10/10/10] $<$5.2$>$ For each part of this exercise, the initial cache and memory state are assumed to
+initially have the contents shown in Figure 5.37. Each part of this exercise specifies a sequence of one or more CPU
+operations of the form
+\begin{quote}\ttfamily
+C\textit{core\#}: R, $<$address$>$ for reads\\
+and\\
+C\textit{core\#}: W, $<$address$>$ <-{}- $<$value written$>$ for writes.
+\end{quote}
+For example,
+\begin{quote}\ttfamily C3: R, AC10 \& C0: W, AC18 <-{}- 0018\end{quote}
+Read and write operations are for 1 byte at a time. Show the resulting state (i.e., coherence state, tags, and data) of
+the caches and memory after the actions given below. Show only the cache lines that experience some state change; for
+example: \texttt{C0.L0: (I, AC20, 0001)} indicates that line 0 in core 0 assumes an ``invalid'' coherence state (I),
+stores AC20 from the memory, and has data contents 0001. Furthermore, represent any changes to the memory state as
+\texttt{M: $<$address$>$ <-{}- value}.
+
+Different parts (a) through (g) do not depend on one another: assume the actions in all parts are applied to the
+initial cache and memory states.
+\begin{enumerate}[label=\alph*.]
+\item {}[10] $<$5.2$>$ \texttt{C0: R, AC20}
+\item {}[10] $<$5.2$>$ \texttt{C0: W, AC20 <-{}- 80}
+\item {}[10] $<$5.2$>$ \texttt{C3: W, AC20 <-{}- 80}
+\item {}[10] $<$5.2$>$ \texttt{C1: R, AC10}
+\item {}[10] $<$5.2$>$ \texttt{C0: W, AC08 <-{}- 48}
+\item {}[10] $<$5.2$>$ \texttt{C0: W, AC30 <-{}- 78}
+\item {}[10] $<$5.2$>$ \texttt{C3: W, AC30 <-{}- 78}
+\end{enumerate}
+\begin{refmaterial}
+\HPcaseOneIntro
+\HPfigFiveThirtySeven
+\HPfigFiveFive
+\end{refmaterial}
+\resolespaco
+\begin{sol}
+\begin{notacao}
+\item C$x$.L$y$: line $y$ of core $x$'s cache. Line index $=(\text{address}/8) \bmod 4$: AC00, AC20 $\to$ L0; AC08, AC28 $\to$ L1; AC10, AC30 $\to$ L2; AC18 $\to$ L3 (consistent with Figure 5.37).
+\end{notacao}
+\passo{1}{(a) C0.L0 is (I, AC00): read miss. AC20 is held only Shared (C3), so memory supplies 0020.
+\texttt{C0.L0: (S, AC20, 0020)}; the read returns 0020.}
+\passo{2}{(b) Write miss at C0.L0; the write miss on the bus invalidates the Shared copy in C3.
+\texttt{C0.L0: (M, AC20, 0080)}, \texttt{C3.L0: (I, AC20, 0020)}.}
+\passo{3}{(c) C3.L0 holds AC20 in S: write hit to a shared block, so C3 places an invalidate (no other valid copy
+exists). \texttt{C3.L0: (M, AC20, 0080)}.}
+\passo{4}{(d) C1.L2 is (I, AC10): read miss. C0.L2 holds AC10 \emph{Modified} with 0030 (memory still has the stale
+0010). By Figure 5.5 (bus read miss, block Modified) C0 places the block on the bus, writes it back and drops to S.
+\texttt{C1.L2: (S, AC10, 0030)}, \texttt{C0.L2: (S, AC10, 0030)}, \texttt{M: AC10 <-{}- 0030}; the read returns 0030.}
+\passo{5}{(e) C0.L1 holds AC08 in S: write hit to a shared block, invalidate on the bus; C3.L1 (S, AC08) is invalidated.
+\texttt{C0.L1: (M, AC08, 0048)}, \texttt{C3.L1: (I, AC08, 0008)}.}
+\passo{6}{(f) AC30 maps to C0.L2, which holds AC10 Modified: replacement --- write back AC10, then write miss for AC30
+(no cache holds AC30). \texttt{M: AC10 <-{}- 0030}, \texttt{C0.L2: (M, AC30, 0078)}.}
+\passo{7}{(g) C3.L2 holds AC10 Invalid, so no write-back; write miss for AC30. \texttt{C3.L2: (M, AC30, 0078)}.}
+\par\textbf{Answer.} (a) C0.L0 (S, AC20, 0020). (b) C0.L0 (M, AC20, 0080); C3.L0 (I, AC20, 0020). (c) C3.L0 (M, AC20,
+0080). (d) C1.L2 (S, AC10, 0030); C0.L2 (S, AC10, 0030); M: AC10 $\leftarrow$ 0030. (e) C0.L1 (M, AC08, 0048); C3.L1 (I,
+AC08, 0008). (f) M: AC10 $\leftarrow$ 0030; C0.L2 (M, AC30, 0078). (g) C3.L2 (M, AC30, 0078).
+\par\emph{Comparison with the manual.} Parts (a)--(c) and (e)--(g) agree. For (d) the manual gives
+``C1.2: (S, AC10, 0010) returns 0010'', which ignores C0's Modified copy; the book's own worked example before
+Exercise 5.2 (``the first read [C1: R, AC10] \ldots\ is satisfied by C0's cache \ldots\ C0 \ldots\ writes the block back
+to memory'') confirms the answer above. The check script's protocol simulator reproduces all seven parts.
+\refbib{H\&P 6e \S5.2, Figures 5.5--5.7; deck slides ``MESI: four states per line, per cache'' and ``MESI walk-through''.}
+\end{sol}
+
+% ---------------------------------------------------------------- Q5
+\questao{Stall cycles of two coherence implementations.}
+\fonte{\HPfont, Case Study 1, Exercise 5.2, printed pp.~447--448 [PDF pp.~479--480]; solution in the on-disk H\&P 6e
+solutions manual (ch.~5 solutions, p.~1 [PDF p.~47]).}
+5.2. [20/20/20/20] $<$5.3$>$ The performance of a snooping cache-coherent multiprocessor depends on many detailed
+implementation issues that determine how quickly a cache responds with data in an exclusive or M state block. In some
+implementations, a processor read miss to a cache block that is exclusive in another processor's cache is faster than a
+miss to a block in memory. This is because caches are smaller, and thus faster, than main memory. Conversely, in some
+implementations, misses satisfied by memory are faster than those satisfied by caches. This is because caches are
+generally optimized for ``front side'' or CPU references, rather than ``back side'' or snooping accesses. For the
+multiprocessor illustrated in Figure 5.37, consider the execution of a sequence of operations on a single processor
+core where
+\begin{itemize}
+\item read and write hits generate no stall cycles;
+\item read and write misses generate $N_{memory}$ and $N_{cache}$ stall cycles if satisfied by memory and cache,
+respectively;
+\item write hits that generate an invalidate incur $N_{invalidate}$ stall cycles; and
+\item a write-back of a block, either due to a conflict or another processor's request to an exclusive block, incurs an
+additional $N_{writeback}$ stall cycles.
+\end{itemize}
+Consider two implementations with different performance characteristics summarized in Figure 5.38.
+
+To observe how these cycle values are used, we illustrate how the following sequence of operations, assuming the
+initial caches' states in Figure 5.37, behave under implementation 1.
+\begin{quote}\ttfamily C1: R, AC10\\ C3: R, AC10\end{quote}
+For simplicity, assume that the second operation begins after the first completes, even though they are on different
+processor cores.
+
+For Implementation 1,
+\begin{itemize}
+\item the first read generates 50 stall cycles because the read is satisfied by C0's cache: C1 stalls for 40 cycles
+while it waits for the block, and C0 stalls for 10 cycles while it writes the block back to memory in response to C1's
+request; and
+\item the second read by C3 generates 100 stall cycles because its miss is satisfied by memory.
+\end{itemize}
+Therefore this sequence generates a total of 150 stall cycles.
+
+For the following sequences of operations, how many stall cycles are generated by each implementation?
+\begin{enumerate}[label=\alph*.]
+\item {}[20] $<$5.3$>$ \texttt{C0: R, AC20; C0: R, AC28; C0: R, AC30}
+\item {}[20] $<$5.3$>$ \texttt{C0: R, AC00; C0: W, AC08 <-{}- 48; C0: W, AC30 <-{}- 78}
+\item {}[20] $<$5.3$>$ \texttt{C1: R, AC20; C1: R, AC28; C1: R, AC30}
+\item {}[20] $<$5.3$>$ \texttt{C1: R, AC00; C1: W, AC08 <-{}- 48; C1: W, AC30 <-{}- 78}
+\end{enumerate}
+(In the book each sequence is printed one operation per line.)
+\begin{refmaterial}
+\HPcaseOneIntro
+\HPfigFiveThirtySeven
+\HPfigFiveThirtyEight
+\HPfigFiveFive
+\end{refmaterial}
+\resolespaco
+\begin{sol}
+\begin{notacao}
+\item $N_m, N_c, N_i, N_w$: $N_{memory}$, $N_{cache}$, $N_{invalidate}$, $N_{writeback}$.
+\item Implementation 1: $(N_m, N_c, N_i, N_w) = (100, 40, 15, 10)$; Implementation 2: $(100, 130, 15, 10)$.
+\item As in the worked example, a miss served by another cache's Modified block costs $N_c + N_w$ (requester waits, owner writes back).
+\end{notacao}
+\passo{1}{(a) R AC20: C0.L0 invalid, AC20 only Shared in C3 $\Rightarrow$ memory, $N_m$.
+R AC28: C0.L1 holds AC08 (S, clean: silent replacement); AC28 is Modified in C1 $\Rightarrow$ $N_c+N_w$.
+R AC30: C0.L2 holds AC10 Modified $\Rightarrow$ write-back $N_w$, then memory $N_m$.
+Impl.~1: $100+(40+10)+(10+100)=260$; Impl.~2: $100+(130+10)+(10+100)=350$.}
+\passo{2}{(b) R AC00: no valid copy anywhere $\Rightarrow N_m$. W AC08: hit on a Shared line $\Rightarrow N_i$ (C3's copy
+invalidated). W AC30: C0.L2 holds AC10 Modified $\Rightarrow N_w$, write miss from memory $N_m$.
+Both: $100+15+10+100=225$.}
+\passo{3}{(c) R AC20 (C1.L0 invalid; memory) $N_m$; R AC28: hit in C1.L1 (M) $0$; R AC30: C1.L2 invalid, memory $N_m$.
+Both: $100+0+100=200$.}
+\passo{4}{(d) R AC00: memory $N_m$. W AC08: C1.L1 holds AC28 \emph{Modified} $\Rightarrow N_w$, write miss served by
+memory (AC08 is only Shared elsewhere; those copies are invalidated) $N_m$. W AC30: C1.L2 invalid, write miss from
+memory $N_m$. Both: $100+(10+100)+100=310$.}
+\par\textbf{Answer.} Implementation 1 / Implementation 2: (a) 260 / 350; (b) 225 / 225; (c) 200 / 200; (d) 310 / 310.
+Only sequence (a) touches a block that is Modified in another cache, so only it depends on $N_{cache}$. Agrees with the
+H\&P solutions manual (whose text misprints the third address of (a) as AC20 and of (b) as AC20; the cycle counts are
+those above). The check script's simulator reproduces the worked example (150) and all eight totals.
+\refbib{H\&P 6e \S5.2--5.3; \texttt{rules/11\_multicore-memory-model.md} ``Coherence''.}
+\end{sol}
+
+% ---------------------------------------------------------------- Q6
+\questao{MSI versus MESI: what the Exclusive state saves.}
+\fonte{\HPfont, Case Study 1, Exercise 5.4 (with Exercise 5.3, which it refers to), printed pp.~448--449 [PDF
+pp.~480--481]; solution in the on-disk H\&P 6e solutions manual (ch.~5 solutions, pp.~1--2 [PDF pp.~47--48]).}
+5.4. [20/20/20/20/20] $<$5.2$>$ Assume the cache contents of Figure 5.37 and the timing of Implementation 1 in Figure
+5.38. What are the total stall cycles for the following code sequences with both the base protocol and the new MESI
+protocol in Exercise 5.3? Assume state transitions that require zero interconnect transactions incur no additional
+stall cycles.
+\begin{enumerate}[label=\alph*.]
+\item {}[20] $<$5.2$>$ \texttt{C0: R, AC00; C0: W, AC00 <-{}- 40}
+\item {}[20] $<$5.2$>$ \texttt{C0: R, AC20; C0: W, AC20 <-{}- 60}
+\item {}[20] $<$5.2$>$ \texttt{C0: R, AC00; C0: R, AC20}
+\item {}[20] $<$5.2$>$ \texttt{C0: R, AC00; C1: W, AC00 <-{}- 60}
+\item {}[20] $<$5.2$>$ \texttt{C0: R, AC00; C0: W, AC00 <-{}- 60; C1: W, AC00 <-{}- 40}
+\end{enumerate}
+(In the book each sequence is printed one operation per line.)
+\begin{refmaterial}
+Exercise 5.3 (printed pp.~448--449): ``5.3. [20] $<$5.2$>$ Some applications read a large dataset first and then modify
+most or all of it. The base MSI coherence protocol will first fetch all of the cache blocks in the Shared state and then
+be forced to perform an invalidate operation to upgrade them to the Modified state. The additional delay has a
+significant impact on some workloads. The MESI addition to the standard protocol (see Section 5.2) provides some relief
+in these cases. Draw new protocol diagrams for a MESI protocol that adds the Exclusive state and transitions to the base
+MSI protocol's Modified, Shared, and Invalidate states.''
+\par\smallskip
+\HPcaseOneIntro
+\HPfigFiveThirtySeven
+\HPfigFiveThirtyEight
+\HPfigFiveFive
+\end{refmaterial}
+\resolespaco
+\begin{sol}
+\begin{notacao}
+\item E (Exclusive): clean and held by this cache only. A read miss with no other valid copy loads the block in E; a write hit in E goes to M \emph{silently} (no bus transaction, 0 cycles); a snooped read of an E block moves it to S.
+\item Costs as in Question 5, Implementation 1: $N_m=100$, $N_c=40$, $N_i=15$, $N_w=10$.
+\end{notacao}
+\passo{1}{(a) R AC00: no valid copy anywhere, memory $100$; MSI loads S, MESI loads E. W AC00: MSI must invalidate
+($15$); MESI upgrades E$\to$M silently ($0$). MSI $115$, MESI $100$.}
+\passo{2}{(b) R AC20: memory $100$, but C3 holds AC20 Shared, so both protocols load S. W AC20: invalidate $15$ in both.
+Both $115$.}
+\passo{3}{(c) R AC00: $100$ (S or E). R AC20 maps to the same line L0: the clean block is replaced silently, memory
+$100$. Both $200$.}
+\passo{4}{(d) R AC00: $100$. C1 W AC00: write miss; C0's copy is clean (S or E), so memory supplies the block ($100$)
+and C0's copy is invalidated. Both $200$ (assuming, as the base protocol does, that only Modified blocks are supplied
+by a cache).}
+\passo{5}{(e) R AC00: $100$. C0 W AC00: MSI $15$, MESI $0$. C1 W AC00: the block is now Modified in C0, so C0 supplies
+it and writes it back: $N_c+N_w=50$. MSI $165$, MESI $150$.}
+\par\textbf{Answer.} MSI / MESI: (a) 115 / 100; (b) 115 / 115; (c) 200 / 200; (d) 200 / 200; (e) 165 / 150. MESI saves
+the 15-cycle invalidate exactly when a block is read with no other sharer and then written by the same core --- the
+read-then-modify pattern of Exercise 5.3. Agrees with the H\&P solutions manual; reproduced by the check script.
+\passo{6}{(.NET link.) A thread that reads and then updates its own private data pays no coherence traffic under
+MESI; as soon as a second core reads the line (true or false sharing), each write costs an invalidate again.}
+\refbib{H\&P 6e \S5.2 (MESI extension); deck slide ``MESI: four states per line, per cache''.}
+\end{sol}
+
+% ---------------------------------------------------------------- Q7
+\questao{Summing \texttt{word\_count} on four processors: true and false sharing.}
+\fonte{\HPfont, Exercise 5.28, printed pp.~459--460 [PDF pp.~491--492]; solution in the on-disk H\&P 6e solutions
+manual (ch.~5 solutions, p.~17 [PDF p.~63]).}
+5.28. [15] $<$5.3$>$ An application is calculating the number of occurrences of a certain word in a very large number
+of documents. A very large number of processors divided the work, searching the different documents. They created a
+huge array---\texttt{word\_count}---of 32-bit integers, every element of which is the number of times the word occurred
+in some document. In a second phase, the computation is moved to a small SMP server with four processors. Each
+processor sums up approximately $\frac14$ of the array elements. Later, one processor calculates the total sum.
+\begin{lstlisting}[language=C]
+for (int p = 0; p<=3; p++) // Each iteration of is executed on a separate processor.
+{
+    sum [p] = 0;
+    for (int i = 0; i < n/4; i++) // n is size of word_count and is divisible by 4
+        sum[p] = sum[p] + word_count[p+4*i];
+}
+total_sum = sum[0] +sum[1]+sum[2]+sum[3] //executed only on processor.
+\end{lstlisting}
+\begin{enumerate}[label=\alph*.]
+\item Assuming each processor has a 32-byte L1 data cache. Identify the cache line sharing (true or false) that the code
+exhibits.
+\item Rewrite the code to reduce the number of misses to elements of the array \texttt{word\_count}.
+\item Identify a manual fix you can make to the code to rid it of any false sharing.
+\end{enumerate}
+\resolespaco
+\begin{sol}
+\begin{notacao}
+\item $n$: number of elements; a 32-byte line holds $32/4 = 8$ elements of \texttt{word\_count} (and, if \texttt{sum} is an \texttt{int} array, all four \texttt{sum[p]}).
+\item Read as intended: 32-byte cache \emph{lines} (blocks).
+\end{notacao}
+\passo{1}{(a) \texttt{sum[0..3]} occupy 16 bytes, inside one line. Each processor writes only its own element, yet
+every write needs the line in M state and invalidates the other three copies: \textbf{false sharing} on \texttt{sum},
+one coherence miss per inner iteration in the worst case. \texttt{word\_count} is accessed interleaved: line $k$ holds
+elements $8k..8k+7$, and processor $p$ reads elements $p$ and $p+4$ of it, so every line is fetched by all four
+processors (also false sharing, but read-only, so it causes no invalidations --- it costs 4 read misses per line instead
+of 1). There is no true sharing inside the loop; the only true sharing is \texttt{total\_sum} reading all of \texttt{sum}
+at the end.}
+\passo{2}{(b) Give each processor a contiguous quarter:}
+\begin{lstlisting}[language=C]
+for (int p = 0; p <= 3; p++)            // one iteration per processor
+{
+    int local = 0;
+    for (int i = p*(n/4); i < (p+1)*(n/4); i++)
+        local += word_count[i];
+    sum[p] = local;
+}
+\end{lstlisting}
+\noindent Misses to \texttt{word\_count}: interleaved, $4 \times n/8 = n/2$ (each of the $n/8$ lines fetched by four processors);
+blocked, $n/8$ (each line fetched once, by its owner, and sequential access also helps the prefetcher): a factor of 4
+fewer.
+\passo{3}{(c) Keep the running sum in a local variable (register) and write \texttt{sum[p]} once, as above; or, if
+\texttt{sum} must be updated in place, pad it so each element owns a line, e.g.\ \texttt{int sum[4*8]} indexed
+\texttt{sum[8*p]} (32 bytes apart) --- on current x86 and Arm64 use 64- or 128-byte spacing instead.}
+\par\textbf{Answer.} (a) False sharing of the line holding \texttt{sum[0..3]} (written every iteration) and read-only
+false sharing of each \texttt{word\_count} line among all four processors; no true sharing in the loop. (b) Block
+partitioning: misses fall from $n/2$ to $n/8$. (c) Local accumulator written once, or pad \texttt{sum[p]} to one line
+each. Agrees with the H\&P solutions manual (it gives the same blocked loop; the local-accumulator form is the course's
+preferred fix).
+\refbib{H\&P 6e \S5.3 (false sharing); \texttt{rules/11\_multicore-memory-model.md} ``False sharing'', ``Partitioning''.}
+\end{sol}
+
+% ---------------------------------------------------------------- Q8
+\questao{Four ways to count from four threads, measured.}
+\origem{original exercise on false sharing and per-thread accumulation, built on \texttt{rules/11\_multicore-memory-model.md}
+``False sharing'', ``True sharing / contention'', ``Partitioning'' and deck slides ``False sharing: different variables,
+same line'', ``Fixing it: padding, or not sharing at all'', ``Four ways to count from $N$ threads''; program
+\texttt{Listas/check/L11/FalseSharing}.}
+Four dedicated threads ($T=4$) each add $N = 5\times10^7$ to a total, in four variants:
+\begin{lstlisting}[language=CSharp]
+// (a) Interlocked.Increment(ref shared)            -- one shared counter
+// (b) slots[t]++              (long[] slots = new long[T])
+// (c) padded[t].Value++       (PaddedLong[] padded = new PaddedLong[T])
+// (d) long local = 0; ... local++; Interlocked.Add(ref total, local)   -- once per thread
+
+[StructLayout(LayoutKind.Explicit, Size = 128)]
+struct PaddedLong { [FieldOffset(0)] public long Value; }
+\end{lstlisting}
+\begin{enumerate}[label=(\alph*)]
+\item How many bytes do the four \texttt{long} slots of (b) occupy, and how many 64-byte lines can they touch? Trace the
+MESI state of the line in two cores when thread 0 and thread 1 alternately increment \texttt{slots[0]} and \texttt{slots[1]}.
+\item Why is \texttt{PaddedLong} 128 bytes and not 64? What does the deck's variant \texttt{[FieldOffset(64)]} add?
+\item Predict the ranking of (a)--(d) and justify it. Why does padding not help (a)?
+\item On an i7-9750H (6 cores/12 threads, .NET 10, Release) the program printed
+(a) 4534 ms, (b) 960 ms, (c) 386 ms, (d) 156 ms. Compute each variant's time relative to (c) and say whether the data
+support your prediction.
+\item The program also sums $10^7$ \texttt{int}s with
+\texttt{Parallel.ForEach(Partitioner.Create(0, n, 1 << 16), () => 0L, body, local => Interlocked.Add(ref par, local))}.
+How many ranges does the partitioner create, and why is this shape preferred to \texttt{Parallel.For(0, n, i => ...)}
+with an \texttt{Interlocked.Add} per element?
+\end{enumerate}
+\resolespaco
+\begin{sol}
+\begin{notacao}
+\item $T=4$ threads, $N=5\times10^7$ increments each; line size 64 B; RFO: read-for-ownership (a write miss that takes the line in M state).
+\end{notacao}
+\passo{1}{(a) $4 \times 8 = 32$ bytes. The array data is 8-byte aligned, not 64-byte aligned, so the 32 bytes lie in one
+line or straddle two adjacent lines; either way at least two slots share a line (up to $64/8=8$ \texttt{long}s fit in
+one). Trace: thread 0 writes \texttt{slots[0]}: core A takes the line in M (core B: I). Thread 1 writes
+\texttt{slots[1]}: B issues an RFO, A supplies the dirty line and goes to I, B goes to M. Thread 0's next write: RFO
+again, B $\to$ I, A $\to$ M. Every increment is a coherence miss: the line ping-pongs between the cores and the
+``independent'' counters serialize.}
+\passo{2}{(b) Two values 128 bytes apart can never share a 64-byte line nor an aligned 128-byte pair of lines. 128
+covers Intel's adjacent-line (spatial) prefetcher, which fetches lines in pairs, and Arm64 cores with 128-byte lines;
+the BCL pads its concurrent structures the same way. With the value at offset 64 (deck version), slot 0 is also at
+least 64 bytes away from the array header and from whatever object precedes the array.}
+\passo{3}{(c) Prediction: (a) slowest: every increment is a \texttt{lock}-prefixed read-modify-write on one line that all
+four cores want in M (true sharing); padding cannot help because there is only one variable --- the fix is not to share
+(d). (b) next: no atomics, but false sharing makes every store an RFO. (c) no sharing: each core keeps its line in M, a
+plain load--add--store per iteration in L1. (d) fastest: the counter lives in a register; one atomic per thread at the
+end.}
+\passo{4}{(d) Relative to (c) $=386$ ms: (a) $4534/386 = 11.7$; (b) $960/386 = 2.5$; (d) $156/386 = 0.40$. The order
+(a) $>$ (b) $>$ (c) $>$ (d) matches the prediction. These are single-run times on this machine (machine-dependent;
+re-run before quoting), and the program asserts that all four totals equal $T N = 2\times10^8$, so the speed of (b) is
+not bought with lost updates.}
+\passo{5}{(e) $\lceil 10^7 / 65536 \rceil = 153$ ranges (152 full ones and a tail). Each task runs a plain loop over a
+contiguous range (sequential access, no delegate call per element), keeps its partial sum in a local
+(\texttt{localInit}), and touches the shared total once per range (\texttt{localFinally}): 153 atomics instead of
+$10^7$ contended ones. The program asserts that the result equals the serial sum.}
+\par\textbf{Answer.} (a) 32 bytes in one or two lines; the line alternates M/I between the two cores on every write.
+(b) 128 B rules out adjacent-line-pair and 128-byte-line sharing; offset 64 also isolates slot 0 from the array header.
+(c) (a) $>$ (b) $>$ (c) $>$ (d) in time; padding cannot fix a single truly shared counter. (d) 11.7, 2.5, 1, 0.40 relative
+to (c): consistent with the prediction. (e) 153 ranges; one atomic per range instead of per element.
+\refbib{\texttt{rules/11\_multicore-memory-model.md} ``False sharing'', ``True sharing / contention'', ``Partitioning'';
+program \texttt{Listas/check/L11/FalseSharing/Program.cs}.}
+\end{sol}
+
+% =============================================================================
+\bloco{3}{Parallel speedup}{Questions 9--10}
+
+% ---------------------------------------------------------------- Q9
+\questao{Amdahl's law when the usable parallelism varies.}
+\fonte{\HPfont, Exercise 5.21, printed p.~458 [PDF p.~490]; solution in the on-disk H\&P 6e solutions manual (ch.~5
+solutions, p.~13 [PDF p.~59]).}
+5.21. [15] $<$5.1$>$ Assume that we have a function for an application of the form $F(i, p)$, which gives the fraction
+of time that exactly $i$ processors are usable given that a total of $p$ processors are available. This means that
+\[ \sum_{i=1}^{p} F(i, p) = 1 \]
+Assume that when $i$ processors are in use, the applications run $i$ times faster.
+\begin{enumerate}[label=\alph*.]
+\item Rewrite Amdahl's Law so that it gives the speedup as a function of $p$ for some application.
+\item An application A runs on single processor for a time T seconds. Different portions of its running time can
+improve if a larger number of processors is used. Figure 5.40 provides the details.
+\end{enumerate}
+How much speedup will A achieve when on 8 processors?
+\begin{enumerate}[label=\alph*.,start=3]
+\item Repeat for 32 processors and an infinite number of processors.
+\end{enumerate}
+\begin{refmaterial}
+\begin{center}\small
+\begin{tabular}{@{}lccccccc@{}}\toprule
+Fraction of T & 20\% & 20\% & 10\% & 5\% & 15\% & 20\% & 10\%\\
+Processors (P) & 1 & 2 & 4 & 6 & 8 & 16 & 128\\\bottomrule
+\end{tabular}\\[2pt]
+\textit{Figure 5.40 Percentage of application's A time that can use up to P processors.}
+\end{center}
+\end{refmaterial}
+\resolespaco
+\begin{sol}
+\begin{notacao}
+\item $T$: one-processor time; $f_k$: fraction of $T$ that can use up to $P_k$ processors (Figure 5.40).
+\item With $p$ processors available, portion $k$ runs on $\min(P_k, p)$ processors.
+\end{notacao}
+\passo{1}{(a) Portion $i$ takes $T\,F(i,p)/i$, so $t(p) = T\sum_{i=1}^{p} F(i,p)/i$ and
+\begin{equation} S(p) = \frac{T}{t(p)} = \frac{1}{\sum_{i=1}^{p} F(i,p)/i}. \end{equation}
+Classic Amdahl is the special case $F(1,p) = 1-f$, $F(p,p) = f$.}
+\passo{2}{(b) $p=8$: the 8-, 16- and 128-processor portions all run on 8.
+$t/T = 0.2/1 + 0.2/2 + 0.1/4 + 0.05/6 + 0.15/8 + 0.2/8 + 0.1/8 = 0.2 + 0.1 + 0.025 + 0.00833 + 0.01875 + 0.025 + 0.0125
+= 0.38958$, so $S(8) = 2.567$.}
+\passo{3}{(c) $p=32$: $t/T = 0.2 + 0.1 + 0.025 + 0.00833 + 0.01875 + 0.2/16 + 0.1/32 = 0.36771$, $S(32) = 2.720$.
+$p=\infty$: every portion uses its own maximum, $t/T = \dots + 0.2/16 + 0.1/128 = 0.36536$, $S(\infty) = 2.737$.}
+\par\textbf{Answer.} (a) $S(p) = 1/\sum_{i=1}^{p} F(i,p)/i$. (b) $S(8) \approx 2.57$ ($t = 0.390\,T$).
+(c) $S(32) \approx 2.72$ ($t = 0.368\,T$); $S(\infty) \approx 2.74$ ($t = 0.365\,T$). The 20\,\% that is serial caps the
+speedup at 5 and the 2-processor 20\,\% adds another $0.1\,T$: going from 8 to infinitely many processors gains only
+7\,\%. \emph{Comparison with the manual}: it agrees for 8 processors ($0.39\,T$) and $\infty$ ($0.36\,T$, i.e.\ 0.365
+truncated); for 32 processors it charges the 128-processor portion as $0.3/16$ (using 16 processors), giving $0.37\,T$
+--- the same to two digits, but the exact value is $0.3677\,T$ because that portion can use all 32.
+\refbib{H\&P 6e \S5.1 and \S1.9 (Amdahl's law); deck slide ``Speedup, efficiency, Amdahl''.}
+\end{sol}
+
+% ---------------------------------------------------------------- Q10
+\questao{Reading a scaling curve on 6 cores / 12 hardware threads.}
+\origem{original exercise on speedup, efficiency and SMT, built on \texttt{rules/11\_multicore-memory-model.md}
+``Parallel performance'' and deck slide ``Speedup, efficiency, Amdahl''. The timings are given data, not measurements.}
+A \texttt{Parallel.For} kernel has parallel fraction $f = 0.95$. On a laptop with 6 physical cores and SMT
+(\texttt{Environment.ProcessorCount} $=12$) it takes, with $n$ worker threads:
+\begin{center}\small
+\begin{tabular}{@{}lccccc@{}}\toprule
+$n$ & 1 & 2 & 4 & 6 & 12\\\midrule
+$T_n$ (s) & 12.0 & 6.4 & 3.5 & 2.6 & 2.3\\\bottomrule
+\end{tabular}
+\end{center}
+\begin{enumerate}[label=(\alph*)]
+\item Compute the Amdahl bound for $n=6$, $n=12$ and $n\to\infty$.
+\item Compute the measured speedup $S(n)$ and efficiency $E(n)$ for each $n$.
+\item Invert Amdahl's law on $S(6)$ to get the effective parallel fraction. Name two effects (other than the serial
+fraction) that make $S(6)$ fall short of the bound.
+\item A report says ``efficiency at 12 cores is 0.43''. What is wrong with that sentence, and what is the better
+summary?
+\end{enumerate}
+\resolespaco
+\begin{sol}
+\begin{notacao}
+\item $S(n) = T_1/T_n$, $E(n) = S(n)/n$; Amdahl $S_{max}(n) = 1/\big((1-f) + f/n\big)$; $f$: parallel fraction.
+\end{notacao}
+\passo{1}{(a) $S_{max}(6) = 1/(0.05 + 0.95/6) = 4.80$; $S_{max}(12) = 1/(0.05 + 0.95/12) = 7.74$;
+$S_{max}(\infty) = 1/0.05 = 20$.}
+\passo{2}{(b) $S = 1.875, 3.43, 4.62, 5.22$ for $n = 2, 4, 6, 12$; $E = 0.94, 0.86, 0.77, 0.43$.}
+\passo{3}{(c) $1/S = (1-f_{eff}) + f_{eff}/6 \Rightarrow f_{eff} = (1 - 1/S)/(1 - 1/6) = (1 - 1/4.615)/(5/6) = 0.94$:
+the curve behaves as if 6\,\% instead of 5\,\% were serial ($S(6)$ is 96\,\% of the bound). Typical causes: the turbo
+clock drops as more cores wake (part of the ``loss'' is frequency, not code), shared memory bandwidth / L3 contention,
+coherence traffic and the scheduling/merge overhead of \texttt{Parallel.For}.}
+\passo{4}{(d) The machine has 6 cores, not 12: threads 7--12 are SMT siblings that share execution units. Going from 6
+to 12 threads gave $T_6/T_{12} = 2.6/2.3 = 1.13$, a 13\,\% SMT gain, typical for compute-bound code. Note $S(12)=5.22$
+exceeds the 6-core bound 4.80 only because SMT adds throughput per core. Better summary: speedup 5.2 on 6 physical cores
+(efficiency $5.22/6 = 0.87$ per physical core), of which SMT contributes 13\,\%; plot scaling against physical cores and
+mark the SMT region separately.}
+\par\textbf{Answer.} (a) 4.80, 7.74, 20. (b) $S$: 1.875, 3.43, 4.62, 5.22; $E$: 0.94, 0.86, 0.77, 0.43.
+(c) $f_{eff} = 0.94$; turbo/frequency, bandwidth and coherence/scheduling overhead. (d) 12 logical $\ne$ 12 cores;
+report $S=5.2$ on 6 physical cores ($E = 0.87$) with a 13\,\% SMT gain.
+\refbib{\texttt{rules/11\_multicore-memory-model.md} ``Parallel performance'', pitfall ``Measuring scaling on all
+cores''; H\&P 6e \S5.1.}
+\end{sol}
+
+\end{document}

@@ -1,0 +1,678 @@
+% =============================================================================
+% L04 --- exercise list with answer key, one source file.
+% Preamble and macros follow the MPE list template (econometria-avancada-01-mpe,
+% Listas/lista-L05-book-exercises.tex), plus listings for code.
+%
+% TWO BUILDS (run from Listas/, each twice):
+%   pdflatex -interaction=nonstopmode -halt-on-error lista-L04-pipelines-ilp.tex
+%   pdflatex -interaction=nonstopmode -halt-on-error -jobname=lista-L04-pipelines-ilp-gabarito "\def\buildkey{}\input{lista-L04-pipelines-ilp.tex}"
+% Check: pdffonts on both PDFs -> Type 1 only, uni = yes.
+% Numbers: python Listas/check/L04-check.py ; C#/C programs: Listas/check/L04/
+% =============================================================================
+\documentclass[11pt,a4paper]{article}
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage{lmodern}   % Type 1 vector fonts (replaces PK bitmaps)
+\usepackage{cmap}      % ToUnicode CMap -> copyable text and accents
+\usepackage[english]{babel}
+\usepackage{amsmath,amssymb,amsfonts}
+\usepackage[a4paper,margin=2.2cm]{geometry}
+\usepackage{enumitem}
+\usepackage{fancyhdr}
+\usepackage{comment}
+% One cut file per job: parallel builds in one folder would otherwise share comment.cut and
+% swap solutions. Redefine DefaultCutFileName; overriding CommentCutFile alone is reset by comment.sty.
+\def\DefaultCutFileName{\def\CommentCutFile{\jobname.cut}}
+\usepackage{needspace}
+\usepackage{xcolor}
+\usepackage{microtype}
+\usepackage{booktabs}
+\usepackage{array}
+\usepackage{textcomp}
+\usepackage{listings}
+\usepackage[hidelinks]{hyperref}
+
+% ====================== CONFIGURATION ======================
+\newif\ifsolucoes
+\ifdefined\buildkey\solucoestrue\else\solucoesfalse\fi
+
+\newcommand{\disciplina}{Writing Efficient C\#/.NET by Leveraging Computer Architecture}
+\newcommand{\listatema}{L04 --- Pipelines, ILP and the code-optimization playbook}
+\newcommand{\espacoresol}{4.5cm}   % height of the solving space in the blank list
+
+% ====================== MACHINERY ======================
+\ifsolucoes\includecomment{sol}\else\excludecomment{sol}\fi
+
+\pagestyle{fancy}\fancyhf{}
+\lhead{\footnotesize\disciplina}
+\rhead{\footnotesize List L04\ifsolucoes{} --- Solutions\fi}
+\cfoot{\footnotesize\thepage}
+\renewcommand{\headrulewidth}{0.3pt}
+\setlength{\headheight}{14pt}
+
+\setlist{topsep=2pt,itemsep=2pt}
+\newcounter{questao}
+\renewcommand{\theequation}{Q\thequestao.\arabic{equation}}
+
+% Question (automatic numbering; resets the equation counter)
+\newcommand{\questao}[1]{\refstepcounter{questao}\setcounter{equation}{0}\medskip\needspace{5\baselineskip}\noindent
+  \textbf{Question \thequestao.}~#1\par}
+% Source line that opens every real exercise
+\newcommand{\fonte}[1]{\par\noindent{\small\textit{Source:} #1}\par\smallskip}
+% Origin line that opens every original exercise (never a book source line)
+\newcommand{\origem}[1]{\par\noindent{\small\sloppy\textit{Origin:} #1\par}\smallskip}
+% What a statement refers to outside itself (figure, table, earlier problem, code)
+\newenvironment{refmaterial}{\par\smallskip\noindent\begingroup\small\textbf{Referenced material.}~}{\endgroup\par\smallskip}
+
+% Notation list that opens a solution
+\newenvironment{notacao}{\par\smallskip\noindent\textbf{Notation.}\begin{itemize}[leftmargin=1.4em,topsep=1pt,itemsep=0pt]\small}{\end{itemize}}
+\allowdisplaybreaks
+
+% Solving space in the blank list
+\newcommand{\resolespaco}{\ifsolucoes\else\par\textit{Solution:}\vspace{\espacoresol}\par\fi}
+
+% Solution step (use inside sol)
+\newcommand{\passo}[2]{\par\smallskip\noindent\textbf{Step --- #1.}~#2}
+\newcommand{\intuicao}[1]{\par\smallskip\noindent\textit{Intuition.}~#1}
+\newcommand{\refbib}[1]{\par\smallskip\noindent{\footnotesize\color{black!60}\textbf{Ref:} #1}}
+\newcommand{\resposta}[1]{\par\smallskip\noindent\textbf{Answer.}~#1}
+
+% Code
+\lstset{basicstyle=\ttfamily\small,columns=fullflexible,keepspaces=true,breaklines=true,
+  upquote=true,showstringspaces=false,frame=single,framerule=0.3pt,rulecolor=\color{black!30},
+  xleftmargin=0.5em,xrightmargin=0.5em,aboveskip=4pt,belowskip=4pt,
+  keywordstyle=\color{blue!55!black}\bfseries,commentstyle=\color{black!55}\itshape}
+\lstdefinelanguage{CSharp}[Sharp]{C}{morekeywords={var,readonly,record,init,nameof,unchecked,checked,stackalloc,ref,in,out,sealed,static,unsafe,fixed,where}}
+\lstdefinelanguage{asm}{morecomment=[l]{;},morecomment=[l]{\#},sensitive=false}
+
+% =============================================================================
+\begin{document}
+\begin{center}
+  {\Large\bfseries \disciplina}\\[2pt]
+  {\large Exercise list: \listatema}\ifsolucoes\\[2pt]\textit{Solutions}\fi
+\end{center}
+\vspace{2pt}
+
+{\footnotesize\noindent\textbf{Instructions.} Scope: \texttt{rules/04\_pipelines-ilp.md} and the deck
+\texttt{Aula/class-04/class-04-pipelines-ilp.pdf}. Questions 1--6 are real exercises from Bryant and
+O'Hallaron, \textit{Computer Systems: A Programmer's Perspective}, 3rd ed.\ (CS:APP): Practice Problems
+(solutions at the chapter end) and Homework Problems (no answer in the book). Their statements are
+reproduced from the book PDF; what a statement refers to follows it in a \emph{Referenced material}
+block. Questions 7--10 are original C\# exercises. \texttt{Listas/check/L04-check.py} reproduces the
+numbers; \texttt{Listas/check/L04/} holds the C program of Question 6 (built with gcc) and the C\#
+program of Questions 8--10 (built with \texttt{dotnet}, .NET 10), whose disassembly was printed with
+\texttt{DOTNET\_JitDisasm}. Show your steps.\par}
+
+\bigskip
+% ---------------------------------------------------------------- Q1
+\questao{Where to put the pipeline registers (medium).}
+\fonte{Bryant and O'Hallaron, \textit{Computer Systems: A Programmer's Perspective}, 3rd ed.\ (2015),
+Ch.~4, \S4.4.3, Practice Problem 4.28, printed pp.~453--454 [PDF pp.~453--454]; solution in the book at
+the chapter end (pp.~525--526).}
+
+Suppose we analyze the combinational logic of Figure 4.32 and determine that it can be separated into a
+sequence of six blocks, named A to F, having delays of 80, 30, 60, 50, 70, and 10 ps, respectively,
+illustrated as follows:
+\begin{center}\small
+\begin{tabular}{|c|c|c|c|c|c|c|}
+\hline
+A: 80 ps & B: 30 ps & C: 60 ps & D: 50 ps & E: 70 ps & F: 10 ps & Reg: 20 ps\\
+\hline
+\end{tabular}\quad (clocked register after F)
+\end{center}
+We can create pipelined versions of this design by inserting pipeline registers between pairs of these
+blocks. Different combinations of pipeline depth (how many stages) and maximum throughput arise,
+depending on where we insert the pipeline registers. Assume that a pipeline register has a delay of
+20 ps.
+\begin{enumerate}[label=\Alph*.]
+\item Inserting a single register gives a two-stage pipeline. Where should the register be inserted to
+maximize throughput? What would be the throughput and latency?
+\item Where should two registers be inserted to maximize the throughput of a three-stage pipeline? What
+would be the throughput and latency?
+\item Where should three registers be inserted to maximize the throughput of a 4-stage pipeline? What
+would be the throughput and latency?
+\item What is the minimum number of stages that would yield a design with the maximum achievable
+throughput? Describe this design, its throughput, and its latency.
+\end{enumerate}
+\begin{refmaterial}
+Figure 4.32(a), unpipelined computation hardware: ``On each 320 ps cycle, the system spends 300 ps
+evaluating a combinational logic function and 20 ps storing the results in an output register''
+(delay 320 ps, throughput 3.12 GIPS). Throughput in GIPS is $1{,}000/(\text{clock period in ps})$.
+\end{refmaterial}
+\resolespaco
+\begin{sol}
+\begin{notacao}
+\item Stage delay: sum of its blocks; clock period $=\max(\text{stage delay})+20$ ps; throughput
+$=1000/\text{period}$ GIPS; latency $=\text{stages}\times\text{period}$.
+\end{notacao}
+\passo{A, two stages}{Split as evenly as possible around the half of 300 ps: A--C (170) $|$ D--F (130).
+Period $=190$ ps, throughput $1000/190=5.26$ GIPS, latency $2\times 190=380$ ps.}
+\passo{B, three stages}{A--B (110) $|$ C--D (110) $|$ E--F (80): period 130 ps, 7.69 GIPS, latency
+390 ps.}
+\passo{C, four stages}{A (80) $|$ B--C (90) $|$ D (50) $|$ E--F (80): period 110 ps, 9.09 GIPS, latency
+440 ps.}
+\passo{D, the limit}{Block A alone takes 80 ps and cannot be split, so no design beats $80+20=100$ ps
+(10.00 GIPS). Five stages reach it: A $|$ B $|$ C $|$ D $|$ E--F (E+F $=80$). Latency $5\times 100=500$
+ps. A sixth stage adds latency without throughput.}
+\resposta{A: after C, 5.26 GIPS, 380 ps. B: after B and D, 7.69 GIPS, 390 ps. C: after A, C and D,
+9.09 GIPS, 440 ps. D: five stages, 10.00 GIPS, 500 ps. A brute-force search over every register
+placement (check script) gives the same partitions, and they match the book's solution.}
+\refbib{CS:APP 3e \S4.4.3 ``Nonuniform Partitioning''; \texttt{rules/04\_pipelines-ilp.md},
+``Pipelining''.}
+\end{sol}
+
+% ---------------------------------------------------------------- Q2
+\questao{Diminishing returns of deep pipelining (basic).}
+\fonte{Bryant and O'Hallaron, \textit{CS:APP}, 3rd ed.\ (2015), Ch.~4, \S4.4.3, Practice Problem 4.29,
+printed pp.~454--455 [PDF pp.~454--455]; solution in the book at the chapter end (p.~526).}
+
+Suppose we could take the system of Figure 4.32 and divide it into an arbitrary number of pipeline
+stages $k$, each having a delay of $300/k$, and with each pipeline register having a delay of 20 ps.
+\begin{enumerate}[label=\Alph*.]
+\item What would be the latency and the throughput of the system, as functions of $k$?
+\item What would be the ultimate limit on the throughput?
+\end{enumerate}
+\begin{refmaterial}
+Figure 4.32: 300 ps of combinational logic followed by a 20 ps register (320 ps, 3.12 GIPS). Figure 4.37
+(six stages of 50 ps, each with a 20 ps register): ``Delay = 420 ps, throughput = 14.29 GIPS.''
+\end{refmaterial}
+\resolespaco
+\begin{sol}
+\passo{A}{Each stage takes $300/k+20$ ps, so
+\begin{equation}
+\text{latency}(k)=k\left(\frac{300}{k}+20\right)=300+20k\ \text{ps},\qquad
+\text{throughput}(k)=\frac{1000}{300/k+20}=\frac{1000k}{300+20k}\ \text{GIPS}.
+\end{equation}
+Checks: $k=1$ gives 3.12 GIPS (Fig.~4.32), $k=6$ gives 14.29 GIPS and 420 ps (Fig.~4.37).}
+\passo{B}{As $k\to\infty$, throughput $\to 1000/20=50$ GIPS while latency grows without bound.}
+\resposta{Latency $300+20k$ ps; throughput $1000k/(300+20k)$ GIPS; limit 50 GIPS, set by the register
+overhead (the book's answer).}
+\intuicao{The same law governs software: each extra stage (a call, a copy, a queue hop) adds fixed
+overhead, so splitting work into ever smaller steps stops paying.}
+\refbib{CS:APP 3e \S4.4.3 ``Diminishing Returns of Deep Pipelining''; \texttt{rules/04\_pipelines-ilp.md},
+``Pipelining''.}
+\end{sol}
+
+% ---------------------------------------------------------------- Q3
+\questao{Fewer operations, slower code: polynomial evaluation (medium).}
+\fonte{Bryant and O'Hallaron, \textit{CS:APP}, 3rd ed.\ (2015), Ch.~5, \S5.7, Practice Problems 5.5
+and 5.6, printed pp.~566--567 [PDF pp.~566--567]; solutions in the book at the chapter end (p.~611).}
+
+\textit{Problem 5.5.} Suppose we wish to write a function to evaluate a polynomial, where a polynomial of
+degree $n$ is defined to have a set of coefficients $a_0, a_1, a_2, \ldots, a_n$. For a value $x$, we
+evaluate the polynomial by computing
+\begin{equation*}
+a_0 + a_1x + a_2x^2 + \cdots + a_nx^n \tag{5.2}
+\end{equation*}
+This evaluation can be implemented by the following function, having as arguments an array of
+coefficients \texttt{a}, a value \texttt{x}, and the polynomial degree \texttt{degree} (the value $n$ in
+Equation 5.2). In this function, we compute both the successive terms of the equation and the successive
+powers of $x$ within a single loop:
+\begin{lstlisting}[language=C,numbers=left,numberstyle=\tiny]
+double poly(double a[], double x, long degree)
+{
+    long i;
+    double result = a[0];
+    double xpwr = x; /* Equals x^i at start of loop */
+    for (i = 1; i <= degree; i++) {
+        result += a[i] * xpwr;
+        xpwr = x * xpwr;
+    }
+    return result;
+}
+\end{lstlisting}
+\begin{enumerate}[label=\Alph*.]
+\item For degree $n$, how many additions and how many multiplications does this code perform?
+\item On our reference machine, with arithmetic operations having the latencies shown in Figure 5.12, we
+measure the CPE for this function to be 5.00. Explain how this CPE arises based on the data dependencies
+formed between iterations due to the operations implementing lines 7--8 of the function.
+\end{enumerate}
+\textit{Problem 5.6.} Let us continue exploring ways to evaluate polynomials, as described in Practice
+Problem 5.5. We can reduce the number of multiplications in evaluating a polynomial by applying Horner's
+method, named after British mathematician William G.\ Horner (1786--1837). The idea is to repeatedly
+factor out the powers of $x$ to get the following evaluation:
+\begin{equation*}
+a_0 + x(a_1 + x(a_2 + \cdots + x(a_{n-1} + xa_n)\cdots)) \tag{5.3}
+\end{equation*}
+Using Horner's method, we can implement polynomial evaluation using the following code:
+\begin{lstlisting}[language=C,numbers=left,numberstyle=\tiny]
+/* Apply Horner's method */
+double polyh(double a[], double x, long degree)
+{
+    long i;
+    double result = a[degree];
+    for (i = degree-1; i >= 0; i--)
+        result = a[i] + x*result;
+    return result;
+}
+\end{lstlisting}
+\begin{enumerate}[label=\Alph*.]
+\item For degree $n$, how many additions and how many multiplications does this code perform?
+\item On our reference machine, with the arithmetic operations having the latencies shown in Figure 5.12,
+we measure the CPE for this function to be 8.00. Explain how this CPE arises based on the data
+dependencies formed between iterations due to the operations implementing line 7 of the function.
+\item Explain how the function shown in Practice Problem 5.5 can run faster, even though it requires
+more operations.
+\end{enumerate}
+\begin{refmaterial}
+Figure 5.12 (latency, issue time and capacity of the reference machine, Intel Core i7 Haswell):
+\begin{center}\small
+\begin{tabular}{lcccccc}
+\toprule
+& \multicolumn{3}{c}{Integer} & \multicolumn{3}{c}{Floating point}\\
+\cmidrule(lr){2-4}\cmidrule(lr){5-7}
+Operation & Latency & Issue & Capacity & Latency & Issue & Capacity\\
+\midrule
+Addition & 1 & 1 & 4 & 3 & 1 & 1\\
+Multiplication & 3 & 1 & 1 & 5 & 1 & 2\\
+Division & 3--30 & 3--30 & 1 & 3--15 & 3--15 & 1\\
+\bottomrule
+\end{tabular}
+\end{center}
+\end{refmaterial}
+\resolespaco
+\begin{sol}
+\begin{notacao}
+\item $L_{+}=3$, $L_{\times}=5$: FP add and multiply latencies (Fig.~5.12); a loop-carried chain is a
+value computed in iteration $i$ and needed in iteration $i+1$.
+\end{notacao}
+\passo{5.5 A}{The loop runs $n$ times with two multiplications and one addition each: $2n$
+multiplications and $n$ additions.}
+\passo{5.5 B}{Two loop-carried chains: \texttt{xpwr = x * xpwr} (one multiply, 5 cycles per iteration)
+and \texttt{result += \ldots} (one add, 3 cycles). The product \texttt{a[i] * xpwr} hangs off the
+\texttt{xpwr} chain but is not on any chain itself. The longest chain is the multiply: CPE $=5.00$.}
+\passo{5.6 A}{$n$ multiplications and $n$ additions.}
+\passo{5.6 B}{Line 7 puts both operations on one chain: \texttt{result} must be multiplied by
+\texttt{x} (5 cycles) and then added to \texttt{a[i]} (3 cycles) before the next iteration can start:
+CPE $=5+3=8.00$.}
+\passo{5.6 C}{In \texttt{poly} the add chain and the multiply chain run in parallel and the extra
+multiplication is off the critical path, so the critical path per iteration is 5 cycles, against 8 for
+Horner. Out-of-order hardware executes the extra operations for free.}
+\resposta{\texttt{poly}: $n$ additions, $2n$ multiplications, CPE 5 (the \texttt{xpwr} multiply chain).
+\texttt{polyh}: $n$ and $n$, CPE 8 (multiply then add on one chain). Fewer operations lose to a shorter
+critical path. Same as the book's solutions.}
+\refbib{CS:APP 3e \S5.7.3, Fig.~5.12; \texttt{rules/04\_pipelines-ilp.md}, ``Two bounds''.}
+\end{sol}
+
+% ---------------------------------------------------------------- Q4
+\questao{Five ways to parenthesize a product (hard).}
+\fonte{Bryant and O'Hallaron, \textit{CS:APP}, 3rd ed.\ (2015), Ch.~5, \S5.9.2, Practice Problem 5.8,
+printed pp.~581--582 [PDF pp.~581--582]; solution in the book at the chapter end (p.~612).}
+
+Consider the following function for computing the product of an array of $n$ double-precision numbers.
+We have unrolled the loop by a factor of 3.
+\begin{lstlisting}[language=C]
+double aprod(double a[], long n)
+{
+    long i;
+    double x, y, z;
+    double r = 1;
+    for (i = 0; i < n-2; i+= 3) {
+        x = a[i]; y = a[i+1]; z = a[i+2];
+        r = r * x * y * z; /* Product computation */
+    }
+    for (; i < n; i++)
+        r *= a[i];
+    return r;
+}
+\end{lstlisting}
+For the line labeled ``Product computation,'' we can use parentheses to create five different
+associations of the computation, as follows:
+\begin{lstlisting}[language=C]
+r = ((r * x) * y) * z; /* A1 */
+r = (r * (x * y)) * z; /* A2 */
+r = r * ((x * y) * z); /* A3 */
+r = r * (x * (y * z)); /* A4 */
+r = (r * x) * (y * z); /* A5 */
+\end{lstlisting}
+Assume we run these functions on a machine where floating-point multiplication has a latency of 5 clock
+cycles. Determine the lower bound on the CPE set by the data dependencies of the multiplication. (Hint:
+It helps to draw a data-flow representation of how \texttt{r} is computed on every iteration.)
+\resolespaco
+\begin{sol}
+\begin{notacao}
+\item $P$: number of multiplications on the path from the old \texttt{r} to the new \texttt{r} in one
+iteration; one iteration handles 3 elements; CPE bound $=5P/3$.
+\end{notacao}
+\passo{1, count $P$}{A1: \texttt{r*x}, then \texttt{*y}, then \texttt{*z}: $P=3$. A2: \texttt{x*y} is
+independent of \texttt{r}; \texttt{r*(xy)} then \texttt{*z}: $P=2$. A3 and A4: the product of
+\texttt{x}, \texttt{y}, \texttt{z} is formed off the path; only the final \texttt{r*(\ldots)} is on it:
+$P=1$. A5: \texttt{r*x}, then \texttt{*(yz)}: $P=2$.}
+\passo{2, bounds}{A1: $15/3=5.00$; A2 and A5: $10/3=3.33$; A3 and A4: $5/3=1.67$.}
+\resposta{CPE $\ge 5.00$ (A1), $3.33$ (A2, A5), $1.67$ (A3, A4), as in the book's solution, which also
+reports that a Haswell reaches these values.}
+\intuicao{Reassociation shortens the chain without adding accumulators. The JIT will not do it for
+\texttt{double}: the rounding differs (Question 10), so it is the programmer's decision.}
+\refbib{CS:APP 3e \S5.9.2; \texttt{rules/04\_pipelines-ilp.md}, ``The CS:APP sequence'', item 6.}
+\end{sol}
+
+% ---------------------------------------------------------------- Q5
+\questao{Critical path of an inner product (medium).}
+\fonte{Bryant and O'Hallaron, \textit{CS:APP}, 3rd ed.\ (2015), Ch.~5, Homework Problem 5.13, printed
+pp.~606--607 [PDF pp.~606--607]; no answer in the book. The 2nd-edition \textit{Instructor's Solution
+Manual} on disk solves the same exercise as its Problem 5.15 (for a machine with one load unit).}
+
+Suppose we wish to write a procedure that computes the inner product of two vectors \texttt{u} and
+\texttt{v}. An abstract version of the function has a CPE of 14--18 with x86-64 for different types of
+integer and floating-point data. By doing the same sort of transformations we did to transform the
+abstract program \texttt{combine1} into the more efficient \texttt{combine4}, we get the following code:
+\begin{lstlisting}[language=C,numbers=left,numberstyle=\tiny]
+/* Inner product. Accumulate in temporary */
+void inner4(vec_ptr u, vec_ptr v, data_t *dest)
+{
+    long i;
+    long length = vec_length(u);
+    data_t *udata = get_vec_start(u);
+    data_t *vdata = get_vec_start(v);
+    data_t sum = (data_t) 0;
+
+    for (i = 0; i < length; i++) {
+        sum = sum + udata[i] * vdata[i];
+    }
+    *dest = sum;
+}
+\end{lstlisting}
+Our measurements show that this function has CPEs of 1.50 for integer data and 3.00 for floating-point
+data. For data type \texttt{double}, the x86-64 assembly code for the inner loop is as follows:
+\begin{lstlisting}[language=asm]
+   Inner loop of inner4. data_t = double, OP = *
+   udata in %rbp, vdata in %rax, sum in %xmm0
+   i in %rcx, limit in %rbx
+1 .L15:                                    loop:
+2   vmovsd 0(%rbp,%rcx,8), %xmm1             Get udata[i]
+3   vmulsd (%rax,%rcx,8), %xmm1, %xmm1       Multiply by vdata[i]
+4   vaddsd %xmm1, %xmm0, %xmm0               Add to sum
+5   addq   $1, %rcx                          Increment i
+6   cmpq   %rbx, %rcx                        Compare i:limit
+7   jne    .L15                              If !=, goto loop
+\end{lstlisting}
+Assume that the functional units have the characteristics listed in Figure 5.12.
+\begin{enumerate}[label=\Alph*.]
+\item Diagram how this instruction sequence would be decoded into operations and show how the data
+dependencies between them would create a critical path of operations, in the style of Figures 5.13 and
+5.14.
+\item For data type \texttt{double}, what lower bound on the CPE is determined by the critical path?
+\item Assuming similar instruction sequences for the integer code as well, what lower bound on the CPE is
+determined by the critical path for integer data?
+\item Explain how the floating-point versions can have CPEs of 3.00, even though the multiplication
+operation requires 5 clock cycles.
+\end{enumerate}
+\begin{refmaterial}
+Figure 5.12 is reproduced in Question 3. Figures 5.13--5.14 draw each instruction as its operations
+(\texttt{load}, \texttt{mul}, \texttt{add}, \texttt{cmp}, \texttt{jne}) with arrows from the registers
+they read to the registers they write, and then keep only the loop-carried registers to expose the
+critical path. Haswell has two load units (\S5.7.1).
+\end{refmaterial}
+\resolespaco
+\begin{sol}
+\passo{A, operations}{Line 2: \texttt{load} (reads \texttt{\%rbp}, \texttt{\%rcx}) $\to$ \texttt{\%xmm1}.
+Line 3: \texttt{load} of \texttt{vdata[i]} and \texttt{mul} $\to$ \texttt{\%xmm1}. Line 4: \texttt{add}
+\texttt{\%xmm0} $\gets$ \texttt{\%xmm0}+\texttt{\%xmm1}. Line 5: \texttt{add} \texttt{\%rcx}. Lines 6--7:
+\texttt{cmp}, \texttt{jne}. Loop-carried registers: \texttt{\%xmm0} (through the FP \texttt{add}) and
+\texttt{\%rcx} (through the integer \texttt{add}). The two loads and the \texttt{mul} depend only on
+\texttt{\%rcx}, so in the reduced diagram they hang off the \texttt{\%rcx} chain and feed the
+\texttt{\%xmm0} chain: two chains, $\texttt{\%xmm0}\to\texttt{add}\to\texttt{\%xmm0}$ (critical) and
+$\texttt{\%rcx}\to\texttt{add}\to\texttt{\%rcx}$.}
+\passo{B}{The critical path is one FP addition per element: CPE $\ge L_{+}=3.00$.}
+\passo{C}{Integer: one integer add per element on the chain, CPE $\ge 1.00$. The measured 1.50 means
+another resource, not the critical path, limits the integer version.}
+\passo{D}{The multiplication of iteration $i$ needs only \texttt{\%rcx}, not \texttt{sum}; it is not on
+the critical path. The pipelined multiplier (issue time 1) starts one multiply per element while the
+adds wait for each other, so multiplies of later iterations overlap the add chain.}
+\resposta{B: 3.00. C: 1.00. D: the multiply is off the critical path and pipelined. This agrees with the
+2nd-ed.\ manual's solution (``the critical path is formed by the addition operation updating variable
+sum'').}
+\refbib{CS:APP 3e \S5.7.3, Figs.~5.13--5.14; \texttt{rules/04\_pipelines-ilp.md}, ``Two bounds''.}
+\end{sol}
+
+% ---------------------------------------------------------------- Q6
+\questao{Unrolling the inner product: $6\times 1$ and $6\times 6$ (hard).}
+\fonte{Bryant and O'Hallaron, \textit{CS:APP}, 3rd ed.\ (2015), Ch.~5, Homework Problems 5.14 and 5.15,
+printed p.~607 [PDF p.~607]; no answer in the book. The 2nd-edition \textit{Instructor's Solution
+Manual} on disk solves the same exercises as its Problems 5.16--5.17 (with $3\times 1$ and $3\times 3$,
+one load unit).}
+
+\textit{5.14.} Write a version of the inner product procedure described in Problem 5.13 that uses
+$6\times 1$ loop unrolling. For x86-64, our measurements of the unrolled version give a CPE of 1.07 for
+integer data but still 3.01 for both floating-point data.
+\begin{enumerate}[label=\Alph*.]
+\item Explain why any (scalar) version of an inner product procedure running on an Intel Core i7
+Haswell processor cannot achieve a CPE less than 1.00.
+\item Explain why the performance for floating-point data did not improve with loop unrolling.
+\end{enumerate}
+\textit{5.15.} Write a version of the inner product procedure described in Problem 5.13 that uses
+$6\times 6$ loop unrolling. Our measurements for this function with x86-64 give a CPE of 1.06 for integer
+data and 1.01 for floating-point data.
+
+What factor limits the performance to a CPE of 1.00?
+\begin{refmaterial}
+Problem 5.13 (Question 5): \texttt{inner4} computes \texttt{sum = sum + udata[i] * vdata[i]} over
+\texttt{length} elements and stores \texttt{*dest = sum}; Figure 5.12 is in Question 3; Haswell has two
+load units, each able to start one load per cycle.
+\end{refmaterial}
+\resolespaco
+\begin{sol}
+\passo{1, code}{\sloppy The two loops below were compiled with \texttt{gcc -O2} (MSYS2), file
+\texttt{Listas/check/L04/\allowbreak inner.c}, and checked against \texttt{inner4} for every length from 0 to 1003
+(all three returned the same sums; output \texttt{L04 inner.c: all checks passed}).}
+\begin{lstlisting}[language=C]
+/* 6 x 1: six elements per iteration, one accumulator */
+for (i = 0; i < n - 5; i += 6)
+    sum = sum + u[i]*v[i] + u[i+1]*v[i+1] + u[i+2]*v[i+2]
+              + u[i+3]*v[i+3] + u[i+4]*v[i+4] + u[i+5]*v[i+5];
+for (; i < n; i++) sum = sum + u[i]*v[i];
+
+/* 6 x 6: six accumulators, six independent chains */
+for (i = 0; i < n - 5; i += 6) {
+    s0 = s0 + u[i]*v[i];     s1 = s1 + u[i+1]*v[i+1];
+    s2 = s2 + u[i+2]*v[i+2]; s3 = s3 + u[i+3]*v[i+3];
+    s4 = s4 + u[i+4]*v[i+4]; s5 = s5 + u[i+5]*v[i+5];
+}
+for (; i < n; i++) s0 = s0 + u[i]*v[i];
+sum = (s0 + s1) + (s2 + s3) + (s4 + s5);
+\end{lstlisting}
+\passo{5.14 A}{Every element needs two loads (\texttt{u[i]} and \texttt{v[i]}). Two load units, each
+issuing one load per cycle, give at most two loads per cycle, hence at least one cycle per element: CPE
+$\ge 2/2=1.00$ for any scalar version (throughput bound of the loads).}
+\passo{5.14 B}{C evaluates \texttt{sum + p0 + p1 + \ldots} left to right, so all six additions are still
+on one chain through \texttt{sum}: six dependent FP adds per six elements, CPE $\ge L_{+}=3$. Unrolling
+removed loop overhead (which is why the integer version improved towards 1) but not the latency bound.}
+\passo{5.15}{With six accumulators the add chains are independent: the latency bound becomes $3/6=0.5$,
+below the load bound, and the FP adder (capacity 1, issue 1) allows 1 add per cycle. The binding limit
+is the two load units: CPE $\to 1.00$.}
+\resposta{A: two loads per element on two load units. B: the single accumulator keeps the FP add chain
+(latency 3). 5.15: the load units. This matches the 2nd-ed.\ manual's reasoning, adapted from one load
+unit (CPE 2 bound there) to Haswell's two.}
+\refbib{CS:APP 3e \S5.8--5.9; \texttt{rules/04\_pipelines-ilp.md}, ``Two bounds'' (``with two load units
+and one load per element, CPE $\ge 0.5$'').}
+\end{sol}
+
+% ---------------------------------------------------------------- Q7
+\questao{How many accumulators? (basic).}
+\origem{original exercise on the number of accumulators, built on \texttt{rules/04\_pipelines-ilp.md},
+``Two bounds'' and ``Limiting factors'' (self-check question 3); deck class 04, slide ``How many
+accumulators?''; CS:APP 3e \S5.9.1.}
+
+\begin{enumerate}[label=(\alph*)]
+\item An operation has latency $L=4$ and the core can start $C=2$ of them per cycle. How many independent
+accumulators does a reduction need to reach the throughput bound, and what CPE does it then reach?
+\item Same question for a \texttt{double} multiply on the CS:APP reference machine (Fig.~5.12 in
+Question 3) and for a \texttt{double} add.
+\item A colleague uses 16 \texttt{double} accumulators ``to be safe''. Without AVX-512, what happens, and
+what would you see in the disassembly?
+\end{enumerate}
+\resolespaco
+\begin{sol}
+\begin{notacao}
+\item $k$: number of accumulators; with $k$ chains the latency bound is $L/k$, the throughput bound
+$1/C$; both meet when $k\ge L\cdot C$.
+\end{notacao}
+\passo{a}{$k\ge 4\times 2=8$; CPE $=1/C=0.5$. With $k=4$, CPE $=L/k=1$.}
+\passo{b}{FP multiply: $L=5$, $C=2$: $k\ge 10$, CPE $0.5$. FP add: $L=3$, $C=1$: $k\ge 3$, CPE $1$.}
+\passo{c}{x86-64 without AVX-512 has 16 vector registers; 16 accumulators plus the loaded values and
+loop temporaries do not fit, so the JIT spills accumulators to the stack. Each spilled accumulator adds a
+store and a load per iteration, and the store-to-load forwarding latency joins the chain. In the
+disassembly: \texttt{vmovsd qword ptr [rsp+...]} stores and reloads inside the loop body.}
+\resposta{(a) 8 accumulators, CPE 0.5. (b) 10 for FP multiply, 3 for FP add. (c) Register spills:
+stack loads and stores in the loop, slower than 8--10 accumulators.}
+\refbib{\texttt{rules/04\_pipelines-ilp.md}, ``Two bounds'', ``Limiting factors''; CS:APP 3e \S5.9.1,
+\S5.11.1.}
+\end{sol}
+
+% ---------------------------------------------------------------- Q8
+\questao{\texttt{combine1} in C\#: what blocks the optimizer (medium).}
+\origem{original exercise on optimization blockers, built on \texttt{rules/04\_pipelines-ilp.md},
+``The CS:APP sequence'', items 1--3, and ``Code patterns'' (self-check question 4); deck class 04,
+slides ``combine'' and ``combine4''. Disassembly from .NET 10, x64, \texttt{DOTNET\_TieredCompilation=0}
+(FullOpts), run in \texttt{Listas/check/L04/}.}
+
+\begin{lstlisting}[language=CSharp]
+sealed class Combiner(double[] data)
+{
+    private readonly double[] _data = data;
+    private double _acc;
+
+    public double Combine1Inl()
+    {
+        _acc = 1.0;
+        for (int i = 0; i < LengthI(); i++) _acc *= GetI(i);
+        return _acc;
+    }
+    int LengthI() => _data.Length;
+    double GetI(int i) => _data[i];
+}
+\end{lstlisting}
+The JIT inlines \texttt{LengthI} and \texttt{GetI}. Its loop body is:
+\begin{lstlisting}[language=asm]
+G_M000_IG03:
+       vmovsd   xmm0, qword ptr [rcx+0x10]
+       mov      r8, rdx
+       cmp      eax, dword ptr [r8+0x08]
+       jae      SHORT G_M000_IG06
+       vmulsd   xmm0, xmm0, qword ptr [r8+8*rax+0x10]
+       vmovsd   qword ptr [rcx+0x10], xmm0
+       inc      eax
+       cmp      dword ptr [rdx+0x08], eax
+       jg       SHORT G_M000_IG03
+\end{lstlisting}
+\begin{enumerate}[label=(\alph*)]
+\item Which instructions are the field accumulator \texttt{\_acc}, the bounds check and the loop test?
+\item What is the loop-carried dependency chain, and why is it longer than in \texttt{combine4}
+(\texttt{double acc} local, \texttt{ReadOnlySpan<double>})?
+\item Rewrite the method as \texttt{combine4}, and list the CS:APP steps you applied.
+\end{enumerate}
+\resolespaco
+\begin{sol}
+\passo{a}{\texttt{vmovsd xmm0, [rcx+0x10]} loads \texttt{\_acc} (\texttt{this} is in \texttt{rcx}, the
+field at offset 0x10) and \texttt{vmovsd [rcx+0x10], xmm0} stores it back every iteration.
+\texttt{cmp eax, [r8+0x08]} / \texttt{jae} is the bounds check of \texttt{\_data[i]}: the loop bound
+reaches the loop through an inlined accessor on a field, and in this shape the JIT did not remove the
+check (\texttt{IG06} calls
+\texttt{CORINFO\_HELP\_RNGCHKFAIL}). \texttt{inc eax; cmp [rdx+0x08], eax; jg} is the loop test, which
+reloads \texttt{\_data.Length} every iteration.}
+\passo{b}{The chain runs through memory: load \texttt{\_acc} $\to$ \texttt{vmulsd} $\to$ store
+\texttt{\_acc} $\to$ next iteration's load of the same address. The reload is satisfied by
+store-to-load forwarding, which adds its latency to the multiply latency on every iteration. In
+\texttt{combine4} the accumulator stays in a register and the chain is only the multiply (CPE
+$\approx L_{\times}$). The JIT keeps \texttt{\_acc} in memory because it is a heap field: it does not
+register-promote it across this loop.}
+\passo{c}{The rewrite (built and run in \texttt{Listas/check/L04/}; its result is bitwise equal to the
+field version's, \texttt{combine4==combine1 True}):}
+\begin{lstlisting}[language=CSharp]
+public static double Combine4(ReadOnlySpan<double> d)
+{
+    double acc = 1.0;                                // local: lives in a register
+    for (int i = 0; i < d.Length; i++) acc *= d[i];  // bound = d.Length: no bounds check
+    return acc;
+}
+\end{lstlisting}
+\noindent Steps: code motion (the length is read once, as \texttt{d.Length}), reduce procedure calls
+(direct span access instead of accessors), eliminate unneeded memory references (local accumulator).
+\resposta{(a) Load/store of \texttt{[rcx+0x10]} = \texttt{\_acc}; \texttt{cmp}/\texttt{jae} = bounds
+check; \texttt{cmp [rdx+0x08]}/\texttt{jg} = loop test. (b) Multiply plus a store-forwarded reload per
+iteration. (c) \texttt{Combine4} above.}
+\refbib{\texttt{rules/04\_pipelines-ilp.md}, ``The CS:APP sequence'', ``Code patterns''; CS:APP 3e
+\S5.4--5.6, \S5.12.}
+\end{sol}
+
+% ---------------------------------------------------------------- Q9
+\questao{Which loops keep their bounds check? (hard).}
+\origem{original exercise on bounds-check elimination, built on \texttt{rules/04\_pipelines-ilp.md},
+``Bounds-check elimination in RyuJIT'' (self-check question 6); deck class 04, slides ``Bounds-check
+elimination (BCE)'' and ``When the check stays''. Disassembly from .NET 10, x64,
+\texttt{DOTNET\_TieredCompilation=0} (FullOpts), \texttt{DOTNET\_JitDisasm="*Bce*"}, in
+\texttt{Listas/check/L04/}.}
+
+For each method, predict whether the loop body contains a bounds check (a \texttt{cmp}/\texttt{jae}
+pair that jumps to a call of \texttt{CORINFO\_HELP\_RNGCHKFAIL}), then explain.
+\begin{lstlisting}[language=CSharp]
+int BceLength(int[] a)  { int s = 0; for (int i = 0; i < a.Length; i++) s += a[i]; return s; }
+int BceParam(int[] a, int n) { int s = 0; for (int i = 0; i < n; i++) s += a[i]; return s; }
+int BceNext(int[] a)    { int s = a[0]; for (int i = 0; i < a.Length - 1; i++) s += a[i + 1]; return s; }
+int BceTwo(int[] a, int[] b) { int s = 0; for (int i = 0; i < a.Length; i++) s += a[i] + b[i]; return s; }
+int BceSlice(ReadOnlySpan<int> s, int n)
+    { s = s[..n]; int t = 0; for (int i = 0; i < s.Length; i++) t += s[i]; return t; }
+int BceReverse(int[] a) { int s = 0; for (int i = a.Length - 1; i >= 0; i--) s += a[i]; return s; }
+\end{lstlisting}
+\resolespaco
+\begin{sol}
+\passo{1, what the JIT emitted}{Observed in the listings:
+\begin{itemize}[leftmargin=1.4em]
+\item \texttt{BceLength}: no check; the loop is \texttt{add eax,[rcx]; add rcx,4; dec edx; jne}.
+\item \texttt{BceSlice}: one check at the slice (\texttt{cmp edx,ecx; ja} $\to$
+\texttt{ThrowArgumentOutOfRangeException}), none in the loop.
+\item \texttt{BceNext}: one check for \texttt{a[0]} before the loop, none inside: the JIT proved
+\texttt{i+1 < a.Length} from \texttt{i < a.Length-1}.
+\item \texttt{BceParam}, \texttt{BceTwo}, \texttt{BceReverse}: \emph{loop cloning}. The JIT emits two
+copies of the loop. A guard before the loop (\texttt{cmp [rcx+0x08], edx; jl} for \texttt{n <= a.Length};
+\texttt{cmp [rdx+0x08], r10d; jl} for \texttt{b.Length >= a.Length}) selects a fast copy without any
+check; the slow copy, taken only when the guard fails, keeps \texttt{cmp}/\texttt{jae} per element so
+that the exception is thrown at the right iteration.
+\end{itemize}}
+\passo{2, explanation}{The check can go when the JIT proves $0\le i<\text{length}$ from the loop's own
+condition on the same array or span (\texttt{BceLength}, \texttt{BceNext}, \texttt{BceSlice} after the
+one check of \texttt{s[..n]}). When the proof needs a fact about another value (\texttt{n}, \texttt{b},
+or the reversed bound), the JIT tests that fact once and clones. A check stays on the hot path only when
+no such loop-invariant fact exists, e.g.\ an index read from data (\texttt{a[idx[i]]}).}
+\resposta{In the hot path of all six loops there is no per-element check on .NET 10: three by direct
+proof, three by loop cloning with a one-time guard. Older runtimes (and Tier0 code) differ, so read the
+Tier1/FullOpts listing of your own runtime.}
+\refbib{\texttt{rules/04\_pipelines-ilp.md}, ``Bounds-check elimination in RyuJIT'';
+\texttt{rules/03\_machine-code-jit.md}, ``Arrays''.}
+\end{sol}
+
+% ---------------------------------------------------------------- Q10
+\questao{Is the faster version still correct? Reassociation and tolerances (medium).}
+\origem{original exercise on testing reassociated code, built on \texttt{rules/04\_pipelines-ilp.md},
+``The CS:APP sequence'' items 5--6 and the pitfall ``Measuring a faster version that computes a different
+result'' (self-check question 5); \texttt{rules/02\_data-representation.md}, ``IEEE 754''. Program run in
+\texttt{Listas/check/L04/}.}
+
+\begin{enumerate}[label=(\alph*)]
+\item Evaluate by hand, in \texttt{double}, the sum of \texttt{\{1e16, 1.0, -1e16, 1.0\}} left to right,
+and with two accumulators (even and odd indices) combined at the end.
+\item The product of 10,001 values near 1 is computed by \texttt{combine4}, by the $4\times 4$ version
+(four accumulators, \texttt{(a0*a1)*(a2*a3)}) and by $2\times 1a$ (\texttt{acc *= d[i]*d[i+1]}). Which
+results can differ from \texttt{combine4} in the last bits, and how should a test compare them?
+\item Why does the same test for \texttt{int} sums with four accumulators use \texttt{==}?
+\end{enumerate}
+\resolespaco
+\begin{sol}
+\passo{a}{Left to right: $10^{16}+1$ rounds to $10^{16}$ (the spacing of \texttt{double} at $10^{16}$
+is 2), then $-10^{16}$ gives 0, then $+1$ gives \textbf{1}. Two accumulators: even $=10^{16}-10^{16}=0$,
+odd $=1+1=2$, total \textbf{2}. The program printed \texttt{sequential=1 two-accumulator=2}.}
+\passo{b}{Every reassociated version may differ in the last bits; only \texttt{combine4} and the
+field-based \texttt{combine1} perform the same operations in the same order. Observed: \texttt{combine4}
+equals \texttt{combine1} bitwise, while $4\times 4$ gives \texttt{0.9767633918032651} and $2\times 1a$
+\texttt{0.9767633918032701} against \texttt{0.976763391803264}. Compare with a relative tolerance,
+$|r-r_{ref}|\le \varepsilon\,|r_{ref}|$; the check uses $\varepsilon=10^{-12}$ and all variants pass.}
+\passo{c}{Integer addition wraps modulo $2^{32}$ and is associative and commutative, so any grouping
+gives the identical bit pattern: the program's \texttt{int} check with four accumulators passes with
+\texttt{==}.}
+\resposta{(a) 1 versus 2. (b) $4\times 4$ and $2\times 1a$ differ in the last digits; assert with a
+relative tolerance. (c) Wrapping integer arithmetic is associative, so exact equality holds.}
+\refbib{\texttt{rules/04\_pipelines-ilp.md}, ``The CS:APP sequence'', pitfalls;
+\texttt{rules/02\_data-representation.md}, ``IEEE 754''; CS:APP 3e \S2.4.5, \S5.9.2.}
+\end{sol}
+
+\end{document}

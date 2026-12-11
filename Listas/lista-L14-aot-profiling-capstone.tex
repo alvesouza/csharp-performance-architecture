@@ -1,0 +1,736 @@
+% =============================================================================
+% L14 --- Whole-Program Performance: Linking, Startup, AOT and Profiling (Capstone): exercise list with answer key (one source, two PDFs).
+%   List:       pdflatex -interaction=nonstopmode -halt-on-error lista-L14-aot-profiling-capstone.tex            (2x)
+%   Answer key: pdflatex -interaction=nonstopmode -halt-on-error -jobname=lista-L14-aot-profiling-capstone-gabarito "\def\buildkey{}\input{lista-L14-aot-profiling-capstone.tex}"  (2x)
+% Numbers: python Listas/check/L14-check.py ; programs: Listas/check/L14/ (dotnet run -c Release).
+% =============================================================================
+\documentclass[11pt,a4paper]{article}
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage{lmodern}   % Type 1 vector fonts (replaces PK bitmaps)
+\usepackage{cmap}      % ToUnicode CMap -> copyable text and accents
+\usepackage[english]{babel}
+\usepackage{amsmath,amssymb,amsfonts}
+\usepackage[a4paper,margin=2.2cm]{geometry}
+\usepackage{enumitem}
+\usepackage{fancyhdr}
+\usepackage{comment}
+% One cut file per job: parallel builds in one folder would otherwise share comment.cut and
+% swap solutions. Redefine DefaultCutFileName; overriding CommentCutFile alone is reset by comment.sty.
+\def\DefaultCutFileName{\def\CommentCutFile{\jobname.cut}}
+\usepackage{needspace}
+\usepackage{xcolor}
+\usepackage{microtype}
+\usepackage{booktabs}
+\usepackage{array}
+\usepackage{listings}
+\usepackage[hidelinks]{hyperref}
+
+\lstset{basicstyle=\ttfamily\footnotesize,columns=fullflexible,keepspaces=true,breaklines=true,
+  frame=single,framesep=2pt,xleftmargin=4pt,xrightmargin=4pt,showstringspaces=false,
+  upquote=true,literate={≤}{{$\le$}}1 {≥}{{$\ge$}}1 {→}{{$\to$}}1}
+\lstdefinelanguage{CSharp}[Sharp]{C}{morekeywords={var,async,await,record,init,nint,nuint,stackalloc,ref,readonly,unsafe,fixed,in,out,is,not,and,or,when,static,sealed,using,namespace,yield,lock,volatile,checked,unchecked,partial,required,scoped}}
+
+% ====================== CONFIGURATION ======================
+\newif\ifsolucoes
+\ifdefined\buildkey\solucoestrue\else\solucoesfalse\fi
+
+\newcommand{\disciplina}{Writing Efficient C\#/.NET by Leveraging Computer Architecture}
+\newcommand{\listatema}{L14 --- Whole-Program Performance: Linking, Startup, AOT and Profiling (Capstone)}
+\newcommand{\espacoresol}{4.5cm}   % height of the solving space in the blank list
+
+% ====================== MACHINERY ======================
+\ifsolucoes\includecomment{sol}\else\excludecomment{sol}\fi
+
+\pagestyle{fancy}\fancyhf{}
+\lhead{\footnotesize\disciplina}
+\rhead{\footnotesize List L14\ifsolucoes{} --- Solutions\fi}
+\cfoot{\footnotesize\thepage}
+\renewcommand{\headrulewidth}{0.3pt}
+\setlength{\headheight}{14pt}
+
+\setlist{topsep=2pt,itemsep=2pt}
+\newcounter{questao}
+\renewcommand{\theequation}{Q\thequestao.\arabic{equation}}
+
+\newcommand{\bloco}[3]{\bigskip\noindent
+  {\large\bfseries\color{blue!55!black}Block #1 --- #2}\hfill\textit{(#3)}\par
+  \noindent\rule{\linewidth}{0.3pt}\smallskip}
+\newcommand{\questao}[1]{\refstepcounter{questao}\setcounter{equation}{0}\medskip\needspace{5\baselineskip}\noindent
+  \textbf{Question \thequestao.}~#1\par}
+\newcommand{\fonte}[1]{\par\noindent{\small\textit{Source:} #1}\par\smallskip}
+\newcommand{\origem}[1]{\par\noindent{\small\sloppy\textit{Origin:} #1\par}\smallskip}
+\newenvironment{refmaterial}{\par\smallskip\noindent\begingroup\small\textbf{Referenced material.}~}{\endgroup\par\smallskip}
+\newenvironment{notacao}{\par\smallskip\noindent\textbf{Notation.}\begin{itemize}[leftmargin=1.4em,topsep=1pt,itemsep=0pt]\small}{\end{itemize}}
+\allowdisplaybreaks
+\newcommand{\resolespaco}{\ifsolucoes\else\par\textit{Solution:}\vspace{\espacoresol}\par\fi}
+\newcommand{\passo}[2]{\par\smallskip\noindent\textbf{Step #1.}~#2}
+\newcommand{\refbib}[1]{\par\smallskip\noindent{\footnotesize\color{black!60}\textbf{Ref:} #1}}
+
+% =============================================================================
+\begin{document}
+\sloppy
+\begin{center}
+  {\Large\bfseries \disciplina}\\[2pt]
+  {\large Exercise list: \listatema}\ifsolucoes\\[2pt]\textit{Solutions}\fi
+\end{center}
+\vspace{2pt}
+
+{\footnotesize\noindent\textbf{Instructions.} Class 14 scope: linking and loading (CS:APP 3e ch.~7), Amdahl's law and
+choosing what to optimize (CS:APP 3e \S1.9.1, \S5.14), JIT tiers, ReadyToRun and Native AOT, sampling profilers and flame
+graphs (\texttt{rules/14\_aot-profiling-capstone.md}). Questions 1--7 are book exercises from CS:APP 3e, statements
+reproduced verbatim with everything they refer to; Questions 8--11 are original, because the .NET books of this class
+(Watson, Richter) have no exercises. \texttt{Listas/check/L14-check.py} reproduces every number in the key; the C\# programs
+of Question 11 are in \texttt{Listas/check/L14/}. Show your steps.\par}
+
+% =============================================================================
+\bloco{1}{Book exercises: Amdahl's law and linking}{Questions 1--7}
+
+% ---------------------------------------------------------------- Q1
+\questao{Amdahl's law on a road trip (basic).}
+\fonte{Bryant and O'Hallaron, \textit{Computer Systems: A Programmer's Perspective}, 3rd ed., Ch.~1, \S1.9.1,
+Practice Problem 1.1, printed pp.~58--59 [PDF pp.~58--59]; answer at the chapter end (Solutions to Practice Problems, printed p.~64).}
+
+Suppose you work as a truck driver, and you have been hired to carry a load of
+potatoes from Boise, Idaho, to Minneapolis, Minnesota, a total distance of 2,500
+kilometers. You estimate you can average 100 km/hr driving within the speed
+limits, requiring a total of 25 hours for the trip.
+\begin{enumerate}[label=\Alph*.]
+\item You hear on the news that Montana has just abolished its speed limit, which
+constitutes 1,500 km of the trip. Your truck can travel at 150 km/hr. What
+will be your speedup for the trip?
+\item You can buy a new turbocharger for your truck at www.fasttrucks.com. They
+stock a variety of models, but the faster you want to go, the more it will cost.
+How fast must you travel through Montana to get an overall speedup for
+your trip of $1.67\times$?
+\end{enumerate}
+
+\begin{refmaterial}
+CS:APP \S1.9.1, Amdahl's law: ``Consider a system in which executing some application requires time
+$T_{\text{old}}$. Suppose some part of the system requires a fraction $\alpha$ of this time, and that
+we improve its performance by a factor of $k$. That is, the component originally required time $\alpha T_{\text{old}}$,
+and it now requires time $(\alpha T_{\text{old}})/k$. The overall execution time would thus be
+$T_{\text{new}} = (1-\alpha)T_{\text{old}} + (\alpha T_{\text{old}})/k = T_{\text{old}}[(1-\alpha)+\alpha/k]$.
+From this, we can compute the speedup $S = T_{\text{old}}/T_{\text{new}}$ as
+\[ S = \frac{1}{(1-\alpha)+\alpha/k} \qquad (1.1)\]''
+\end{refmaterial}
+\resolespaco
+\begin{sol}
+\begin{notacao}
+\item $\alpha$: fraction of the original time spent in the part that is improved; $k$: speedup of that part; $S$: overall speedup, Eq.~(1.1).
+\end{notacao}
+\passo{1}{Old time $T_{\text{old}} = 2500/100 = 25$ h. Montana is $1500/2500 = 0.6$ of the distance and, at a constant
+100 km/h, also $\alpha = 0.6$ of the time.}
+\passo{2 (A)}{At 150 km/h, $k = 150/100 = 1.5$: $S = 1/(0.4 + 0.6/1.5) = 1/0.8 = 1.25$. Directly: Montana takes $1500/150 = 10$ h, the rest
+$1000/100 = 10$ h, so $25/20 = 1.25$.}
+\passo{3 (B)}{$S = 1.67 \approx 5/3$ requires $T_{\text{new}} = 25/(5/3) = 15$ h. The 1,000 km outside Montana still take 10 h, so Montana must
+take 5 h: $v = 1500/5 = 300$ km/h ($k = 3$; check: $1/(0.4+0.6/3) = 1/0.6 = 1.67$).}
+\par\textbf{Answer.} A: $1.25\times$. B: 300 km/h through Montana. Agrees with the book's solution (p.~64).
+\par\textit{Course reading.} Even an unlimited speed through Montana gives at most $1/0.4 = 2.5\times$: the
+untouched 40\,\% bounds the whole trip, exactly as unprofiled code bounds an optimization of one hot method.
+\refbib{CS:APP 3e \S1.9.1, Eq.~(1.1); \texttt{rules/14\_aot-profiling-capstone.md}, ``Choosing what to fix''.}
+\end{sol}
+
+% ---------------------------------------------------------------- Q2
+\questao{Solving Amdahl's law for the required local speedup (basic).}
+\fonte{Bryant and O'Hallaron, \textit{Computer Systems: A Programmer's Perspective}, 3rd ed., Ch.~1, \S1.9.1,
+Practice Problem 1.2, printed p.~59 [PDF p.~59]; answer at the chapter end (printed p.~64).}
+
+A car manufacturing company has promised their customers that the next release
+of a new engine will show a $4\times$ performance improvement. You have been assigned
+the task of delivering on that promise. You have determined that only 90\,\%
+of the engine can be improved. How much (i.e., what value of $k$) would you need
+to improve this part to meet the overall performance target of the engine?
+
+\begin{refmaterial}
+Equation (1.1) of CS:APP, reproduced in Question 1: $S = 1/[(1-\alpha)+\alpha/k]$.
+\end{refmaterial}
+\resolespaco
+\begin{sol}
+\passo{1}{With $S = 4$ and $\alpha = 0.9$: $4 = 1/(0.1 + 0.9/k)$, so $0.1 + 0.9/k = 0.25$ and $0.9/k = 0.15$.}
+\passo{2}{$k = 0.9/0.15 = 6$. Check: $1/(0.1 + 0.15) = 4$.}
+\passo{3}{Limit: with $k\to\infty$, $S_\infty = 1/(1-\alpha) = 10$. The target $4\times$ is 40\,\% of the bound, but already needs a $6\times$ local gain.}
+\par\textbf{Answer.} $k = 6$. Agrees with the book's solution (p.~64).
+\refbib{CS:APP 3e \S1.9.1, Eqs.~(1.1)--(1.2).}
+\end{sol}
+
+% ---------------------------------------------------------------- Q3
+\questao{Symbol table entries of \texttt{swap.o} (medium).}
+\fonte{Bryant and O'Hallaron, \textit{Computer Systems: A Programmer's Perspective}, 3rd ed., Ch.~7, \S7.5,
+Practice Problem 7.1, printed pp.~714--715 [PDF pp.~714--715]; answer at the chapter end (printed p.~754).}
+
+This problem concerns the \texttt{m.o} and \texttt{swap.o} modules from Figure 7.5. For each
+symbol that is defined or referenced in \texttt{swap.o}, indicate whether or not it will
+have a symbol table entry in the \texttt{.symtab} section in module \texttt{swap.o}. If so, indicate
+the module that defines the symbol (\texttt{swap.o} or \texttt{m.o}), the symbol type (local, global,
+or extern), and the section (\texttt{.text}, \texttt{.data}, \texttt{.bss}, or COMMON) it is assigned to
+in the module.
+
+\begin{center}\small
+\begin{tabular}{lllll}\toprule
+Symbol & \texttt{.symtab} entry? & Symbol type & Module where defined & Section\\\midrule
+\texttt{buf} & & & & \\ \texttt{bufp0} & & & & \\ \texttt{bufp1} & & & & \\ \texttt{swap} & & & & \\ \texttt{temp} & & & & \\\bottomrule
+\end{tabular}
+\end{center}
+
+\begin{refmaterial}
+Figure 7.5, ``Example program for Practice Problem 7.1.''
+
+\noindent\begin{minipage}[t]{0.42\linewidth}
+(a) \texttt{m.c}
+\begin{lstlisting}[language=C,numbers=left,numberstyle=\tiny]
+void swap();
+
+int buf[2] = {1, 2};
+
+int main()
+{
+    swap();
+    return 0;
+}
+\end{lstlisting}
+\end{minipage}\hfill
+\begin{minipage}[t]{0.52\linewidth}
+(b) \texttt{swap.c}
+\begin{lstlisting}[language=C,numbers=left,numberstyle=\tiny]
+extern int buf[];
+
+int *bufp0 = &buf[0];
+int *bufp1;
+
+void swap()
+{
+    int temp;
+
+    bufp1 = &buf[1];
+    temp = *bufp0;
+    *bufp0 = *bufp1;
+    *bufp1 = temp;
+}
+\end{lstlisting}
+\end{minipage}
+
+\smallskip\noindent Summary of CS:APP \S7.5 (conventions the table uses): \emph{global} symbols are defined by the module and
+referenced by others (non-\texttt{static} functions and globals); \emph{external} (extern) symbols are referenced by the
+module but defined elsewhere; \emph{local} symbols are \texttt{static} functions and variables of the module. Local
+(automatic) C variables live on the stack and get no linker symbol. Uninitialized global variables go to the pseudosection
+COMMON. CS:APP \S7.5, printed p.~713: ``Modern versions of gcc assign symbols in relocatable object files to COMMON and \texttt{.bss} using the
+following convention: COMMON --- Uninitialized global variables; \texttt{.bss} --- Uninitialized static variables, and global or static variables that are
+initialized to zero.''
+\end{refmaterial}
+\resolespaco
+\begin{sol}
+\passo{1}{\texttt{buf} is referenced in \texttt{swap.c} through \texttt{extern}: it gets an entry (an undefined reference), defined in \texttt{m.o} as an initialized global, so \texttt{.data} there.}
+\passo{2}{\texttt{bufp0} is defined in \texttt{swap.c} and initialized (to an address, which the linker fixes by relocation): global, \texttt{.data}.}
+\passo{3}{\texttt{bufp1} is defined but not initialized: global, in COMMON (a tentative definition).}
+\passo{4}{\texttt{swap} is a non-\texttt{static} function defined in \texttt{swap.c}: global, \texttt{.text}.}
+\passo{5}{\texttt{temp} is an automatic local variable: it lives in a register or on the stack at run time and the linker never sees it.}
+\begin{center}\small
+\begin{tabular}{lllll}\toprule
+Symbol & \texttt{.symtab} entry? & Symbol type & Module where defined & Section\\\midrule
+\texttt{buf} & Yes & extern & \texttt{m.o} & \texttt{.data}\\
+\texttt{bufp0} & Yes & global & \texttt{swap.o} & \texttt{.data}\\
+\texttt{bufp1} & Yes & global & \texttt{swap.o} & COMMON\\
+\texttt{swap} & Yes & global & \texttt{swap.o} & \texttt{.text}\\
+\texttt{temp} & No & --- & --- & ---\\\bottomrule
+\end{tabular}
+\end{center}
+\par\textbf{Answer.} The table above; agrees with the book's solution (p.~754).
+\par\textit{.NET analogue.} An IL assembly keeps the same split: \texttt{public}/\texttt{internal} members are metadata
+rows other code can bind to; locals exist only as JIT stack slots and GC-info entries (Class 09).
+\refbib{CS:APP 3e \S7.5 Symbols and Symbol Tables; deck slide ``From C\# to running machine code: three paths''.}
+\end{sol}
+
+% ---------------------------------------------------------------- Q4
+\questao{Resolving multiply defined symbols (basic).}
+\fonte{Bryant and O'Hallaron, \textit{Computer Systems: A Programmer's Perspective}, 3rd ed., Ch.~7, \S7.6.1,
+Practice Problem 7.2, printed p.~720 [PDF p.~720]; answer at the chapter end (printed p.~754).}
+
+In this problem, let $\texttt{REF(x.i)} \to \texttt{DEF(x.k)}$ denote that the linker will associate an
+arbitrary reference to symbol \texttt{x} in module \texttt{i} to the definition of \texttt{x} in module \texttt{k}.
+For each example that follows, use this notation to indicate how the linker would
+resolve references to the multiply-defined symbol in each module. If there is a
+link-time error (rule 1), write ``error''. If the linker arbitrarily chooses one of the
+definitions (rule 3), write ``unknown''.
+
+\noindent\begin{tabular}{@{}p{0.31\linewidth}p{0.31\linewidth}p{0.31\linewidth}@{}}
+A.\vspace{-4pt}
+\begin{lstlisting}[language=C]
+/* Module 1 */
+int main()
+{
+}
+
+/* Module 2 */
+int main;
+int p2()
+{
+}
+\end{lstlisting}
+&
+B.\vspace{-4pt}
+\begin{lstlisting}[language=C]
+/* Module 1 */
+void main()
+{
+}
+
+/* Module 2 */
+int main = 1;
+int p2()
+{
+}
+\end{lstlisting}
+&
+C.\vspace{-4pt}
+\begin{lstlisting}[language=C]
+/* Module 1 */
+int x;
+void main()
+{
+}
+
+/* Module 2 */
+double x = 1.0;
+int p2()
+{
+}
+\end{lstlisting}
+\end{tabular}
+
+For each of A, B and C: (a) $\texttt{REF(main.1)} \to \texttt{DEF(\_\_\_.\_\_\_)}$ (in C, \texttt{REF(x.1)});
+(b) $\texttt{REF(main.2)} \to \texttt{DEF(\_\_\_.\_\_\_)}$ (in C, \texttt{REF(x.2)}).
+
+\begin{refmaterial}
+CS:APP \S7.6.1: ``At compile time, the compiler exports each global symbol to the assembler
+as either strong or weak, and the assembler encodes this information implicitly
+in the symbol table of the relocatable object file. Functions and initialized global
+variables get strong symbols. Uninitialized global variables get weak symbols.
+[\dots] Linux linkers use the following rules for dealing with duplicate symbol names:
+Rule 1. Multiple strong symbols with the same name are not allowed.
+Rule 2. Given a strong symbol and multiple weak symbols with the same name, choose the strong symbol.
+Rule 3. Given multiple weak symbols with the same name, choose any of the weak symbols.''
+\end{refmaterial}
+\resolespaco
+\begin{sol}
+\passo{A}{\texttt{main} in module 1 is a function (strong); \texttt{int main;} in module 2 is an uninitialized global (weak). Rule 2:
+(a) $\texttt{REF(main.1)}\to\texttt{DEF(main.1)}$, (b) $\texttt{REF(main.2)}\to\texttt{DEF(main.1)}$.}
+\passo{B}{Function (strong) and initialized global (strong): rule 1, \textbf{error}.}
+\passo{C}{\texttt{int x;} is weak, \texttt{double x = 1.0;} is strong. Rule 2: (a) $\texttt{REF(x.1)}\to\texttt{DEF(x.2)}$,
+(b) $\texttt{REF(x.2)}\to\texttt{DEF(x.2)}$. Writes to \texttt{x} as an \texttt{int} in module 1 now overwrite half of a
+\texttt{double}: a silent bug (\texttt{gcc -fno-common}, the default since GCC 10, turns it into an error).}
+\par\textbf{Answer.} A: main.1, main.1. B: error. C: x.2, x.2. Agrees with the book's solution (p.~754).
+\refbib{CS:APP 3e \S7.6.1 How Linkers Resolve Duplicate Symbol Names.}
+\end{sol}
+
+% ---------------------------------------------------------------- Q5
+\questao{More duplicate-symbol drills: \texttt{static}, weak and strong (medium).}
+\fonte{Bryant and O'Hallaron, \textit{Computer Systems: A Programmer's Perspective}, 3rd ed., Ch.~7, Homework Problem 7.8,
+printed pp.~751--752 [PDF pp.~751--752]; no answer in the book; the on-disk CS:APP instructor's solution manual (2nd ed.)
+solves the same problem as its Problem 7.8.}
+
+In this problem, let $\texttt{REF(x.i)} \to \texttt{DEF(x.k)}$ denote that the linker will associate an
+arbitrary reference to symbol \texttt{x} in module \texttt{i} to the definition of \texttt{x} in module \texttt{k}. For
+each example below, use this notation to indicate how the linker would resolve
+references to the multiply-defined symbol in each module. If there is a link-time
+error (rule 1), write ``\textsc{error}''. If the linker arbitrarily chooses one of the definitions
+(rule 3), write ``\textsc{unknown}''.
+
+\noindent\begin{tabular}{@{}p{0.31\linewidth}p{0.31\linewidth}p{0.31\linewidth}@{}}
+A.\vspace{-4pt}
+\begin{lstlisting}[language=C]
+/* Module 1 */
+int main()
+{
+}
+
+/* Module 2 */
+static int main=1[
+int p2()
+{
+}
+\end{lstlisting}
+&
+B.\vspace{-4pt}
+\begin{lstlisting}[language=C]
+/* Module 1 */
+int x;
+void main()
+{
+}
+
+/* Module 2 */
+double x;
+int p2()
+{
+}
+\end{lstlisting}
+&
+C.\vspace{-4pt}
+\begin{lstlisting}[language=C]
+/* Module 1 */
+int x=1;
+void main()
+{
+}
+
+/* Module 2 */
+double x=1.0;
+int p2()
+{
+}
+\end{lstlisting}
+\end{tabular}
+
+For each of A, B and C: (a) $\texttt{REF(main.1)} \to \texttt{DEF(\_\_\_.\_\_\_)}$ (in B and C, \texttt{REF(x.1)});
+(b) $\texttt{REF(main.2)} \to \texttt{DEF(\_\_\_.\_\_\_)}$ (in B and C, \texttt{REF(x.2)}).
+
+\begin{refmaterial}
+The three linker rules and the strong/weak classification of CS:APP \S7.6.1 are reproduced in Question 4. CS:APP \S7.5:
+a symbol declared with the \texttt{static} attribute is \emph{local}: visible only inside its module, never resolved against other modules.
+\end{refmaterial}
+\resolespaco
+\begin{sol}
+\passo{0}{The printed \texttt{static int main=1[} has a typo in the book: read \texttt{static int main=1;}.}
+\passo{A}{The \texttt{static} makes module 2's \texttt{main} a local symbol, so there is no global clash: each module refers to its own
+definition. (a) $\texttt{REF(main.1)}\to\texttt{DEF(main.1)}$, (b) $\texttt{REF(main.2)}\to\texttt{DEF(main.2)}$.}
+\passo{B}{Two uninitialized globals: two weak symbols, rule 3: \textsc{unknown} for both (a) and (b).}
+\passo{C}{Two initialized globals: two strong symbols, rule 1: \textsc{error}.}
+\par\textbf{Answer.} A: main.1 / main.2. B: unknown. C: error. Agrees with the instructor's manual (2nd ed.), Problem 7.8.
+\par\textit{.NET analogue.} C\# has no weak symbols: a name is bound to one member of one assembly in metadata at compile time,
+and duplicate type names across assemblies are disambiguated by assembly identity, not by link order.
+\refbib{CS:APP 3e \S7.5--7.6.1.}
+\end{sol}
+
+% ---------------------------------------------------------------- Q6
+\questao{Static-library order on the command line (hard).}
+\fonte{Bryant and O'Hallaron, \textit{Computer Systems: A Programmer's Perspective}, 3rd ed., Ch.~7, Homework Problem 7.10,
+printed pp.~752--753 [PDF pp.~752--753]; no answer in the book; the on-disk CS:APP instructor's solution manual (2nd ed.)
+solves the same problem as its Problem 7.10.}
+
+Let \texttt{a} and \texttt{b} denote object modules or static libraries in the current directory, and
+let $\texttt{a}\to\texttt{b}$ denote that \texttt{a} depends on \texttt{b}, in the sense that \texttt{b} defines a symbol that is
+referenced by \texttt{a}. For each of the following scenarios, show the minimal command
+line (i.e., one with the least number of object file and library arguments) that will
+allow the static linker to resolve all symbol references:
+\begin{enumerate}[label=\Alph*.]
+\item $\texttt{p.o} \to \texttt{libx.a} \to \texttt{p.o}$
+\item $\texttt{p.o} \to \texttt{libx.a} \to \texttt{liby.a}$ and $\texttt{liby.a} \to \texttt{libx.a}$
+\item $\texttt{p.o} \to \texttt{libx.a} \to \texttt{liby.a} \to \texttt{libz.a}$ and $\texttt{liby.a} \to \texttt{libx.a} \to \texttt{libz.a}$
+\end{enumerate}
+
+\begin{refmaterial}
+CS:APP \S7.6.3, printed p.~724: ``During the symbol resolution phase, the linker scans the relocatable object files
+and archives left to right in the same sequential order that they appear on the
+compiler driver's command line. (The driver automatically translates any \texttt{.c} files
+on the command line into \texttt{.o} files.) During this scan, the linker maintains a set $E$
+of relocatable object files that will be merged to form the executable, a set $U$ of
+unresolved symbols (i.e., symbols referred to but not yet defined), and a set $D$ of
+symbols that have been defined in previous input files. Initially, $E$, $U$, and $D$ are empty.
+(i) For each input file $f$ on the command line, the linker determines if $f$ is an
+object file or an archive. If $f$ is an object file, the linker adds $f$ to $E$, updates
+$U$ and $D$ to reflect the symbol definitions and references in $f$, and proceeds to the next input file.
+(ii) If $f$ is an archive, the linker attempts to match the unresolved symbols in $U$
+against the symbols defined by the members of the archive. If some archive
+member $m$ defines a symbol that resolves a reference in $U$, then $m$ is added
+to $E$, and the linker updates $U$ and $D$ to reflect the symbol definitions and
+references in $m$. This process iterates over the member object files in the
+archive until a fixed point is reached where $U$ and $D$ no longer change. At
+this point, any member object files not contained in $E$ are simply discarded
+and the linker proceeds to the next input file.
+(iii) If $U$ is nonempty when the linker finishes scanning the input files on the
+command line, it prints an error and terminates. Otherwise, it merges and
+relocates the object files in $E$ to build the output executable file.''
+\end{refmaterial}
+\resolespaco
+\begin{sol}
+\begin{notacao}
+\item $U$: unresolved symbols while the linker scans left to right; an archive can only resolve what is in $U$ \emph{when it is scanned}.
+\end{notacao}
+\passo{A}{\texttt{p.o} is an object file: all its definitions enter $D$ before \texttt{libx.a} is scanned, so the references from
+\texttt{libx.a} back to \texttt{p.o} resolve immediately. \texttt{gcc p.o libx.a}.}
+\passo{B}{Scanning \texttt{libx.a} pulls members that leave references to \texttt{liby.a} in $U$; scanning \texttt{liby.a} pulls
+members that reference \texttt{libx.a} again. Those symbols may live in \texttt{libx.a} members not yet extracted, so \texttt{libx.a}
+must be repeated: \texttt{gcc p.o libx.a liby.a libx.a}.}
+\passo{C}{Same cycle between \texttt{libx.a} and \texttt{liby.a}; both of them reference \texttt{libz.a}, which references nothing
+back, so it goes once, at the end, after the last \texttt{libx.a}: \texttt{gcc p.o libx.a liby.a libx.a libz.a}.}
+\par\textbf{Answer.} A: \texttt{gcc p.o libx.a}; B: \texttt{gcc p.o libx.a liby.a libx.a}; C: \texttt{gcc p.o libx.a liby.a libx.a libz.a}.
+Agrees with the instructor's manual (2nd ed.), Problem 7.10.
+\par\textit{Why it matters here.} Native AOT ends in exactly this step: ILC emits an object file and the platform linker
+(\texttt{link.exe} on Windows, \texttt{ld}/\texttt{lld} on Linux) links it with the runtime's static libraries.
+\refbib{CS:APP 3e \S7.6.2--7.6.3; \texttt{rules/14\_aot-profiling-capstone.md}, ``Linking'' and ``Native AOT''.}
+\end{sol}
+
+% ---------------------------------------------------------------- Q7
+\questao{Relocating PC-relative references (medium).}
+\fonte{Bryant and O'Hallaron, \textit{Computer Systems: A Programmer's Perspective}, 3rd ed., Ch.~7, \S7.7,
+Practice Problems 7.4 and 7.5, printed pp.~730--731 [PDF pp.~730--731]; answers at the chapter end (printed pp.~754--755).}
+
+\textbf{7.4.} This problem concerns the relocated program in Figure 7.12(a).
+\begin{enumerate}[label=\Alph*.]
+\item What is the hex address of the relocated reference to \texttt{sum} in line 5?
+\item What is the hex value of the relocated reference to \texttt{sum} in line 5?
+\end{enumerate}
+\textbf{7.5.} Consider the call to function \texttt{swap} in object file \texttt{m.o} (Figure 7.5).
+\begin{lstlisting}
+9: e8 00 00 00 00          callq e <main+0xe>        swap()
+\end{lstlisting}
+with the following relocation entry:
+\begin{lstlisting}
+r.offset = 0xa
+r.symbol = swap
+r.type = R_X86_64_PC32
+r.addend = -4
+\end{lstlisting}
+Now suppose that the linker relocates \texttt{.text} in \texttt{m.o} to address \texttt{0x4004d0} and \texttt{swap}
+to address \texttt{0x4004e8}. Then what is the value of the relocated reference to \texttt{swap} in
+the \texttt{callq} instruction?
+
+\begin{refmaterial}
+Figure 7.12(a), ``Relocated .text [\dots] section[\dots] for the executable file prog'':
+\begin{lstlisting}
+ 1 00000000004004d0 <main>:
+ 2   4004d0: 48 83 ec 08          sub    $0x8,%rsp
+ 3   4004d4: be 02 00 00 00       mov    $0x2,%esi
+ 4   4004d9: bf 18 10 60 00       mov    $0x601018,%edi    %edi = &array
+ 5   4004de: e8 05 00 00 00       callq  4004e8 <sum>       sum()
+ 6   4004e3: 48 83 c4 08          add    $0x8,%rsp
+ 7   4004e7: c3                   retq
+ 8 00000000004004e8 <sum>:
+ 9   4004e8: b8 00 00 00 00       mov    $0x0,%eax
+10   4004ed: ba 00 00 00 00       mov    $0x0,%edx
+11   4004f2: eb 09                jmp    4004fd <sum+0x15>
+12   4004f4: 48 63 ca             movslq %edx,%rcx
+13   4004f7: 03 04 8f             add    (%rdi,%rcx,4),%eax
+14   4004fa: 83 c2 01             add    $0x1,%edx
+15   4004fd: 39 f2                cmp    %esi,%edx
+16   4004ff: 7c f3                jl     4004f4 <sum+0xc>
+17   400501: f3 c3                repz retq
+\end{lstlisting}
+Figure 7.10, ``Relocation algorithm'':
+\begin{lstlisting}[language=C,numbers=left,numberstyle=\tiny]
+foreach section s {
+    foreach relocation entry r {
+       refptr = s + r.offset; /* ptr to reference to be relocated */
+
+       /* Relocate a PC-relative reference */
+       if (r.type == R_X86_64_PC32) {
+          refaddr = ADDR(s) + r.offset; /* ref's run-time address */
+          *refptr = (unsigned) (ADDR(r.symbol) + r.addend - refaddr);
+       }
+
+       /* Relocate an absolute reference */
+       if (r.type == R_X86_64_32)
+          *refptr = (unsigned) (ADDR(r.symbol) + r.addend);
+    }
+}
+\end{lstlisting}
+Figure 7.5 (\texttt{m.c} and \texttt{swap.c}) is reproduced in Question 3: \texttt{main} calls \texttt{swap()} defined in \texttt{swap.o}.
+\end{refmaterial}
+\resolespaco
+\begin{sol}
+\begin{notacao}
+\item $\mathrm{ADDR}(s)$: run-time address of the section; $\mathrm{ADDR}(r.\mathrm{symbol})$: run-time address of the target; \texttt{refaddr}: run-time address of the 4-byte field being patched.
+\end{notacao}
+\passo{1 (7.4 A)}{The \texttt{call} at line 5 starts at \texttt{0x4004de}; its opcode \texttt{e8} takes one byte, so the 32-bit reference starts at
+$\texttt{0x4004de} + 1 = \texttt{0x4004df}$.}
+\passo{2 (7.4 B)}{The bytes \texttt{05 00 00 00} are little-endian: the value is \texttt{0x5}. Check: the PC after the call is
+\texttt{0x4004e3}, and $\texttt{0x4004e3} + 5 = \texttt{0x4004e8}$, the address of \texttt{sum}.}
+\passo{3 (7.5)}{$\texttt{refaddr} = \texttt{0x4004d0} + \texttt{0xa} = \texttt{0x4004da}$;
+$\texttt{*refptr} = \texttt{0x4004e8} + (-4) - \texttt{0x4004da} = \texttt{0xa}$, stored as \texttt{0a 00 00 00}.
+The instruction becomes \texttt{4004d9: e8 0a 00 00 00 callq 4004e8 <swap>}: next PC $\texttt{0x4004de} + \texttt{0xa} = \texttt{0x4004e8}$.}
+\par\textbf{Answer.} 7.4: A \texttt{0x4004df}, B \texttt{0x5}. 7.5: \texttt{0xa}. All agree with the book's solutions (pp.~754--755).
+\par\textit{.NET analogue.} ReadyToRun code reaches other methods and types through \emph{indirection cells} that the
+runtime fixes up at load or first use: the same ``patch a slot, then jump through it'' idea, done late so the native code
+stays valid when a dependency is serviced.
+\refbib{CS:APP 3e \S7.7.1--7.7.2; BOTR \texttt{readytorun-overview.md}; deck slide ``From C\# to running machine code: three paths''.}
+\end{sol}
+
+% =============================================================================
+\bloco{2}{Original exercises: profiling, deployment modes and Native AOT}{Questions 8--11}
+
+% ---------------------------------------------------------------- Q8
+\questao{Reading a profile and choosing what to fix (medium).}
+\origem{original exercise on flame graphs and Amdahl-guided prioritization, built on \texttt{rules/14\_aot-profiling-capstone.md}
+``Sampling profilers'' and ``Choosing what to fix (CS:APP 5.14)''; deck slides ``Reading a flame graph'' and ``Capstone walk-through: a JSON log aggregator''.}
+
+A single-threaded log aggregator was profiled with a 1 kHz sampler for 2 s (2,000 samples, Release build, after warm-up).
+The table gives \emph{exclusive} samples (the frame was on top of the stack) and the caller of each frame.
+
+\begin{center}\small
+\begin{tabular}{llr}\toprule
+Frame & Called by & Exclusive samples\\\midrule
+\texttt{Main} & --- & 20\\
+\texttt{ReadLines} & \texttt{Main} & 40\\
+\texttt{StreamReader.ReadLine} & \texttt{ReadLines} & 260\\
+\texttt{ParseLine} & \texttt{Main} & 150\\
+\texttt{string.Split} & \texttt{ParseLine} & 500\\
+\texttt{double.Parse} & \texttt{ParseLine} & 250\\
+GC (triggered by allocations in \texttt{ParseLine}) & \texttt{ParseLine} & 300\\
+\texttt{Aggregate} & \texttt{Main} & 80\\
+\texttt{Dictionary.FindValue} & \texttt{Aggregate} & 400\\\bottomrule
+\end{tabular}
+\end{center}
+\begin{enumerate}[label=(\alph*)]
+\item Compute the \emph{inclusive} samples of \texttt{ReadLines}, \texttt{ParseLine} and \texttt{Aggregate}. Which frame has the largest
+exclusive share and which the largest inclusive share? In the flame graph, which box is widest directly above \texttt{Main},
+and what does the horizontal order of the boxes mean?
+\item Three candidate changes: (A) span-based parsing (\texttt{MemoryExtensions.Split} and the \texttt{ReadOnlySpan<char>} overload of \texttt{double.Parse}): a
+micro-benchmark shows the split work drops from 500 to 100 samples and the allocations, hence the GC samples, disappear;
+(B) a better key type makes \texttt{Dictionary.FindValue} $4\times$ faster; (C) reading becomes free (memory-mapped input).
+Compute the overall speedup of each with Amdahl's law, and of A and B together.
+\item What is the largest speedup any change confined to \texttt{ParseLine} can give?
+\end{enumerate}
+\resolespaco
+\begin{sol}
+\begin{notacao}
+\item Inclusive samples of a frame = its exclusive samples + inclusive samples of its callees; $\alpha$ = inclusive share of the part changed; $k$ = its local speedup.
+\end{notacao}
+\passo{1 (a)}{$\texttt{ReadLines} = 40 + 260 = 300$ (15\,\%); $\texttt{ParseLine} = 150 + 500 + 250 + 300 = 1200$ (60\,\%);
+$\texttt{Aggregate} = 80 + 400 = 480$ (24\,\%); with \texttt{Main}'s 20: $20 + 300 + 1200 + 480 = 2000$. Largest exclusive:
+\texttt{string.Split}, 500 (25\,\%); largest inclusive below \texttt{Main}: \texttt{ParseLine}, 60\,\%, which is the widest box
+directly above \texttt{Main}. The x-axis of a flame graph is sorted alphabetically (frames merged by name), not time: width is the
+only quantity to read.}
+\passo{2 (b, A)}{\texttt{ParseLine} goes from 1,200 to $150 + 100 + 250 + 0 = 500$ samples: $\alpha = 0.6$, $k = 1200/500 = 2.4$,
+$S_A = 1/(0.4 + 0.6/2.4) = 1/0.65 = 1.538$ (directly $2000/1300$). Note that a third of the gain is GC time, which no exclusive-time view of \texttt{Split} shows.}
+\passo{3 (b, B)}{$\alpha = 400/2000 = 0.2$, $k = 4$: $S_B = 1/(0.8 + 0.05) = 1.176$.}
+\passo{4 (b, C)}{$\alpha = 0.15$, $k \to \infty$: $S_C = 1/0.85 = 1.176$, the same as B although it removes a whole stage.}
+\passo{5 (b, A+B)}{Saved samples add: $700 + 300 = 1000$, so $S_{AB} = 2000/1000 = 2.0$.}
+\passo{6 (c)}{$S_\infty = 1/(1 - 0.6) = 2.5$.}
+\par\textbf{Answer.} (a) 300, 1,200, 480; \texttt{string.Split} (exclusive, 25\,\%), \texttt{ParseLine} (inclusive, 60\,\%, widest box). (b) $S_A \approx 1.54$,
+$S_B \approx 1.18$, $S_C \approx 1.18$, $S_{A+B} = 2.0$: do A first. (c) $2.5\times$. Confirm the predicted 1.54 end to end after the change: the micro-benchmark
+does not see the GC share.
+\refbib{\texttt{rules/14\_aot-profiling-capstone.md}; CS:APP 3e \S1.9.1 and \S5.14; deck ``Reading a flame graph''.}
+\end{sol}
+
+% ---------------------------------------------------------------- Q9
+\questao{How many samples does a profile need? (medium).}
+\origem{original exercise on the statistics of sampling profilers, built on \texttt{rules/14\_aot-profiling-capstone.md}
+``Sampling profilers'' (``samples are proportional to time spent, so the result is statistical''); deck slide ``How a sampling profiler works''.}
+
+A sampling profiler records one stack per thread every 1 ms. Treat each sample of a busy thread as an independent draw that
+lands in function $f$ with probability $p$ (its true share of the time), and use a 95\,\% normal interval ($z = 1.96$).
+\begin{enumerate}[label=(\alph*)]
+\item A 10 s single-threaded profile shows $f$ at 5\,\%. What is the standard error of that share, and the 95\,\% interval?
+\item How many samples are needed to estimate a 2\,\% function within $\pm 10\,\%$ of its value (i.e. $\pm 0.2$ percentage points)?
+How long must the single-threaded run last, and how long if 8 busy threads are sampled?
+\item In the 10 s profile, a function has true share 0.5\,\%. How many samples does it get, and what is the relative half-width of its interval?
+Why is ``this method went from 0.5\,\% to 0.4\,\%'' not evidence of an improvement?
+\item Name two reasons the independence model overstates the precision of a real profile.
+\end{enumerate}
+\resolespaco
+\begin{sol}
+\begin{notacao}
+\item $n$: number of samples; $\hat p$: observed share; $\mathrm{SE} = \sqrt{p(1-p)/n}$ (binomial proportion).
+\end{notacao}
+\passo{1 (a)}{$n = 10\,000$; $\mathrm{SE} = \sqrt{0.05 \cdot 0.95/10^4} = 0.00218$; interval $5\,\% \pm 1.96 \cdot 0.218 = 5\,\% \pm 0.43$ pp.}
+\passo{2 (b)}{Require $z\sqrt{p(1-p)/n} \le 0.1p$: $n \ge z^2(1-p)/(0.01\,p) = 3.8416 \cdot 0.98/(0.02 \cdot 0.01) = 18\,824$ samples:
+about 18.8 s single-threaded, or $18\,824/8000 = 2.35$ s with 8 busy threads (each contributes 1,000 samples/s).}
+\passo{3 (c)}{$np = 50$ samples; relative half-width $1.96\sqrt{0.005 \cdot 0.995/10^4}/0.005 = 27.6\,\%$. A move from 0.5 to 0.4\,\% (20\,\%) lies inside the
+noise; measure that change with a benchmark, not a profile.}
+\passo{4 (d)}{(i) Samples are not independent: periodic code can alias with the timer, and phases (startup, GC bursts) cluster samples. (ii) Skid and inlining
+attribute samples to the wrong frame, a bias that more samples do not remove. Also: tier-0 code and JIT time in short runs (profile after warm-up).}
+\par\textbf{Answer.} (a) SE $\approx 0.22$ pp, $5\,\% \pm 0.43$ pp. (b) $\approx 18\,824$ samples: 18.8 s, or 2.35 s with 8 threads. (c) 50 samples, $\pm 27.6\,\%$. (d) See step 4.
+\refbib{\texttt{rules/14\_aot-profiling-capstone.md}, ``Sampling profilers'' and pitfalls; Watson 2e ch.~8 (ETW events behind PerfView's CPU stacks).}
+\end{sol}
+
+% ---------------------------------------------------------------- Q10
+\questao{JIT, ReadyToRun or Native AOT? (medium).}
+\origem{original exercise on choosing a deployment mode, built on \texttt{rules/14\_aot-profiling-capstone.md} ``Tiered compilation and Dynamic PGO'',
+``ReadyToRun'', ``Native AOT''; deck slides ``Deployment modes compared'' and ``Native AOT in practice''.}
+
+For each workload pick JIT (tiered + Dynamic PGO), ReadyToRun or Native AOT, and justify with startup, working set, steady-state throughput
+and compatibility.
+\begin{enumerate}[label=(\alph*)]
+\item A command-line tool started about 5,000 times a day by a build system; each run does about 50 ms of work.
+Question 11 observed on one machine a warm start of roughly 260 ms for the JIT build and 60 ms for the Native AOT build of a small program.
+What share of each run is startup in either mode, and how much wall time per day does the switch save?
+\item A web API that runs for weeks at high load, with hot interface calls on a few concrete types.
+\item A serverless function with frequent cold starts and a 256 MB memory limit, whose data layer builds proxies with \texttt{Reflection.Emit}.
+\end{enumerate}
+\resolespaco
+\begin{sol}
+\passo{1 (a)}{Startup share: JIT $260/(260+50) = 83.9\,\%$, AOT $60/(60+50) = 54.5\,\%$. Saved time: $5000 \cdot (260 - 60)$ ms $= 1000$ s $\approx 17$ min per day.
+Short-lived process, startup-dominated, no need for PGO: \textbf{Native AOT} (ReadyToRun is the fallback if a dependency is not trim-safe).}
+\passo{2 (b)}{Startup is amortized over weeks; Dynamic PGO sees the few concrete types at the interface call sites and applies guarded devirtualization
+and inlining, which AOT code fixed at publish time cannot do: \textbf{JIT} (optionally ReadyToRun for faster warm-up, since hot methods are still
+re-jitted at tier 1 with PGO).}
+\passo{3 (c)}{Cold starts and memory favour AOT, but \texttt{Reflection.Emit} is runtime code generation, which Native AOT forbids (IL3050-class
+warnings, failure at run time). Today: \textbf{ReadyToRun} (+ trimming where safe). Plan: replace the emitted proxies by a source-generated data layer,
+then move to Native AOT.}
+\par\textbf{Answer.} (a) Native AOT: startup 84\,\% $\to$ 55\,\% of each run, about 1,000 s saved per day (with the observed start-up times; re-measure on the target).
+(b) JIT with tiered PGO (R2R optional). (c) ReadyToRun now, Native AOT after removing \texttt{Reflection.Emit}.
+\refbib{\texttt{rules/14\_aot-profiling-capstone.md}; MS Learn \emph{Native AOT deployment}; BOTR \texttt{readytorun-overview.md}.}
+\end{sol}
+
+% ---------------------------------------------------------------- Q11
+\questao{Making JSON serialization AOT-compatible (hard).}
+\origem{original exercise on trim/AOT analyzer warnings and source generators, built on \texttt{rules/14\_aot-profiling-capstone.md}
+``Native AOT (MS Learn)'' and its code pattern (\texttt{PublishAot}, \texttt{IsAotCompatible}); deck slides ``Native AOT in practice'' and
+``Trimming, code size and the instruction cache''.}
+
+The project below targets \texttt{net10.0} and its \texttt{.csproj} contains
+\begin{lstlisting}[language=XML]
+<IsAotCompatible>true</IsAotCompatible>
+<PublishAot>true</PublishAot>
+<InvariantGlobalization>true</InvariantGlobalization>
+\end{lstlisting}
+\noindent\texttt{Program.cs}:
+\begin{lstlisting}[language=CSharp]
+using System.Text.Json;
+
+var e = new LogEvent("api", 200, 12.5);
+string json = JsonSerializer.Serialize(e);
+LogEvent back = JsonSerializer.Deserialize<LogEvent>(json)!;
+Console.WriteLine(json);
+if (back != e) throw new Exception("round trip failed");
+
+public record LogEvent(string Service, int Status, double Ms);
+\end{lstlisting}
+\begin{enumerate}[label=(\alph*)]
+\item Which analyzer warnings does \texttt{dotnet build} report for lines 4 and 5, and what does each warning code mean?
+\item The program is then started with \texttt{dotnet run} (JIT, not published). What happens, and why, although no native compilation took place?
+\item Rewrite it so that it builds with zero trim/AOT warnings and runs both under the JIT and as a Native AOT executable.
+\item After publishing with \texttt{dotnet publish -c Release -r win-x64}, compare what is deployed with the framework-dependent JIT build, and
+state what you expect for startup and for steady-state throughput.
+\end{enumerate}
+\resolespaco
+\begin{sol}
+\passo{1 (a)}{Observed (\texttt{Listas/check/L14/JsonReflection}, .NET SDK 10.0.101): for each of \texttt{Serialize} (line 4) and \texttt{Deserialize} (line 5),
+\textbf{IL2026} --- the member has \texttt{Requires\allowbreak Unreferenced\allowbreak CodeAttribute}: the trimmer cannot see which members reflection will touch, so trimming can
+remove them; and \textbf{IL3050} --- the member has \texttt{Requires\allowbreak Dynamic\allowbreak CodeAttribute}: it may need runtime code generation, unavailable under Native AOT.
+Four warnings in total; the messages themselves point to \texttt{JsonTypeInfo}/\texttt{JsonSerializerContext} and source generation.}
+\passo{2 (b)}{Observed: it throws \texttt{System.\allowbreak InvalidOperationException:} \texttt{Reflection-based serialization has been disabled for this application.}\allowbreak{} at
+the \texttt{Serialize} call. \texttt{PublishAot=true} also sets the feature switch that disables reflection-based System.Text.Json by default
+(\texttt{JsonSerializer\allowbreak IsReflection\allowbreak EnabledByDefault\allowbreak =false}), so the JIT run behaves like the AOT one: the problem surfaces in development, not only after publishing.}
+\passo{3 (c)}{Source-generated metadata (\texttt{Listas/check/L14/JsonSourceGen}):}
+\begin{lstlisting}[language=CSharp]
+using System.Text.Json;
+using System.Text.Json.Serialization;
+
+var e = new LogEvent("api", 200, 12.5);
+string json = JsonSerializer.Serialize(e, LogContext.Default.LogEvent);
+LogEvent back = JsonSerializer.Deserialize(json, LogContext.Default.LogEvent)!;
+Console.WriteLine(json);
+if (back != e) throw new Exception("round trip failed");
+Console.WriteLine("OK source-generated round trip");
+
+public record LogEvent(string Service, int Status, double Ms);
+
+[JsonSerializable(typeof(LogEvent))]
+internal partial class LogContext : JsonSerializerContext;
+\end{lstlisting}
+\noindent Observed: the build reports no IL warning (only an unrelated NuGet advisory warning, NU1903, on the ILCompiler 10.0.1 package); \texttt{dotnet run} prints
+\texttt{\{"Service":"api","Status":200,"Ms":12.5\}} and \texttt{OK source-generated round trip}; the Native AOT executable prints the same two lines.
+\passo{4 (d)}{Observed on this machine (i7-9750H, Windows 11, .NET 10.0.1): the AOT publish is one self-contained \texttt{JsonSourceGen.exe} of 2,263,552 B
+($\approx 2.16$ MiB; plus a separate \texttt{.pdb}), with no runtime needed on the target. The JIT build is a 16,896 B IL \texttt{.dll} plus a 162,304 B apphost and the
+shared runtime installed separately. Median of 20 warm starts: JIT 264 and 439 ms in two rounds, AOT 52 and 62 ms (noisy, machine-dependent; Windows Defender scans new
+executables). Expect AOT to start several times faster and use less memory (no JIT, no IL metadata loading); steady-state throughput can be \emph{lower} than JIT
+with Dynamic PGO, because the AOT code is fixed at publish time. Measure both before choosing (Question 10).}
+\par\textbf{Answer.} (a) IL2026 + IL3050 on each call. (b) \texttt{InvalidOperationException}: reflection-based JSON is disabled by \texttt{PublishAot}. (c) The
+\texttt{JsonSerializerContext} version above, warning-free. (d) One 2.2 MB native executable, startup about $5\times$ faster here; steady state possibly slower than JIT+PGO.
+\refbib{\texttt{rules/14\_aot-profiling-capstone.md}; MS Learn \emph{Native AOT deployment} and \emph{System.Text.Json source generation}.
+Note: publishing Native AOT on Windows needs the MSVC build tools, and \texttt{vswhere.exe} on the \texttt{PATH}.}
+\end{sol}
+
+\end{document}

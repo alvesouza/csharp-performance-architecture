@@ -1,0 +1,556 @@
+% =============================================================================
+% L12 --- Lock-Free Synchronization and Concurrent Data Structures: exercise list with answer key (one source, two PDFs).
+%   List:       pdflatex -interaction=nonstopmode -halt-on-error lista-L12-lock-free.tex            (2x)
+%   Answer key: pdflatex -interaction=nonstopmode -halt-on-error -jobname=lista-L12-lock-free-gabarito "\def\buildkey{}\input{lista-L12-lock-free.tex}"  (2x)
+% Numbers: python Listas/check/L12-check.py ; programs: Listas/check/L12/ (dotnet run -c Release).
+% =============================================================================
+\documentclass[11pt,a4paper]{article}
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage{lmodern}   % Type 1 vector fonts (replaces PK bitmaps)
+\usepackage{cmap}      % ToUnicode CMap -> copyable text and accents
+\usepackage[english]{babel}
+\usepackage{amsmath,amssymb,amsfonts}
+\usepackage[a4paper,margin=2.2cm]{geometry}
+\usepackage{enumitem}
+\usepackage{fancyhdr}
+\usepackage{comment}
+% One cut file per job: parallel builds in one folder would otherwise share comment.cut and
+% swap solutions. Redefine DefaultCutFileName; overriding CommentCutFile alone is reset by comment.sty.
+\def\DefaultCutFileName{\def\CommentCutFile{\jobname.cut}}
+\usepackage{needspace}
+\usepackage{xcolor}
+\usepackage{microtype}
+\usepackage{booktabs}
+\usepackage{array}
+\usepackage{listings}
+\usepackage[hidelinks]{hyperref}
+
+\lstset{basicstyle=\ttfamily\footnotesize,columns=fullflexible,keepspaces=true,breaklines=true,
+  frame=single,framesep=2pt,xleftmargin=4pt,xrightmargin=4pt,showstringspaces=false,
+  upquote=true,literate={≤}{{$\le$}}1 {≥}{{$\ge$}}1 {→}{{$\to$}}1}
+\lstdefinelanguage{CSharp}[Sharp]{C}{morekeywords={var,async,await,record,init,nint,nuint,stackalloc,ref,readonly,unsafe,fixed,in,out,is,not,and,or,when,static,sealed,using,namespace,yield,lock,volatile,checked,unchecked,partial,required,scoped}}
+
+% ====================== CONFIGURATION ======================
+\newif\ifsolucoes
+\ifdefined\buildkey\solucoestrue\else\solucoesfalse\fi
+
+\newcommand{\disciplina}{Writing Efficient C\#/.NET by Leveraging Computer Architecture}
+\newcommand{\listatema}{L12 --- Lock-Free Synchronization and Concurrent Data Structures}
+\newcommand{\espacoresol}{4.5cm}   % height of the solving space in the blank list
+
+% ====================== MACHINERY ======================
+\ifsolucoes\includecomment{sol}\else\excludecomment{sol}\fi
+
+\pagestyle{fancy}\fancyhf{}
+\lhead{\footnotesize\disciplina}
+\rhead{\footnotesize List L12\ifsolucoes{} --- Solutions\fi}
+\cfoot{\footnotesize\thepage}
+\renewcommand{\headrulewidth}{0.3pt}
+\setlength{\headheight}{14pt}
+
+\setlist{topsep=2pt,itemsep=2pt}
+\newcounter{questao}
+\renewcommand{\theequation}{Q\thequestao.\arabic{equation}}
+
+\newcommand{\bloco}[3]{\bigskip\noindent
+  {\large\bfseries\color{blue!55!black}Block #1 --- #2}\hfill\textit{(#3)}\par
+  \noindent\rule{\linewidth}{0.3pt}\smallskip}
+\newcommand{\questao}[1]{\refstepcounter{questao}\setcounter{equation}{0}\medskip\needspace{5\baselineskip}\noindent
+  \textbf{Question \thequestao.}~#1\par}
+\newcommand{\fonte}[1]{\par\noindent{\small\textit{Source:} #1}\par\smallskip}
+\newcommand{\origem}[1]{\par\noindent{\small\sloppy\textit{Origin:} #1\par}\smallskip}
+\newenvironment{refmaterial}{\par\smallskip\noindent\begingroup\small\textbf{Referenced material.}~}{\endgroup\par\smallskip}
+\newenvironment{notacao}{\par\smallskip\noindent\textbf{Notation.}\begin{itemize}[leftmargin=1.4em,topsep=1pt,itemsep=0pt]\small}{\end{itemize}}
+\allowdisplaybreaks
+\newcommand{\resolespaco}{\ifsolucoes\else\par\textit{Solution:}\vspace{\espacoresol}\par\fi}
+\newcommand{\passo}[2]{\par\smallskip\noindent\textbf{Step #1.}~#2}
+\newcommand{\refbib}[1]{\par\smallskip\noindent{\footnotesize\color{black!60}\textbf{Ref:} #1}}
+
+% =============================================================================
+\begin{document}
+\sloppy
+\begin{center}
+  {\Large\bfseries \disciplina}\\[2pt]
+  {\large Exercise list: \listatema}\ifsolucoes\\[2pt]\textit{Solutions}\fi
+\end{center}
+\vspace{2pt}
+
+{\footnotesize\noindent\textbf{Instructions.} Class 12 scope: blocking vs non-blocking progress, atomic primitives (CAS, LL/SC),
+CAS retry loops, ABA, SPSC rings, the BCL concurrent collections and channels (\texttt{rules/12\_lock-free.md}). Questions 1--7
+are book exercises (CS:APP 3e, Tanenbaum--Bos MOS 4e, Hennessy--Patterson 6e), statements reproduced verbatim with the code and
+text they refer to; Questions 8--11 are original, because Richter and Albahari have no exercises on \texttt{Interlocked},
+ABA or channels. \texttt{Listas/check/L12-check.py} model-checks the interleaving claims (exhaustive search under sequential
+consistency) and the numbers; \texttt{Listas/check/L12/LockFree} runs every C\# program of Questions 8--11. Show your steps.\par}
+
+% =============================================================================
+\bloco{1}{Book exercises: blocking synchronization and its limits}{Questions 1--7}
+
+% ---------------------------------------------------------------- Q1
+\questao{Two semaphores that always deadlock (basic).}
+\fonte{Bryant and O'Hallaron, \textit{Computer Systems: A Programmer's Perspective}, 3rd ed., Ch.~12, \S12.7.5,
+Practice Problem 12.15, printed pp.~1065--1066 [PDF pp.~1065--1066]; answer at the chapter end (printed p.~1075).}
+
+Consider the following program, which attempts to use a pair of semaphores for mutual exclusion.
+
+Initially: \texttt{s = 1, t = 0}.
+\begin{lstlisting}
+Thread 1:            Thread 2:
+    P(s);                P(s);
+    V(s);                V(s);
+    P(t);                P(t);
+    V(t);                V(t);
+\end{lstlisting}
+\begin{enumerate}[label=\Alph*.]
+\item Draw the progress graph for this program.
+\item Does it always deadlock?
+\item If so, what simple change to the initial semaphore values will eliminate the potential for deadlock?
+\item Draw the progress graph for the resulting deadlock-free program.
+\end{enumerate}
+
+\begin{refmaterial}
+CS:APP \S12.5.1--12.5.2 and \S12.7.5 (summary): a progress graph has one axis per thread, marked with its instructions;
+a point is a joint state. \texttt{P(s)} waits until $s > 0$ and then decrements it; \texttt{V(s)} increments $s$. The
+states in which $s$ (or $t$) would be negative form the \emph{forbidden region} of that semaphore. A \emph{deadlock state}
+is one from which no trajectory can progress; a deadlock region is a set of states that every trajectory entering it
+cannot leave.
+\end{refmaterial}
+\resolespaco
+\begin{sol}
+\begin{notacao}
+\item Axes: thread 1 horizontal, thread 2 vertical, each marked $P(s), V(s), P(t), V(t)$.
+\end{notacao}
+\passo{1 (A)}{The forbidden region of $s$ is the square between $P(s)$ and $V(s)$ on both axes (both threads inside
+$[P(s),V(s)]$ would need $s = -1$). Because $t = 0$, the forbidden region of $t$ starts at $P(t)$ on \emph{either} axis and
+extends to the end of the graph: no thread can ever pass its $P(t)$, since nobody calls $V(t)$ before passing a $P(t)$.}
+\passo{2 (B)}{Every trajectory goes around the $s$ square and then reaches the point where both threads have done
+$V(s)$ and wait at $P(t)$: a deadlock state that every trajectory must reach. \texttt{L12-check.py} explores all interleavings:
+the only terminal state is (both at $P(t)$, $s = 1$, $t = 0$). Yes, it always deadlocks.}
+\passo{3 (C)}{Initialize $t = 1$. The $t$ region becomes a second forbidden square, like the $s$ one; the exhaustive search then has
+a single terminal state, both threads finished with $s = t = 1$.}
+\passo{4 (D)}{Two disjoint forbidden squares on the diagonal, $[P(s),V(s)]^2$ and $[P(t),V(t)]^2$; every trajectory passes around them, no deadlock region.}
+\par\textbf{Answer.} B: yes, always. C: $t = 1$. Agrees with the book's solution (p.~1075, Figures 12.48--12.49).
+\par\textit{Course reading.} A blocked thread makes no progress until another acts: this is the \emph{blocking} end of the scale on which lock-free and wait-free algorithms sit.
+\refbib{CS:APP 3e \S12.5, \S12.7.5; \texttt{rules/12\_lock-free.md}, ``Progress guarantees''.}
+\end{sol}
+
+% ---------------------------------------------------------------- Q2
+\questao{Writers starving a reader (medium).}
+\fonte{Bryant and O'Hallaron, \textit{Computer Systems: A Programmer's Perspective}, 3rd ed., Ch.~12, \S12.5.4,
+Practice Problem 12.10, printed p.~1044 [PDF p.~1044]; answer at the chapter end (printed p.~1074).}
+
+The solution to the first readers-writers problem in Figure 12.26 gives priority to
+readers, but this priority is weak in the sense that a writer leaving its critical section
+might restart a waiting writer instead of a waiting reader. Describe a scenario
+where this weak priority would allow a collection of writers to starve a reader.
+
+\begin{refmaterial}
+Figure 12.26, ``Solution to the first readers-writers problem. Favors readers over writers.'' (printed p.~1045):
+\begin{lstlisting}[language=C]
+/* Global variables */
+int readcnt; /* Initially = 0 */
+sem_t mutex, w; /* Both initially = 1 */
+
+void reader(void)
+{
+    while (1) {
+        P(&mutex);
+        readcnt++;
+        if (readcnt == 1) /* First in */
+            P(&w);
+        V(&mutex);
+
+        /* Critical section */
+        /* Reading happens */
+
+        P(&mutex);
+        readcnt--;
+        if (readcnt == 0) /* Last out */
+            V(&w);
+        V(&mutex);
+    }
+}
+
+void writer(void)
+{
+    while (1) {
+        P(&w);
+
+        /* Critical section */
+        /* Writing happens */
+
+        V(&w);
+    }
+}
+\end{lstlisting}
+\end{refmaterial}
+\resolespaco
+\begin{sol}
+\passo{1}{The P/V semantics do not say \emph{which} blocked thread a \texttt{V} restarts. A reader that arrives while a writer holds
+\texttt{w} executes \texttt{P(\&w)} (it is the first reader) and blocks on \texttt{w}, behind whatever writers are also blocked there.}
+\passo{2}{Suppose the semaphore keeps its waiters in a LIFO stack. Writer $W_1$ is writing; the reader $R$ blocks on \texttt{w}; then writer
+$W_2$ blocks on \texttt{w} (pushed on top of $R$). $W_1$'s \texttt{V(\&w)} restarts $W_2$. Before $W_2$ leaves, $W_1$ loops and blocks again on
+\texttt{w}, on top of $R$; $W_2$'s \texttt{V} restarts $W_1$, and so on. Two writers pass \texttt{w} back and forth forever and $R$ is never restarted.}
+\passo{3}{No rule is broken: each \texttt{V} restarts one waiter, as specified. Starvation is a fairness property that P/V does not promise.}
+\par\textbf{Answer.} The scenario above (LIFO waiters, two writers alternating). Agrees with the book's solution (p.~1074).
+\par\textit{Link to lock-free progress.} This is \emph{individual} starvation with \emph{system-wide} progress (writers keep writing): exactly what a
+lock-free algorithm allows and a wait-free one forbids.
+\refbib{CS:APP 3e \S12.5.4; \texttt{rules/12\_lock-free.md}, ``Progress guarantees''.}
+\end{sol}
+
+% ---------------------------------------------------------------- Q3
+\questao{Peterson's algorithm under preemptive and nonpreemptive scheduling (medium).}
+\fonte{Tanenbaum and Bos, \textit{Modern Operating Systems}, 4th ed., Ch.~2, Problem 24, printed p.~175 [PDF p.~206]; no answer in the book;
+the on-disk MOS 3rd-ed. solutions manual answers the same question as its Ch.~2 Problem 24.}
+
+Does Peterson's solution to the mutual-exclusion problem shown in Fig.~2-24 work
+when process scheduling is preemptive? How about when it is nonpreemptive?
+
+\begin{refmaterial}
+Fig.~2-24, ``Peterson's solution for achieving mutual exclusion'' (printed p.~125):
+\begin{lstlisting}[language=C]
+#define FALSE 0
+#define TRUE  1
+#define N     2                        /* number of processes */
+
+int turn;                              /* whose turn is it? */
+int interested[N];                     /* all values initially 0 (FALSE) */
+
+void enter_region(int process);        /* process is 0 or 1 */
+{
+    int other;                         /* number of the other process */
+
+    other = 1 - process;               /* the opposite of process */
+    interested[process] = TRUE;        /* show that you are interested */
+    turn = process;                    /* set flag */
+    while (turn == process && interested[other] == TRUE) /* null statement */ ;
+}
+
+void leave_region(int process)         /* process: who is leaving */
+{
+    interested[process] = FALSE;       /* indicate departure from critical region */
+}
+\end{lstlisting}
+\end{refmaterial}
+\resolespaco
+\begin{sol}
+\passo{1 (preemptive)}{It works; it was designed for that case. Exhaustive interleaving of the five program points of both processes
+(\texttt{L12-check.py}) finds no state with both in the critical region, and each process can enter. Preemption only changes \emph{when} each process
+runs, which the search already covers.}
+\passo{2 (nonpreemptive, one CPU)}{It can fail. Let process 0 be in its critical region with \texttt{interested[0] = TRUE}, and let process 1 get
+the CPU (process 0 blocked for I/O, say). Process 1 sets \texttt{interested[1]}, \texttt{turn = 1}, and loops on
+\texttt{turn == 1 \&\& interested[0] == TRUE}. With no preemption it never gives up the CPU, so process 0 never runs \texttt{leave\_region}:
+the system hangs (the state ``P0 in CS, P1 spinning, \texttt{turn} = 1'' is reachable in the model).}
+\passo{3 (on real hardware)}{The argument assumes sequential consistency. On x86-TSO the store \texttt{turn = process} may wait in the store buffer while
+the later load of \texttt{interested[other]} completes (store$\to$load reordering, Class 11): both can enter. A full fence between the
+stores and the loop (\texttt{Interlocked.Exchange} or \texttt{Thread.MemoryBarrier()} in C\#) is required.}
+\par\textbf{Answer.} Preemptive: yes. Nonpreemptive: no, a spinning process can monopolize the CPU. Agrees with the 3rd-ed. manual (its example
+case, ``turn initially 0 but process 1 runs first'', makes the same point).
+\refbib{MOS 4e \S2.3.3; \texttt{rules/11\_multicore-memory-model.md} (TSO); \texttt{rules/12\_lock-free.md}.}
+\end{sol}
+
+% ---------------------------------------------------------------- Q4
+\questao{A broken turn variable (medium).}
+\fonte{Tanenbaum and Bos, \textit{Modern Operating Systems}, 4th ed., Ch.~2, Problem 30, printed p.~176 [PDF p.~207]; no answer in the book,
+and no matching problem in the on-disk 3rd-ed. solutions manual.}
+
+Consider the following solution to the mutual-exclusion problem involving two processes $P_0$ and $P_1$. Assume that the
+variable \texttt{turn} is initialized to 0. Process $P_0$'s code is presented below.
+\begin{lstlisting}[language=C]
+      /* Other code */
+while (turn != 0) { } /* Do nothing and wait. */
+Critical Section /* . . . */
+turn = 0;
+      /* Other code */
+\end{lstlisting}
+For process $P_1$, replace 0 by 1 in above code. Determine if the solution meets all the required conditions for a correct
+mutual-exclusion solution.
+
+\begin{refmaterial}
+MOS 4e \S2.3.2, the four conditions for a good solution (printed p.~121): ``1. No two processes may be simultaneously inside
+their critical regions. 2. No assumptions may be made about speeds or the number of CPUs. 3. No process running outside its
+critical region may block any process. 4. No process should have to wait forever to enter its critical region.''
+\end{refmaterial}
+\resolespaco
+\begin{sol}
+\passo{1}{Each process sets \texttt{turn} to its \emph{own} number on exit. With \texttt{turn = 0} initially, $P_0$ enters and leaves
+\texttt{turn} at 0; $P_1$ would need \texttt{turn = 1}, which only $P_1$ itself ever writes. So \texttt{turn} stays 0 forever (model check:
+every reachable state has \texttt{turn} = 0, and $P_1$ never reaches its critical region).}
+\passo{2 (condition 1)}{Holds trivially: only the process whose number equals \texttt{turn} can pass, and only $P_0$ ever does.}
+\passo{3 (condition 2)}{Holds: no timing assumption is involved.}
+\passo{4 (conditions 3 and 4)}{Fail: $P_1$ waits forever although $P_0$ may be outside its critical region (even terminated).}
+\par\textbf{Answer.} Mutual exclusion is satisfied, but progress and bounded waiting are not: $P_1$ starves forever. Setting \texttt{turn} to the
+\emph{other} process on exit gives strict alternation (Fig.~2-23), which still violates condition 3 when one process is slower.
+\refbib{MOS 4e \S2.3.2--2.3.3.}
+\end{sol}
+
+% ---------------------------------------------------------------- Q5
+\questao{Priority inversion with round-robin scheduling (basic).}
+\fonte{Tanenbaum and Bos, \textit{Modern Operating Systems}, 4th ed., Ch.~2, Problem 26, printed p.~175 [PDF p.~206]; no answer in the book;
+the on-disk MOS 3rd-ed. solutions manual answers the same question as its Ch.~2 Problem 20.}
+
+In Sec.~2.3.4, a situation with a high-priority process, H, and a low-priority process, L, was described, which led to H looping
+forever. Does the same problem occur if round-robin scheduling is used instead of priority scheduling? Discuss.
+
+\begin{refmaterial}
+MOS 4e \S2.3.4, printed pp.~127--128: ``Both Peterson's solution and the solutions using TSL or XCHG are correct, but
+both have the defect of requiring busy waiting. [\dots] Not only does this approach waste CPU time, but it can also have unexpected
+effects. Consider a computer with two processes, H, with high priority, and L, with low priority. The scheduling rules are such
+that H is run whenever it is in ready state. At a certain moment, with L in its critical region, H becomes ready to run
+(e.g., an I/O operation completes). H now begins busy waiting, but since L is never scheduled while H is running, L never gets
+the chance to leave its critical region, so H loops forever. This situation is sometimes referred to as the priority inversion problem.''
+\end{refmaterial}
+\resolespaco
+\begin{sol}
+\passo{1}{Under round robin every runnable process gets a quantum in turn, so L eventually runs, finishes its critical region and releases
+the lock; H then gets in. No permanent hang.}
+\passo{2}{The cost remains: while L holds the lock, H burns its whole quantum spinning, and every one of those quanta is wasted CPU time.}
+\par\textbf{Answer.} No, the hang does not occur; H is delayed and wastes quanta, but L progresses. Agrees with the 3rd-ed. manual.
+\par\textit{In .NET.} This is why \texttt{SpinWait.SpinOnce()} escalates from spinning to \texttt{Thread.Yield}/\texttt{Sleep(0)}/\texttt{Sleep(1)}:
+it gives the lock holder (possibly on the same core, or the SMT sibling) a chance to run.
+\refbib{MOS 4e \S2.3.4; \texttt{rules/12\_lock-free.md}, ``Contention'' and pitfall on spinning without \texttt{SpinWait}.}
+\end{sol}
+
+% ---------------------------------------------------------------- Q6
+\questao{Compare-and-swap from load reserved / store conditional (medium).}
+\fonte{Hennessy and Patterson, \textit{Computer Architecture: A Quantitative Approach}, 6th ed., Ch.~5, Exercise 5.32, printed p.~461
+[PDF p.~493]; solution in the on-disk H\&P 6th-ed. solutions manual (Chapter 5 Solutions, p.~20).}
+
+5.32 [10] <5.5> Implement the classical compare-and-swap instruction using the load linked/store conditional instruction pair.
+
+\begin{refmaterial}
+H\&P 6e \S5.5, printed pp.~413--414: ``In RISC V, the pair of instructions includes a special load called a load
+reserved (also called load linked or load locked) and a special store called a store
+conditional. Load reserved loads the contents of memory given by rs1 into rd and
+creates a reservation on that memory address. Store conditional stores the value in
+rs2 into the memory address given by rs1. If the reservation of the load is broken by
+a write to the same memory location, the store conditional fails and writes a non-zero
+to rd; if it succeeds, the store conditional writes 0. If the processor does a context switch
+between the two instructions, then the store conditional always fails. [\dots] the following
+sequence implements an atomic exchange on the memory location specified by the
+contents of x1 with the value in x4:''
+\begin{lstlisting}
+try:  mov   x3,x4      ;mov exchange value
+      lr    x2,x1      ;load reserved from
+      sc    x3,0(x1)   ;store conditional
+      bnez  x3,try     ;branch store fails
+      mov   x4,x2      ;put load value in x4
+\end{lstlisting}
+``[\dots] here is an atomic fetch-and-increment:''
+\begin{lstlisting}
+try:  lr    x2,x1      ;load reserved 0(x1)
+      addi  x3,x2,1    ;increment
+      sc    x3,0(x1)   ;store conditional
+      bnez  x3,try     ;branch store fails
+\end{lstlisting}
+``[\dots] only register-register instructions can safely be permitted [between lr and sc]; otherwise, it is possible to create deadlock situations
+where the processor can never complete the sc.''
+\end{refmaterial}
+\resolespaco
+\begin{sol}
+\begin{notacao}
+\item \texttt{x1}: address; \texttt{x2}: expected value; \texttt{x3}: new value; \texttt{x5}: value seen (returned, like \texttt{Interlocked.CompareExchange}).
+\end{notacao}
+\passo{1}{CAS must store \texttt{new} only if memory equals \texttt{expected}, atomically, and return the value seen:}
+\begin{lstlisting}
+cas:  lr    x5,x1        ;x5 = current value, reservation on 0(x1)
+      bne   x5,x2,done   ;not the expected value: CAS fails, x5 = value seen
+      mov   x6,x3        ;copy new value (sc overwrites its register with the status)
+      sc    x6,0(x1)     ;store new value if the reservation still holds
+      bnez  x6,cas       ;reservation lost (another write, interrupt): retry
+done:                    ;success iff x5 == x2
+\end{lstlisting}
+\passo{2}{Only register--register instructions sit between \texttt{lr} and \texttt{sc}, as the text requires. The retry on a failed \texttt{sc}
+makes this a \emph{strong} CAS: a spurious \texttt{sc} failure is not reported as ``value differed''. Without the \texttt{bnez} it is a
+\emph{weak} CAS that may fail spuriously, which is fine inside a caller's retry loop.}
+\passo{3}{The manual's answer (\texttt{mov x3,\#1; lr x2,x1; sc x3,x1}) is a test-and-set, not a compare-and-swap: it never compares with an expected
+value. I disagree with it on that point; it agrees on the mechanism (lr/sc pair, retried in a loop).}
+\par\textbf{Answer.} The \texttt{cas} sequence above.
+\par\textit{In .NET.} On Arm64 without LSE atomics, \texttt{Interlocked.CompareExchange} compiles to exactly this \texttt{ldaxr}/\texttt{stlxr} loop;
+with LSE (ARMv8.1+) it is a single \texttt{casal}; on x86 it is \texttt{lock cmpxchg}.
+\refbib{H\&P 6e \S5.5 ``Basic Hardware Primitives''; \texttt{rules/12\_lock-free.md}, ``Atomic primitives''.}
+\end{sol}
+
+% ---------------------------------------------------------------- Q7
+\questao{Why pad synchronization variables (basic).}
+\fonte{Hennessy and Patterson, \textit{Computer Architecture: A Quantitative Approach}, 6th ed., Ch.~5, Exercise 5.33, printed p.~461
+[PDF p.~493]; solution in the on-disk H\&P 6th-ed. solutions manual (Chapter 5 Solutions, p.~20).}
+
+5.33 [15] <5.5> One performance optimization commonly used is to pad synchronization variables so as not to have any other useful data in the
+same cache line. Construct an example demonstrating that this optimization can be extremely useful in some situations. Assume a snoopy
+write invalidate protocol.
+
+\begin{refmaterial}
+H\&P 6e \S5.5, ``Implementing Locks Using Coherence'' (summary): a spin lock spins on a cached copy of the lock variable (reads hit in the local
+cache while the lock is held); only when the holder writes the lock to release it are the spinners' copies invalidated, and they miss.
+\end{refmaterial}
+\resolespaco
+\begin{sol}
+\passo{1}{Put a spin lock word $L$ and the data $D$ it protects (or an unrelated hot counter) in one 64-byte line. Processor A holds $L$ and performs
+$n$ writes to $D$; processors B and C spin reading $L$.}
+\passo{2}{Without padding: each write by A to $D$ needs the line in M, so it invalidates the copies of B and C; their next spin read misses and pulls
+the line back (A's copy drops to S), and A's next write misses or upgrades again. Each of the $n$ writes costs about one invalidation plus two read
+misses: $\approx 3n$ coherence transactions, all useless, and A's critical section slows down while it runs.}
+\passo{3}{With $L$ alone in its line: B and C hit in their caches for the whole critical section; A's writes to $D$ stay local (M). Traffic: zero until
+release, then one invalidation and the spinners' misses.}
+\par\textbf{Answer.} The example above: unpadded, $\approx 3$ coherence transactions per write in the critical section; padded, none until the release.
+Agrees with the manual (false sharing between the lock and the guarded data, fixed by padding).
+\par\textit{In the course.} The SPSC ring of Question 10 pads \texttt{head} and \texttt{tail} to 128 bytes for the same reason (two lines, so the
+adjacent-line prefetcher does not couple them either), and \texttt{ConcurrentQueue<T>} pads its indices.
+\refbib{H\&P 6e \S5.5; \texttt{rules/11\_multicore-memory-model.md}, ``False sharing''; \texttt{rules/12\_lock-free.md}, ``SPSC ring buffer''.}
+\end{sol}
+
+% =============================================================================
+\bloco{2}{Original exercises: CAS loops, ABA, the SPSC ring and the BCL}{Questions 8--11}
+
+% ---------------------------------------------------------------- Q8
+\questao{A CAS retry loop and its linearization point (medium).}
+\origem{original exercise on CAS retry loops, built on \texttt{rules/12\_lock-free.md} ``CAS loop pattern'' and code pattern ``atomic maximum'';
+deck slide ``The CAS retry loop''.}
+
+\begin{lstlisting}[language=CSharp]
+static void InterlockedMax(ref long target, long value)
+{
+    long current = Volatile.Read(ref target);
+    while (value > current)
+    {
+        long seen = Interlocked.CompareExchange(ref target, value, current);
+        if (seen == current) return;
+        current = seen;
+    }
+}
+\end{lstlisting}
+\begin{enumerate}[label=(\alph*)]
+\item Where is the linearization point of a call that changes \texttt{target}, and of a call that returns without writing?
+\item Is the method lock-free? Wait-free? Justify with what a failed CAS implies.
+\item A colleague ``improves'' it: \texttt{long current = target;} and, inside the loop, \texttt{if (Interlocked.CompareExchange(ref target, value, target) == target) return;}.
+Give an interleaving that loses a larger maximum.
+\item Another version logs each attempt (\texttt{logger.Log(\$"try \{current\}")}) inside the loop. What goes wrong under contention?
+\item 8 threads call it on 4,000,000 random \texttt{int}s. Why does the run observe only a handful of CAS attempts?
+\end{enumerate}
+\resolespaco
+\begin{sol}
+\passo{1 (a)}{Writing call: the successful \texttt{CompareExchange} (the instant \texttt{target} changes from \texttt{current} to \texttt{value}).
+Non-writing call: the last read that returned \texttt{current} $\ge$ \texttt{value} (the initial \texttt{Volatile.Read} or a failed CAS) --- at that instant the maximum already exceeded \texttt{value}.}
+\passo{2 (b)}{A CAS fails only because another thread's CAS succeeded in between, so every failure means system-wide progress: lock-free. Not wait-free: an unlucky
+thread can keep losing. In practice the loop is short, because \texttt{target} only grows and each failure raises \texttt{current}.}
+\passo{3 (c)}{The comparand is now a \emph{fresh} read of \texttt{target}, not the value the decision \texttt{value > current} was based on. Thread A ($v = 10$)
+reads \texttt{current} $= 5$ and enters the loop; thread B stores 20; A evaluates the comparand \texttt{target} $= 20$ and executes \texttt{CAS(target, 10, 20)}, which
+\emph{succeeds}: \texttt{target} drops from 20 to 10 and B's larger maximum is lost. The CAS must compare against the value the decision was made on; reading a shared field
+twice in one iteration lets the check and the CAS act on two different values (the rules' pitfall).}
+\passo{4 (d)}{The side effect repeats on every failed attempt: duplicate log lines and allocations (string interpolation) inside the hot retry path, and a longer
+window between read and CAS, which raises the failure rate. Keep the body pure; log once after the loop.}
+\passo{5 (e)}{Observed (\texttt{Listas/check/L12/LockFree}): the result equals \texttt{values.Max()} and only 14 CAS attempts were made for 4,000,000 calls. The
+running maximum of random values quickly approaches \texttt{int.MaxValue}; afterwards almost every call finds \texttt{value} $\le$ \texttt{current} and returns
+after one plain read, with no atomic write and no line ownership change. (The exact count varies between runs; only the maximum is asserted.)}
+\par\textbf{Answer.} (a) Successful CAS / last read that saw a value $\ge$ \texttt{value}. (b) Lock-free, not wait-free. (c) and (d) see steps 3--4. (e) Reads dominate:
+CAS is attempted only while the maximum still grows.
+\refbib{\texttt{rules/12\_lock-free.md}, ``CAS loop pattern'', ``Progress guarantees'', pitfalls 1--2.}
+\end{sol}
+
+% ---------------------------------------------------------------- Q9
+\questao{ABA in an index-based pool stack, and a version tag (hard).}
+\origem{original exercise on the ABA problem, built on \texttt{rules/12\_lock-free.md} ``ABA'' (indices into arrays, pooled nodes, packed integers) and self-check question 3;
+deck slides ``The ABA problem'' and ``Version tags and backoff''.}
+
+A lock-free stack stores nodes in a preallocated array and links them by index; \texttt{head} is an \texttt{int} ($-1$ = empty). \texttt{TryPop} does
+\texttt{h = head; n = next[h]; if (CAS(ref head, n, h) == h) return h;}. Popped indices are pushed back later (recycled). Initially the stack is
+$0 \to 1 \to 2$.
+\begin{enumerate}[label=(\alph*)]
+\item Thread T1 starts \texttt{TryPop}, reads $h = 0$ and $n = 1$, and is preempted. Thread T2 pops 0, pops 1, and pushes 0 back. T1 resumes. Show the stack after
+T1's CAS and explain what is wrong.
+\item Why can the reference-based Treiber stack (fresh \texttt{Node} objects) not suffer this in C\#?
+\item Fix it by packing a 32-bit version with the index in one \texttt{long} that every successful push and pop increments. Replay the interleaving: versions seen and the CAS outcome.
+\item What would it take for the 32-bit tag to fail?
+\end{enumerate}
+\resolespaco
+\begin{sol}
+\passo{1 (a)}{After T2: \texttt{head} $= 0$, \texttt{next[0]} $= 2$ (stack $0 \to 2$), node 1 belongs to T2. T1's \texttt{CAS(head, 1, 0)} sees \texttt{head} $= 0$ and succeeds:
+\texttt{head} $= 1$, so the stack is $1 \to 2$. Node 0 (just pushed) is lost and node 1, which T2 owns and may be writing, is back on the stack. The CAS compared only the
+index, which went A$\to$B$\to$A. Replayed deterministically in \texttt{LockFree}: ``plain index CAS succeeds (ABA)'', and \texttt{L12-check.py} walks the chain $[1, 2]$.}
+\passo{2 (b)}{T1 holds a \emph{reference} to the old head node; while it does, the GC cannot free that object, so a new push cannot reuse its memory: a node seen by T1 is still
+that node, and a recycled ``A'' is a different object with a different reference. ABA needs reuse, and the GC forbids reuse of reachable objects.}
+\passo{3 (c)}{Each push/pop increments the version: three initial pushes give version 3, which T1 reads with index 0. T2's pop, pop, push move it to 6 with index 0 again.
+T1's CAS compares the whole \texttt{long} (version 3, index 0) against (6, 0): it fails, T1 rereads and retries. Observed in the program: ``tagged CAS fails (version 3 $\to$ 6), head stays 0''.}
+\begin{lstlisting}[language=CSharp]
+static long Pack(int idx, int ver) => ((long)ver << 32) | (uint)idx;
+static int Idx(long v) => (int)(uint)v;
+// pop: long h = Volatile.Read(ref head); int i = Idx(h);
+//      long n = Pack(next[i], (int)(h >> 32) + 1);
+//      if (Interlocked.CompareExchange(ref head, n, h) == h) return i;
+\end{lstlisting}
+\passo{4 (d)}{The version wraps after $2^{32} = 4{,}294{,}967{,}296$ successful operations by other threads while T1 is suspended between its read and its CAS, \emph{and} the index must
+match again at that moment: practically impossible, but not zero (hence 64-bit-wide tags or hazard pointers in unmanaged code).}
+\par\textbf{Answer.} (a) Stack $1 \to 2$: node 0 lost, a node in use put back. (b) The GC keeps T1's node alive, so it cannot be reused. (c) The tagged CAS fails (3 vs 6) and T1 retries. (d) $2^{32}$ operations during one delay with the same index.
+\refbib{\texttt{rules/12\_lock-free.md}, ``ABA'' and pitfall on recycling without a version tag.}
+\end{sol}
+
+% ---------------------------------------------------------------- Q10
+\questao{Proving the SPSC ring correct, then stress-testing it (hard).}
+\origem{original exercise on the single-producer/single-consumer ring, built on \texttt{rules/12\_lock-free.md} ``SPSC ring buffer'', ``Testing'' and its \texttt{SpscRing<T>} code pattern;
+deck slides ``SPSC ring: state and the producer side'', ``SPSC ring: the consumer side'', ``Why the ring is correct (and fast)'', ``Testing lock-free code''.}
+
+Use the \texttt{SpscRing<T>} of \texttt{rules/12\_lock-free.md} (capacity $2^k$, \texttt{head} and \texttt{tail} as \texttt{long}s padded to 128 bytes, producer
+\texttt{TryEnqueue}: full test \texttt{tail - Volatile.Read(head) == capacity}, write slot, \texttt{Volatile.Write(tail, tail + 1)}; consumer \texttt{TryDequeue}: empty test
+\texttt{Volatile.Read(tail) == head}, read slot, clear it if \texttt{T} contains references, \texttt{Volatile.Write(head, head + 1)}).
+\begin{enumerate}[label=(\alph*)]
+\item With capacity 1024, which slot holds item number 1,000,000? Why can the indices be 64-bit counters that never wrap, and how long would a wrap take at $10^9$ items/s?
+\item Explain what the release on \texttt{tail} and the acquire on it guarantee, and the bug on Arm64 if the producer used a plain store.
+\item Why is the ring wait-free for both sides, and why does it need no \texttt{Interlocked} at all?
+\item Why clear the slot after reading when \texttt{T} is a reference type?
+\item Write a stress test that would catch (b)'s bug, and report what it observes on this machine.
+\end{enumerate}
+\resolespaco
+\begin{sol}
+\begin{notacao}
+\item $C = 2^k$ capacity, mask $= C - 1$; \texttt{head}, \texttt{tail}: counts of items dequeued and enqueued so far; occupancy $= \texttt{tail} - \texttt{head} \in [0, C]$.
+\end{notacao}
+\passo{1 (a)}{Slot $= 1{,}000{,}000 \mathbin{\&} 1023 = 576$. A signed 64-bit counter reaches $2^{63}-1$ after $9.2\times10^{18}$ items: more than 292 years at $10^9$ items/s, so
+the full test \texttt{tail - head == C} and the empty test \texttt{tail == head} never see a wrap. (With 32-bit counters the same tests still work modulo $2^{32}$, but
+only because $C$ divides $2^{32}$.)}
+\passo{2 (b)}{The producer's slot write must become visible \emph{before} the new \texttt{tail}: \texttt{Volatile.Write} is a release, so the earlier slot store cannot move after
+it. The consumer's \texttt{Volatile.Read(tail)} is an acquire, so its later slot load cannot move before it. Together: if the consumer sees \texttt{tail} $= t+1$, it sees
+item $t$. With a plain store on Arm64 (weakly ordered), \texttt{tail} may become visible first and the consumer reads a stale slot (the previous lap's value or \texttt{null}).
+On x86-TSO stores are not reordered with stores, so the bug hides there unless the JIT reorders --- the reason to test on Arm64. The same pair on \texttt{head} protects
+the producer from overwriting a slot not yet read.}
+\passo{3 (c)}{Each operation is a bounded number of steps (two reads, one write, one release store) that never waits for the other side; a full/empty result is returned
+immediately. Each index has exactly one writer, so no read-modify-write race exists: ordered plain stores suffice.}
+\passo{4 (d)}{Otherwise the array keeps a reference to every dequeued object until its slot is overwritten one lap later: up to $C$ objects kept alive and possibly promoted to gen2 (Class 09).}
+\passo{5 (e)}{Test (\texttt{Listas/check/L12/LockFree}): the producer enqueues the sequence $0, 1, \dots, N-1$ with $N = 5\times10^7$ (spinning with \texttt{SpinWait} when full); a
+consumer thread asserts that each dequeued value equals the expected next number; also capacity edge cases. Observed: 50,000,000 items, strictly increasing, 0 out of order;
+the fifth enqueue into a capacity-4 ring reports full; capacity 1000 is rejected. A missing release would show up as a value from the previous lap (out of order) --- on Arm64; on
+this x86 machine the test passes either way, which is exactly the rules' warning.}
+\par\textbf{Answer.} (a) Slot 576; no wrap in $> 292$ years. (b) Release/acquire publish the slot before the index. (c) Single writer per index, bounded steps. (d) Avoid keeping garbage alive.
+(e) Sequence-number stress test; it passes here and must also run on Arm64.
+\refbib{\texttt{rules/12\_lock-free.md}, ``SPSC ring buffer'', ``Testing'', pitfalls on padding and clearing slots; \texttt{rules/11\_multicore-memory-model.md}, ``.NET memory model''.}
+\end{sol}
+
+% ---------------------------------------------------------------- Q11
+\questao{\texttt{GetOrAdd} racing its factory, and backpressure with a bounded channel (medium).}
+\origem{original exercise on the BCL concurrent collections, built on \texttt{rules/12\_lock-free.md} ``BCL structures'' (\texttt{ConcurrentDictionary}, \texttt{Channel})
+and self-check questions 5 and 7; deck slides ``ConcurrentQueue<T>'' and ``Channel<T>''.}
+
+\begin{enumerate}[label=(\alph*)]
+\item Two threads call \texttt{dict.GetOrAdd("key", Factory)} on an empty \texttt{ConcurrentDictionary<string,int>} at the same time. How many times can
+\texttt{Factory} run, how many values are stored, and what do both callers get? Why does the dictionary not run the factory under its lock?
+\item The factory opens a database connection. Make it run once with \texttt{Lazy<T>} and explain which part may still run twice.
+\item A producer writes 1, 2, 3 into \texttt{Channel.CreateBounded<int>(2)} with \texttt{FullMode = Wait}. What do \texttt{TryWrite(3)} and \texttt{WriteAsync(3)} do, and when does
+the latter complete? Why is this better than a \texttt{ConcurrentQueue} that the consumer polls?
+\end{enumerate}
+\resolespaco
+\begin{sol}
+\passo{1 (a)}{Both calls miss the lookup (lock-free read), both run \texttt{Factory}, then each tries to add under the stripe lock; one wins, the loser discards its value
+and returns the stored one. So the factory runs up to 2 times, one value is stored, both callers get the same value. Running user code under the lock would block every
+key on that stripe for an unbounded time and invite deadlocks if the factory touches the dictionary. Observed (two threads forced into the factory together with a
+\texttt{Barrier}): factory ran 2 times, both results 3, \texttt{Count} = 1.}
+\passo{2 (b)}{Store \texttt{Lazy<TValue>} values: \texttt{dict.GetOrAdd(key, k => new Lazy<Conn>(() => Open(k))).Value}. Two cheap \texttt{Lazy} objects may still be created
+(one discarded), but only the stored one is ever evaluated, and \texttt{Lazy<T>}'s default mode (\texttt{ExecutionAndPublication}) runs its body once. Observed: the body ran once.}
+\passo{3 (c)}{After 1 and 2 the channel is full: \texttt{TryWrite(3)} returns \texttt{false} at once; \texttt{WriteAsync(3)} returns an incomplete \texttt{ValueTask} and completes when the
+reader takes an item. Observed: third \texttt{TryWrite} refused; \texttt{WriteAsync(3)} pending; after \texttt{TryRead} returned 1 it completed; order 1, 2, 3. The producer is slowed
+to the consumer's rate without spinning (backpressure, bounded memory), and the reader \texttt{await}s instead of polling a queue that can grow without limit.}
+\par\textbf{Answer.} (a) Up to 2 factory runs, 1 stored value, same result for both. (b) \texttt{Lazy<T>} values: the expensive body runs once. (c) \texttt{TryWrite} fails,
+\texttt{WriteAsync} waits until a read frees a slot.
+\refbib{\texttt{rules/12\_lock-free.md}, ``BCL structures'' and the bounded-channel code pattern; System.Threading.Channels docs.}
+\end{sol}
+
+\end{document}

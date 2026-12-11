@@ -1,0 +1,594 @@
+% =============================================================================
+% L10 --- SIMD, Hardware Intrinsics and Unsafe Code: exercise list with answer key (one source, two PDFs).
+%   List:       pdflatex -interaction=nonstopmode -halt-on-error lista-L10-simd-intrinsics.tex            (2x)
+%   Answer key: pdflatex -interaction=nonstopmode -halt-on-error -jobname=lista-L10-simd-intrinsics-gabarito "\def\buildkey{}\input{lista-L10-simd-intrinsics.tex}"  (2x)
+% Numbers: python Listas/check/L10-check.py ; programs: Listas/check/L10/ (dotnet run -c Release).
+% =============================================================================
+\documentclass[11pt,a4paper]{article}
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage{lmodern}   % Type 1 vector fonts (replaces PK bitmaps)
+\usepackage{cmap}      % ToUnicode CMap -> copyable text and accents
+\usepackage[english]{babel}
+\usepackage{amsmath,amssymb,amsfonts}
+\usepackage[a4paper,margin=2.2cm]{geometry}
+\usepackage{enumitem}
+\usepackage{fancyhdr}
+\usepackage{comment}
+% One cut file per job: parallel builds in one folder would otherwise share comment.cut and
+% swap solutions. Redefine DefaultCutFileName; overriding CommentCutFile alone is reset by comment.sty.
+\def\DefaultCutFileName{\def\CommentCutFile{\jobname.cut}}
+\usepackage{needspace}
+\usepackage{xcolor}
+\usepackage{microtype}
+\usepackage{booktabs}
+\usepackage{array}
+\usepackage{listings}
+\usepackage[hidelinks]{hyperref}
+
+\lstset{basicstyle=\ttfamily\footnotesize,columns=fullflexible,keepspaces=true,breaklines=true,
+  frame=single,framesep=2pt,xleftmargin=4pt,xrightmargin=4pt,showstringspaces=false,
+  upquote=true,literate={≤}{{$\le$}}1 {≥}{{$\ge$}}1 {→}{{$\to$}}1}
+\lstdefinelanguage{CSharp}[Sharp]{C}{morekeywords={var,async,await,record,init,nint,nuint,stackalloc,ref,readonly,unsafe,fixed,in,out,is,not,and,or,when,static,sealed,using,namespace,yield,lock,volatile,checked,unchecked,partial,required,scoped}}
+
+% ====================== CONFIGURATION ======================
+\newif\ifsolucoes
+\ifdefined\buildkey\solucoestrue\else\solucoesfalse\fi
+
+\newcommand{\disciplina}{Writing Efficient C\#/.NET by Leveraging Computer Architecture}
+\newcommand{\listatema}{L10 --- SIMD, Hardware Intrinsics and Unsafe Code}
+\newcommand{\espacoresol}{4.5cm}   % height of the solving space in the blank list
+
+% ====================== MACHINERY ======================
+\ifsolucoes\includecomment{sol}\else\excludecomment{sol}\fi
+
+\pagestyle{fancy}\fancyhf{}
+\lhead{\footnotesize\disciplina}
+\rhead{\footnotesize List L10\ifsolucoes{} --- Solutions\fi}
+\cfoot{\footnotesize\thepage}
+\renewcommand{\headrulewidth}{0.3pt}
+\setlength{\headheight}{14pt}
+
+\setlist{topsep=2pt,itemsep=2pt}
+\newcounter{questao}
+\renewcommand{\theequation}{Q\thequestao.\arabic{equation}}
+
+\newcommand{\bloco}[3]{\bigskip\noindent
+  {\large\bfseries\color{blue!55!black}Block #1 --- #2}\hfill\textit{(#3)}\par
+  \noindent\rule{\linewidth}{0.3pt}\smallskip}
+\newcommand{\questao}[1]{\refstepcounter{questao}\setcounter{equation}{0}\medskip\needspace{5\baselineskip}\noindent
+  \textbf{Question \thequestao.}~#1\par}
+\newcommand{\fonte}[1]{\par\noindent{\small\textit{Source:} #1}\par\smallskip}
+\newcommand{\origem}[1]{\par\noindent{\small\sloppy\textit{Origin:} #1\par}\smallskip}
+\newenvironment{refmaterial}{\par\smallskip\noindent\begingroup\small\textbf{Referenced material.}~}{\endgroup\par\smallskip}
+\newenvironment{notacao}{\par\smallskip\noindent\textbf{Notation.}\begin{itemize}[leftmargin=1.4em,topsep=1pt,itemsep=0pt]\small}{\end{itemize}}
+\allowdisplaybreaks
+\newcommand{\resolespaco}{\ifsolucoes\else\par\textit{Solution:}\vspace{\espacoresol}\par\fi}
+\newcommand{\passo}[2]{\par\smallskip\noindent\textbf{Step #1.}~#2}
+\newcommand{\refbib}[1]{\par\smallskip\noindent{\footnotesize\color{black!60}\textbf{Ref:} #1}}
+
+% =============================================================================
+\begin{document}
+\begin{center}
+  {\Large\bfseries \disciplina}\\[2pt]
+  {\large Exercise list: \listatema}\ifsolucoes\\[2pt]\textit{Solutions}\fi
+\end{center}
+\vspace{2pt}
+
+\sloppy
+{\footnotesize\noindent\textbf{Instructions.} Class 10 scope: data-level parallelism (lanes, vertical work and one horizontal
+reduction, dependences), the roofline bound, the .NET SIMD layers (\texttt{Vector<T>}, \texttt{Vector128/256/512<T>}, ISA intrinsics),
+masks, and unsafe code (\texttt{rules/10\_simd-intrinsics.md}). Questions 1--5 are Hennessy \& Patterson exercises, statements reproduced
+verbatim; their answers are checked against the on-disk H\&P 6th-ed.\ solutions manual, with the disagreements stated. Kusswurm's
+\emph{Modern X86 Assembly Language Programming} has no end-of-chapter exercises and the .NET books have none either, so Questions 6--10
+are original. \texttt{Listas/check/L10-check.py} reproduces every number in the key; the C\# program
+\texttt{Listas/check/L10/SimdChecks} asserts the results of Questions 6--10 (observed on an Intel i7-9750H, AVX2, no AVX-512, .NET 10.0.1).\par}
+
+% =============================================================================
+\bloco{1}{Book exercises: data-level parallelism}{Questions 1--5}
+
+% ---------------------------------------------------------------- Q1
+\questao{Bandwidth-bound kernels: vector computer vs.\ GPU hybrid (medium).}
+\fonte{Hennessy and Patterson, \textit{Computer Architecture: A Quantitative Approach}, 6th ed., Ch.~4, Exercise 4.10,
+printed p.~361 [PDF p.~393]; solution in the on-disk H\&P 6th-ed.\ solutions manual (Ch.~4, p.~8).}
+
+In this problem, we will compare the performance of a vector
+processor with a hybrid system that contains a scalar processor and a GPU-based
+coprocessor. In the hybrid system, the host processor has superior scalar performance
+to the GPU, so in this case all scalar code is executed on the host processor
+while all vector code is executed on the GPU. We will refer to the first system as the
+vector computer and the second system as the hybrid computer. Assume that your
+target application contains a vector kernel with an arithmetic intensity of 0.5
+FLOPs per DRAM byte accessed; however, the application also has a scalar component
+that must be performed before and after the kernel in order to prepare the
+input vectors and output vectors, respectively. For a sample dataset, the scalar portion
+of the code requires 400 ms of execution time on both the vector processor and
+the host processor in the hybrid system. The kernel reads input vectors consisting
+of 200 MB of data and has output data consisting of 100 MB of data. The vector
+processor has a peak memory bandwidth of 30 GB/s and the GPU has a peak memory
+bandwidth of 150 GB/s. The hybrid system has an additional overhead that
+requires all input vectors to be transferred between the host memory and GPU local
+memory before and after the kernel is invoked. The hybrid system has a direct
+memory access (DMA) bandwidth of 10 GB/s and an average latency of 10 ms.
+Assume that both the vector processor and GPU are performance bound by memory
+bandwidth. Compute the execution time required by both computers for this application.
+\resolespaco
+\begin{sol}
+\begin{notacao}
+\item Decimal units: 1 GB/s moves 1 MB per ms. $D = 200 + 100 = 300$ MB is the kernel's DRAM traffic.
+\end{notacao}
+\passo{1}{Vector computer: kernel time $= D/30\ \text{GB/s} = 10$ ms (bandwidth bound; at 0.5 FLOP/B the kernel does only $1.5\times10^8$ FLOPs),
+plus 400 ms scalar: $T_{\text{vec}} = 410$ ms.}
+\passo{2}{Hybrid: GPU kernel $D/150\ \text{GB/s} = 2$ ms; scalar 400 ms on the host; the inputs go to the GPU and the outputs come back over DMA:
+$300\ \text{MB}/10\ \text{GB/s} = 30$ ms, plus the 10 ms latency of each of the two transfers, 20 ms. $T_{\text{hyb}} = 400 + 2 + 30 + 20 = 452$ ms
+(432 ms if the latency is ignored).}
+\passo{3}{The GPU's $5\times$ bandwidth saves only 8 ms of kernel time, while the copies cost 30--50 ms: the scalar 400 ms and the transfers dominate (Amdahl).}
+\par\textbf{Answer.} Vector computer 410 ms; hybrid 452 ms (432 ms without the DMA latency): the vector computer is faster.
+\par\textit{Manual.} Agrees on 410 ms and on the conclusion; the manual's hybrid total (``430 ms'', from $2 + 400 + 30$) leaves out the stated 10 ms DMA latency.
+\par\textit{Course reading.} The same arithmetic applies to offloading to a GPU from .NET, or to any accelerator: copy cost is part of the kernel.
+\refbib{H\&P 6e \S4.3 (Roofline, printed p.~307); \texttt{rules/10\_simd-intrinsics.md}, ``Upper bounds''.}
+\end{sol}
+
+% ---------------------------------------------------------------- Q2
+\questao{Parallelizing a reduction (hard).}
+\fonte{Hennessy and Patterson, \textit{Computer Architecture: A Quantitative Approach}, 6th ed., Ch.~4, Exercise 4.11,
+printed pp.~361--362 [PDF pp.~393--394]; solution in the on-disk H\&P 6th-ed.\ solutions manual (Ch.~4, pp.~8--9).}
+
+Section 4.5 discussed the reduction operation that reduces a
+vector down to a scalar by repeated application of an operation. A reduction is a
+special type of a loop recurrence. An example is shown as follows:
+\begin{lstlisting}[language=C]
+dot=0.0;
+for (i=0;i <64;i++) dot = dot + a[i] * b[i];
+\end{lstlisting}
+A vectorizing compiler might apply a transformation called scalar expansion,
+which expands \texttt{dot} into a vector and splits the loop such that the multiply can be
+performed with a vector operation, leaving the reduction as a separate scalar operation:
+\begin{lstlisting}[language=C]
+for (i=0;i <64;i++) dot[i] = a[i] * b[i];
+for (i=1;i <64;i++) dot[0] = dot[0] + dot[i];
+\end{lstlisting}
+As mentioned in Section 4.5, if we allow the floating-point addition to be associative,
+there are several techniques available for parallelizing the reduction.
+\begin{enumerate}[label=\alph*.]
+\item One technique is called recurrence doubling, which adds
+sequences of progressively shorter vectors (ie, two 32-element vectors, then
+two 16-element vectors, and so on). Show how the C code would look for executing
+the second loop in this way.
+\item In some vector processors, the individual elements within the vector
+registers are addressable. In this case, the operands to a vector operation may be
+two different parts of the same vector register. This allows another solution for the
+reduction called partial sums. The idea is to reduce the vector to $m$ sums where $m$ is
+the total latency through the vector functional unit, including the operand read and
+write times. Assume that the VMIPS vector registers are addressable (e.g., you can
+initiate a vector operation with the operand V1(16), indicating that the input operand
+begins with element 16). Also, assume that the total latency for adds, including
+the operand read and result write, is eight cycles. Write a VMIPS code sequence
+that reduces the contents of V1 to eight partial sums.
+\item When performing a reduction on a GPU, one thread is associated
+with each element in the input vector. The first step is for each thread to
+write its corresponding value into shared memory. Next, each thread enters a
+loop that adds each pair of input values. This reduces the number of elements
+by half after each iteration, meaning that the number of active threads also
+reduces by half after each iteration. In order to maximize the performance of
+the reduction, the number of fully populated warps should be maximized
+throughout the course of the loop. In other words, the active threads should
+be contiguous. Also, each thread should index the shared array in such a
+way as to avoid bank conflicts in the shared memory. The following loop violates
+only the first of these guidelines and also uses the modulo operator, which
+is very expensive for GPUs:
+\begin{lstlisting}[language=C]
+unsigned int tid = threadIdx.x;
+for(unsigned int s=1; s <blockDim.x; s *= 2) {
+  if ((tid % (2*s)) == 0) {
+    sdata[tid] += sdata[tid + s];
+  }
+  __syncthreads();
+}
+\end{lstlisting}
+Rewrite the loop to meet these guidelines and eliminate the use of the modulo
+operator. Assume that there are 32 threads per warp and a bank conflict occurs
+whenever two or more threads from the same warp reference an index whose
+modulo by 32 are equal.
+\end{enumerate}
+\resolespaco
+\begin{sol}
+\begin{notacao}
+\item Recurrence doubling: each pass adds the upper half of the remaining elements onto the lower half.
+\item VMIPS is the 5th edition's vector ISA (the 6th edition's \S4.2 uses RV64V). Mnemonics used in (b), in VMIPS style: \texttt{ADDVV.S V1,V2,V3} adds V2 and V3 element-wise into V1;
+\texttt{MTC1 VLR,R1} sets the vector-length register, i.e.\ how many elements each vector instruction processes.
+\end{notacao}
+\passo{1 (a)}{Recurrence doubling: six passes, each a vectorizable loop with no dependence between its iterations.}
+\begin{lstlisting}[language=C]
+for (i=0;i<32;i++) dot[i] = dot[i] + dot[i+32];
+for (i=0;i<16;i++) dot[i] = dot[i] + dot[i+16];
+for (i=0;i<8;i++)  dot[i] = dot[i] + dot[i+8];
+for (i=0;i<4;i++)  dot[i] = dot[i] + dot[i+4];
+for (i=0;i<2;i++)  dot[i] = dot[i] + dot[i+2];
+dot[0] = dot[0] + dot[1];
+\end{lstlisting}
+\passo{2 (b)}{With an 8-cycle add pipeline, keep eight running sums in V1(0..7) and add each further group of eight elements onto them with
+VLR $= 8$. Element $e$ of one add is written exactly 8 cycles after it was read, just when the next add (one element per cycle) reaches element $e$:
+seven chained adds never stall on their own results.}
+\begin{lstlisting}
+        LI      R1,8
+        MTC1    VLR,R1             ; vector length 8
+        ADDVV.S V1(0),V1(0),V1(8)
+        ADDVV.S V1(0),V1(0),V1(16)
+        ADDVV.S V1(0),V1(0),V1(24)
+        ADDVV.S V1(0),V1(0),V1(32)
+        ADDVV.S V1(0),V1(0),V1(40)
+        ADDVV.S V1(0),V1(0),V1(48)
+        ADDVV.S V1(0),V1(0),V1(56) ; V1(0..7) now hold 8 partial sums
+\end{lstlisting}
+\passo{3 (c)}{Sequential addressing: the active threads are $0..s-1$ (contiguous, so whole warps retire together) and thread \texttt{tid} reads
+\texttt{tid} and \texttt{tid+s}, consecutive words within a warp, hence no bank conflicts; no modulo.}
+\begin{lstlisting}[language=C]
+unsigned int tid = threadIdx.x;
+for (unsigned int s = blockDim.x/2; s > 0; s >>= 1) {
+  if (tid < s)
+    sdata[tid] += sdata[tid + s];
+  __syncthreads();
+}
+\end{lstlisting}
+\noindent\textit{Check.} \texttt{L10-check.py} runs (a), (b) and (c) on 64 random integers: each reproduces the full sum.
+\par\textbf{Answer.} The three code sequences above. The SIMD form in .NET is the same as (a) and (b): several vector accumulators in the loop,
+one horizontal step at the end (\texttt{Vector256.Sum}).
+\par\textit{Manual.} (c) agrees. (a) disagrees: the manual's loops (\texttt{for (i=0;i<32;i+=2) dot[i]=dot[i]+dot[i+1];} \dots) leave in \texttt{dot[0]}
+only elements 0--11, 16, 17 and 32, i.e.\ 15 of the 64 (checked by the script). (b): the manual lists \texttt{vadd v0(0), v0(4)} \dots{} pairs without vector length or destination;
+the sequence above is a complete one.
+\refbib{H\&P 6e \S4.5 (reductions, printed p.~345); \texttt{rules/10\_simd-intrinsics.md}, ``Loop anatomy''; deck slide ``Vertical work, one horizontal step''.}
+\end{sol}
+
+% ---------------------------------------------------------------- Q3
+\questao{Roofline for the FDTD kernel (medium).}
+\fonte{Hennessy and Patterson, \textit{Computer Architecture: A Quantitative Approach}, 6th ed., Ch.~4, Exercise 4.12,
+printed pp.~362--363 [PDF pp.~394--395]; solution in the on-disk H\&P 6th-ed.\ solutions manual (Ch.~4, p.~9).}
+
+The following kernel performs a portion of the finite-difference time-domain (FDTD) method for computing Maxwell's equations in
+a three-dimensional space, part of one of the SPEC06fp benchmarks:
+\begin{lstlisting}[language=C]
+for (int x=0; x <NX-1; x++) {
+ for (int y=0; y <NY-1; y++) {
+  for (int z=0; z <NZ-1; z++) {
+   int index = x*NY*NZ + y*NZ + z;
+   if (y >0 && x >0) {
+    material = IDx[index];
+    dH1 = (Hz[index] -Hz[index-incrementY])/dy[y];
+    dH2 = (Hy[index] -Hy[index-incrementZ])/dz[z];
+    Ex[index] = Ca[material]*Ex[index]+Cb[material]*
+    (dH2 -dH1);
+}}}}
+\end{lstlisting}
+Assume that \texttt{dH1}, \texttt{dH2}, \texttt{Hy}, \texttt{Hz}, \texttt{dy}, \texttt{dz}, \texttt{Ca}, \texttt{Cb}, and \texttt{Ex} are all single-precision
+floating-point arrays. Assume \texttt{IDx} is an array of unsigned int.
+\begin{enumerate}[label=\alph*.]
+\item What is the arithmetic intensity of this kernel?
+\item Is this kernel amenable to vector or SIMD execution? Why or why not?
+\item Assume this kernel is to be executed on a processor that has 30 GB/s of memory bandwidth. Will this kernel be memory bound or compute bound?
+\item Develop a roofline model for this processor, assuming it has a peak computational throughput of 85 GFLOP/s.
+\end{enumerate}
+\begin{refmaterial}
+H\&P \S4.3, the Roofline model: ``Attainable GFLOPs/s $=$ Min(Peak Memory BW $\times$ Arithmetic Intensity, Peak Floating-Point Perf.)'', with
+arithmetic intensity measured in FLOPs per byte of DRAM traffic.
+\end{refmaterial}
+\resolespaco
+\begin{sol}
+\begin{notacao}
+\item $I$: arithmetic intensity (FLOP/byte); $B = 30$ GB/s; $P = 85$ GFLOP/s; ridge point $I^* = P/B$.
+\end{notacao}
+\passo{1 (a)}{Per inner iteration (counting every reference as DRAM traffic, no reuse): reads \texttt{IDx}, \texttt{Hz[index]}, \texttt{Hz[index-incrementY]}, \texttt{dy[y]},
+\texttt{Hy[index]}, \texttt{Hy[index-incrementZ]}, \texttt{dz[z]}, \texttt{Ca}, \texttt{Cb}, \texttt{Ex}: $10 \times 4 = 40$ B; writes \texttt{Ex}: 4 B. FLOPs: 2 subtractions and 2
+divisions for \texttt{dH1}, \texttt{dH2}; 2 multiplications, 1 subtraction, 1 addition for \texttt{Ex}: 8. $I = 8/44 = 0.18$ FLOP/B.}
+\passo{2 (b)}{Yes along \texttt{z}: consecutive \texttt{z} touch consecutive \texttt{Ex}, \texttt{Hy}, \texttt{Hz} elements, and no iteration writes what another reads. \texttt{Ca[material]}
+and \texttt{Cb[material]} are indirect (index from \texttt{IDx}), so they need gather loads (AVX2 \texttt{vgatherdps}); the \texttt{if} becomes a mask, and \texttt{dy[y]} is a broadcast.}
+\passo{3 (c)}{Bandwidth limit: $B \cdot I = 30 \times 0.18 = 5.45$ GFLOP/s. Any processor faster than that is memory bound on this kernel (unless the arrays fit in cache).}
+\passo{4 (d)}{Roofline: attainable $= \min(85,\ 30\,I)$ GFLOP/s; the slanted roof meets the flat one at $I^* = 85/30 = 2.83$ FLOP/B. The kernel sits at $I = 0.18$, far left of the
+ridge, at 5.45 GFLOP/s, 6.4\,\% of peak.}
+\par\textbf{Answer.} (a) $8/44 \approx 0.18$ FLOP/B. (b) Yes (inner loop, with gathers for \texttt{Ca}/\texttt{Cb}). (c) Memory bound: at most 5.45 GFLOP/s. (d) $\min(85, 30I)$, ridge at 2.83 FLOP/B.
+\par\textit{Manual.} Agrees with (a)--(c). In (d) the manual places the ridge at ``$85/4 = 21.25$ FLOPs/byte'', which divides by the element size instead of the bandwidth; the
+ridge of this processor is $85/30 = 2.83$ FLOP/B.
+\refbib{H\&P 6e \S4.3, Roofline (printed pp.~307--309); \texttt{rules/10\_simd-intrinsics.md}, ``Upper bounds''; deck slide ``When SIMD cannot help: arithmetic intensity''.}
+\end{sol}
+
+% ---------------------------------------------------------------- Q4
+\questao{Loop-carried dependences and vectorizability (medium).}
+\fonte{Hennessy and Patterson, \textit{Computer Architecture: A Quantitative Approach}, 6th ed., Ch.~4, Exercise 4.14,
+printed pp.~363--364 [PDF pp.~395--396]; solution in the on-disk H\&P 6th-ed.\ solutions manual (Ch.~4, pp.~9--10).}
+
+In this exercise, we will examine several loops and analyze their potential for parallelization.
+\begin{enumerate}[label=\alph*.]
+\item Does the following loop have a loop-carried dependency?
+\begin{lstlisting}[language=C]
+for (i=0;i <100;i++) {
+ A[i] = B[2*i+4];
+ B[4*i+5] = A[i];
+}
+\end{lstlisting}
+\item In the following loop, find all the true dependences, output dependences, and antidependences. Eliminate the output dependences and antidependences by renaming.
+\begin{lstlisting}[language=C]
+for (i=0;i <100;i++) {
+A[i] = A[i] * B[i]; /* S1 */
+B[i] = A[i] + c; /* S2 */
+A[i] = C[i] * c; /* S3 */
+C[i] = D[i] * A[i]; /* S4 */
+\end{lstlisting}
+\item Consider the following loop:
+\begin{lstlisting}[language=C]
+for (i=0;i <100;i++) {
+ A[i] = A[i] + B[i]; /* S1 */
+ B[i+1] = C[i] + D[i]; /* S2 */
+}
+\end{lstlisting}
+Are there dependences between S1 and S2? Is this loop parallel? If not, show how to make it parallel.
+\end{enumerate}
+\begin{refmaterial}
+H\&P \S4.5, the GCD test (printed p.~342): if a loop stores to an array element with index $a \times i + b$ and loads from the same array with index $c \times i + d$,
+``if a loop-carried dependence exists, then GCD $(c, a)$ must divide $(d - b)$.''
+\end{refmaterial}
+\resolespaco
+\begin{sol}
+\begin{notacao}
+\item True (flow) dependence: write then read; anti: read then write; output: write then write, of the same location.
+\end{notacao}
+\passo{1 (a)}{Store index $4i + 5$ ($a = 4$, $b = 5$), load index $2i + 4$ ($c = 2$, $d = 4$). $\gcd(2,4) = 2$ does not divide $d - b = -1$: no dependence on \texttt{B}.
+Directly: $4i+5$ is always odd, $2i+4$ always even. \texttt{A[i]} is written then read in the same iteration only. \textbf{No loop-carried dependence}; the loop vectorizes
+(the read \texttt{B[2*i+4]} is a stride-2 access).}
+\passo{2 (b)}{Within one iteration: true: S1$\to$S2 (\texttt{A[i]}), S3$\to$S4 (\texttt{A[i]}); output: S1$\to$S3 (\texttt{A[i]}); anti: S1$\to$S2 (\texttt{B[i]}), S1$\to$S3 and S2$\to$S3
+(\texttt{A[i]}), S3$\to$S4 (\texttt{C[i]}). Nothing is carried across iterations. Renaming (later code must read \texttt{X} for \texttt{B}, \texttt{Y} for \texttt{C}):}
+\begin{lstlisting}[language=C]
+for (i=0;i<100;i++) {
+  T[i]  = A[i] * B[i];   /* S1 */
+  X[i]  = T[i] + c;      /* S2 */
+  A[i]  = C[i] * c;      /* S3: the only writer of A */
+  Y[i]  = D[i] * A[i];   /* S4 */
+}
+\end{lstlisting}
+\noindent Only the true dependences S1$\to$S2 (via \texttt{T}) and S3$\to$S4 (via \texttt{A}) remain. The script checks that the renamed loop gives the same final values.
+\passo{3 (c)}{S2 in iteration $i$ writes \texttt{B[i+1]}, which S1 reads in iteration $i+1$: a loop-carried \emph{true} dependence S2$\to$S1. It is not circular (S1 does not
+feed S2), so the loop can be made parallel by shifting the statements (the H\&P \S4.5 transformation):}
+\begin{lstlisting}[language=C]
+A[0] = A[0] + B[0];
+for (i=0;i<99;i++) {
+  B[i+1] = C[i] + D[i];
+  A[i+1] = A[i+1] + B[i+1];
+}
+B[100] = C[99] + D[99];
+\end{lstlisting}
+\noindent Now the dependence is inside one iteration and the loop is parallel (checked against the original by the script).
+\par\textbf{Answer.} (a) No. (b) As listed; renamed loop above. (c) Yes, a loop-carried true dependence S2$\to$S1; parallel after the shift above.
+\par\textit{Manual.} (a) The manual says a loop-carried dependence exists; the GCD test it quotes shows the opposite (2 does not divide $-1$). (b) It lists only some anti-dependences
+(S3/S4 via \texttt{C}) and misses S1$\to$S2 via \texttt{B}; its renaming is otherwise equivalent. (c) It calls the dependence an anti-dependence on \texttt{B}; it is a true dependence
+(write in S2, later read in S1), the case H\&P \S4.5 treats with exactly this loop.
+\par\textit{Course reading.} RyuJIT does not auto-vectorize; this analysis is what you do by hand before writing a \texttt{Vector256} loop.
+\refbib{H\&P 6e \S4.5 (printed pp.~336--345); \texttt{rules/10\_simd-intrinsics.md}, ``RyuJIT does not auto-vectorize loops''.}
+\end{sol}
+
+% ---------------------------------------------------------------- Q5
+\questao{Peak throughput versus bandwidth (basic).}
+\fonte{Hennessy and Patterson, \textit{Computer Architecture: A Quantitative Approach}, 6th ed., Ch.~4, Exercise 4.16,
+printed p.~364 [PDF p.~396]; solution in the on-disk H\&P 6th-ed.\ solutions manual (Ch.~4, p.~10).}
+
+Assume a hypothetical GPU with the following characteristics:
+\begin{itemize}
+\item Clock rate 1.5 GHz
+\item Contains 16 SIMD processors, each containing 16 single-precision floating-point units
+\item Has 100 GB/s off-chip memory bandwidth
+\end{itemize}
+Without considering memory bandwidth, what is the peak single-precision
+floating-point throughput for this GPU in GLFOP/s, assuming that all memory
+latencies can be hidden? Is this throughput sustainable given the memory bandwidth limitation?
+\resolespaco
+\begin{sol}
+\passo{1}{Peak: $1.5\ \text{GHz} \times 16 \times 16 = 384$ GFLOP/s (one FLOP per unit per cycle; 768 if each unit did a fused multiply-add).}
+\passo{2}{To be compute bound at 100 GB/s the kernel needs $I \ge 384/100 = 3.84$ FLOP/B. A streaming operation with two 4-byte operands and one 4-byte result and no reuse
+moves 12 B/FLOP: it would need $384 \times 12 = 4.6$ TB/s, and actually gets $100/12 = 8.3$ GFLOP/s.}
+\par\textbf{Answer.} 384 GFLOP/s; not sustainable from DRAM unless the kernel reuses data on chip ($I \ge 3.84$ FLOP/B). Agrees with the manual (384 GFLOP/s, 4.6 TB/s).
+\refbib{H\&P 6e \S4.3--4.4; \texttt{rules/10\_simd-intrinsics.md}, ``Upper bounds''.}
+\end{sol}
+
+% =============================================================================
+\bloco{2}{Original exercises: SIMD in .NET}{Questions 6--10}
+
+% ---------------------------------------------------------------- Q6
+\questao{Lanes, layers and what the machine accelerates (basic).}
+\origem{original exercise on vector widths and the .NET dispatch checks, built on \texttt{rules/10\_simd-intrinsics.md} ``SIMD hardware'', ``Frequency licences'' and
+``The .NET layers''; deck slides ``Registers and lanes'' and ``Hardware intrinsics: guarded, with a fallback''.}
+
+\begin{enumerate}[label=(\alph*)]
+\item Give the number of lanes of \texttt{Vector128}, \texttt{Vector256} and \texttt{Vector512} for \texttt{byte}, \texttt{short}, \texttt{int}/\texttt{float} and \texttt{long}/\texttt{double}.
+\item On a machine with AVX2 and no AVX-512, what do \texttt{Vector<int>.Count}, \texttt{Vector256.IsHardwareAccelerated}, \texttt{Vector512.IsHardwareAccelerated},
+\texttt{Avx2.IsSupported} and \texttt{Avx512F.IsSupported} return? What changes when the process starts with \texttt{DOTNET\_EnableAVX2=0}?
+\item On which hardware can \texttt{Avx512F.IsSupported} be \texttt{true} while \texttt{Vector512.IsHardwareAccelerated} is \texttt{false}, and which of the two should a
+\texttt{Vector512<T>} code path test?
+\item Why does an \texttt{if (Avx2.IsSupported)} branch cost nothing at run time?
+\end{enumerate}
+\resolespaco
+\begin{sol}
+\passo{1 (a)}{Lanes $=$ width$/$element size:}
+\begin{center}\small
+\begin{tabular}{lrrrr}\toprule
+& \texttt{byte} & \texttt{short} & \texttt{int}/\texttt{float} & \texttt{long}/\texttt{double}\\\midrule
+\texttt{Vector128} & 16 & 8 & 4 & 2\\
+\texttt{Vector256} & 32 & 16 & 8 & 4\\
+\texttt{Vector512} & 64 & 32 & 16 & 8\\\bottomrule
+\end{tabular}
+\end{center}
+\passo{2 (b)}{Observed with \texttt{SimdChecks} (i7-9750H): \texttt{Vector<int>.Count=8}, \texttt{Vector128.HW=True}, \texttt{Vector256.HW=True}, \texttt{Vector512.HW=False},
+\texttt{Avx2=True}, \texttt{Avx512F=False}. With \texttt{DOTNET\_EnableAVX2=0}: \texttt{Vector<int>.Count=4}, \texttt{Vector256.HW=False}, \texttt{Avx2=False}; the program's
+fallbacks still pass all checks (\texttt{Vector256<T>} operations then run in software, so the scalar path must be the one taken).}
+\passo{3 (c)}{On AVX-512 CPUs where the runtime prefers 256-bit vectors (e.g.\ Intel server cores that lower their clock under heavy 512-bit work), or when
+\texttt{DOTNET\_PreferredVectorBitWidth} limits the width: the instructions exist but the runtime does not treat 512-bit vectors as fast. A \texttt{Vector512<T>} path
+tests \texttt{Vector512.IsHardwareAccelerated}; \texttt{Avx512F.IsSupported} only guards calls to \texttt{Avx512F} intrinsics.}
+\passo{4 (d)}{The JIT compiles the method for the machine it runs on and treats \texttt{IsSupported}/\texttt{IsHardwareAccelerated} as constants, deleting the dead branches.
+(Under Native AOT the answer depends on the instruction set chosen at publish time.)}
+\par\textbf{Answer.} (a) Table above. (b) 8, True, False, True, False; with AVX2 disabled 4, False, --, False, False. (c) AVX-512 hardware where 256-bit is preferred; test \texttt{Vector512.IsHardwareAccelerated}. (d) JIT-time constant folding.
+\refbib{\texttt{rules/10\_simd-intrinsics.md}; MS Learn \emph{Use SIMD-accelerated numeric types}.}
+\end{sol}
+
+% ---------------------------------------------------------------- Q7
+\questao{A \texttt{Vector256} sum: accumulators, tail and the memory bound (medium).}
+\origem{original exercise on the anatomy of a vector reduction, built on \texttt{rules/10\_simd-intrinsics.md} ``Loop anatomy'', ``Upper bounds'' and its \texttt{SumVector256}
+pattern; deck slides ``Worked example: vectorized \texttt{int} sum'' and ``Breaking the dependency chain: several vector accumulators''.}
+
+\begin{enumerate}[label=(\alph*)]
+\item Write \texttt{int SumVector256(ReadOnlySpan<int>)} with two \texttt{Vector256<int>} accumulators, \texttt{LoadUnsafe}, one horizontal sum and a scalar tail. For which
+lengths does each of the three loops run?
+\item Why is its result bit-identical to the plain \texttt{unchecked} scalar loop, even when the sum overflows?
+\item Assume these figures for the core: \texttt{vaddps ymm} has latency 4 cycles and 2 can start per cycle; \texttt{vpaddd ymm} has latency 1 and 3 can start per cycle; the core
+issues 2 loads per cycle. How many accumulators does a \texttt{float} sum need to reach throughput, and how many does the \texttt{int} sum need?
+\item At 4 GHz the \texttt{int} loop could consume 16 elements per cycle from L1. What does it get when the array is 512 MiB and DRAM delivers 20 GB/s? Which data size should a benchmark of the SIMD effect use?
+\end{enumerate}
+\resolespaco
+\begin{sol}
+\passo{1 (a)}{The program \texttt{Listas/check/L10/SimdChecks} implements:}
+\begin{lstlisting}[language=CSharp]
+static int SumVector256(ReadOnlySpan<int> data)
+{
+    ref int start = ref MemoryMarshal.GetReference(data);
+    nuint i = 0, n = (nuint)data.Length, step = (nuint)Vector256<int>.Count;
+    int sum = 0;
+    if (Vector256.IsHardwareAccelerated && n >= step)
+    {
+        Vector256<int> acc0 = Vector256<int>.Zero, acc1 = Vector256<int>.Zero;
+        for (; i + 2 * step <= n; i += 2 * step)          // 16 per iteration
+        {
+            acc0 += Vector256.LoadUnsafe(ref start, i);
+            acc1 += Vector256.LoadUnsafe(ref start, i + step);
+        }
+        for (; i + step <= n; i += step) acc0 += Vector256.LoadUnsafe(ref start, i);
+        sum = Vector256.Sum(acc0 + acc1);                 // horizontal, once
+    }
+    for (; i < n; i++) sum += Unsafe.Add(ref start, i);   // tail: n mod 8 elements
+    return sum;
+}
+\end{lstlisting}
+\noindent The paired loop runs $\lfloor n/16 \rfloor$ times, the single-vector loop at most once (when $n \bmod 16 \ge 8$), the tail $n \bmod 8$ times. Observed: equal to the
+scalar sum for every length 0--100 and for 1,000,003 random \texttt{int}s (both $-876\,104\,300$, i.e.\ wrapped).
+\passo{2 (b)}{Two's-complement addition modulo $2^{32}$ is associative and commutative, and each lane wraps exactly like the scalar \texttt{int}: any grouping gives the same residue.
+(Floating point is not associative: Question 9.)}
+\passo{3 (c)}{Accumulators needed $=$ latency $\times$ issue rate. \texttt{float}: $4 \times 2 = 8$ independent accumulators (one gives 1 add per 4 cycles, $1/8$ of peak).
+\texttt{int}: $1 \times 3 = 3$ by the adder, but the loads cap the loop at 2 vectors per cycle, so 2 accumulators already reach the bound (one accumulator is a latency-1 chain:
+at most 1 vector per cycle, half the load bound).}
+\passo{4 (d)}{L1 rate: $16 \times 4\ \text{GHz} = 64$ G\,int/s. DRAM: $20\ \text{GB/s} / 4\ \text{B} = 5$ G\,int/s, $12.8\times$ less: the loop is bandwidth bound and a scalar loop with
+good prefetching gets close to the same 5 G\,int/s. Benchmark on L1/L2-resident data (tens to hundreds of KiB) to see the SIMD effect, and report DRAM separately.}
+\par\textbf{Answer.} (a) Code above. (b) Modular integer addition is associative. (c) 8 for \texttt{float}, 2 (load-limited) for \texttt{int}. (d) 5 G\,int/s versus 64: memory bound; use L2-sized data.
+\refbib{\texttt{rules/10\_simd-intrinsics.md}; H\&P 6e \S4.3 (Roofline); Class 04 (latency vs throughput).}
+\end{sol}
+
+% ---------------------------------------------------------------- Q8
+\questao{From a comparison mask to a count and an index (medium).}
+\origem{original exercise on compare masks, built on \texttt{rules/10\_simd-intrinsics.md} ``Comparisons and masks'' and its \texttt{CountByte} pattern; deck slide
+``Comparisons give masks: counting a byte''.}
+
+The 32 bytes \texttt{"the quick brown fox jumps over t"} (ASCII) are loaded into a \texttt{Vector256<byte>} \texttt{v}.
+\begin{enumerate}[label=(\alph*)]
+\item What does \texttt{Vector256.Equals(v, Vector256.Create((byte)'o'))} contain, and what is the \texttt{uint} returned by \texttt{ExtractMostSignificantBits} (in hex)?
+\item Turn that mask into the number of matches and the index of the first match with one \texttt{BitOperations} call each.
+\item Write \texttt{IndexOfByte(ReadOnlySpan<byte>, byte)} that returns as soon as a vector contains a match. How do you test it?
+\end{enumerate}
+\resolespaco
+\begin{sol}
+\passo{1 (a)}{Lanes equal to \texttt{'o'} become \texttt{0xFF}, the others \texttt{0x00}. Positions (from 0): t0 h1 e2 \_3 q4 u5 i6 c7 k8 \_9 b10 r11 \textbf{o12} w13 n14 \_15 f16 \textbf{o17}
+x18 \_19 j20 u21 m22 p23 s24 \_25 \textbf{o26} v27 e28 r29 \_30 t31. Bit $k$ of the mask is the top bit of lane $k$: $2^{12} + 2^{17} + 2^{26} = \texttt{0x04021000}$.}
+\passo{2 (b)}{\texttt{BitOperations.PopCount(mask)} $= 3$ matches; \texttt{BitOperations.TrailingZeroCount(mask)} $= 12$, the first match. Observed: \texttt{mask=0x04021000 popcount=3 tzcnt=12}.}
+\passo{3 (c)}{Scan whole vectors, stop at the first nonzero mask, finish with a scalar tail:}
+\begin{lstlisting}[language=CSharp]
+static int IndexOfByte(ReadOnlySpan<byte> data, byte value)
+{
+    int i = 0;
+    if (Vector256.IsHardwareAccelerated)
+    {
+        Vector256<byte> target = Vector256.Create(value);
+        for (; i <= data.Length - Vector256<byte>.Count; i += Vector256<byte>.Count)
+        {
+            uint mask = Vector256.Equals(Vector256.Create(data[i..]), target)
+                                 .ExtractMostSignificantBits();
+            if (mask != 0) return i + BitOperations.TrailingZeroCount(mask);
+        }
+    }
+    for (; i < data.Length; i++) if (data[i] == value) return i;
+    return -1;
+}
+\end{lstlisting}
+\noindent Test against the BCL as the reference: \texttt{SimdChecks} compares \texttt{CountByte}/\texttt{IndexOfByte} with \texttt{span.Count(v)}/\texttt{span.IndexOf(v)} for every length 0--200
+and 9 target values (one absent) on random bytes from a small alphabet, so that tails, full vectors, no match and many matches all occur. All passed.
+\par\textbf{Answer.} (a) \texttt{0xFF} at lanes 12, 17, 26; mask \texttt{0x04021000}. (b) PopCount $= 3$, TrailingZeroCount $= 12$. (c) Code above. In production call \texttt{span.IndexOf(value)}: it is already vectorized.
+\refbib{\texttt{rules/10\_simd-intrinsics.md}, ``Comparisons and masks'' and ``Re-implementing \texttt{IndexOf} \dots'' pitfall.}
+\end{sol}
+
+% ---------------------------------------------------------------- Q9
+\questao{Why a vector \texttt{float} sum differs from the scalar one (medium).}
+\origem{original exercise on floating-point reassociation, built on \texttt{rules/10\_simd-intrinsics.md} ``Loop anatomy'' (``a vector \texttt{float} sum differs from the scalar one in the
+last bits'') and pitfall ``Comparing vector \texttt{float} results to scalar ones with \texttt{==}''; deck pitfall on the accumulators slide.}
+
+\texttt{float[] f} has 16 elements: \texttt{f[0] = 16777216f} ($2^{24}$) and \texttt{f[1..15] = 1f}.
+\begin{enumerate}[label=(\alph*)]
+\item What does the scalar loop \texttt{s += f[i]} return, and why?
+\item A \texttt{Vector256<float>} loop adds \texttt{f[0..7]} and \texttt{f[8..15]} lane-wise and then calls \texttt{Vector256.Sum}. What does it return? Does the order of the horizontal sum matter here?
+\item Which result is closer to the exact sum, and what does this imply for tests of vectorized floating-point code?
+\end{enumerate}
+\resolespaco
+\begin{sol}
+\begin{notacao}
+\item \texttt{float} has a 24-bit significand: between $2^{24}$ and $2^{25}$ consecutive values are 2 apart; ties round to even.
+\end{notacao}
+\passo{1 (a)}{$2^{24} + 1$ is not representable; it lies halfway between $2^{24}$ and $2^{24}+2$ and rounds to the even significand, $2^{24}$. Each of the 15 additions of 1 is lost: $s = 16\,777\,216$.}
+\passo{2 (b)}{Lane 0: $2^{24} + 1 \to 2^{24}$ (lost); lanes 1--7: $1 + 1 = 2$. Horizontal sum of $[2^{24}, 2, 2, 2, 2, 2, 2, 2]$: every partial sum is $2^{24} +$ an even number, exactly
+representable, so any order gives $16\,777\,230$.}
+\passo{3 (c)}{Exact sum $2^{24} + 15 = 16\,777\,231$. Scalar error 15 (relative $8.9\times10^{-7}$), vector error 1 ($6.0\times10^{-8}$). The vector result is different, here better; neither is ``the'' answer.
+Tests compare with a tolerance relative to the magnitude (or against a \texttt{double}/compensated reference), never with \texttt{==}.}
+\par\textbf{Answer.} (a) 16,777,216. (b) 16,777,230; order irrelevant here. (c) The vector sum (error 1 vs 15). Observed in \texttt{SimdChecks}: \texttt{scalar=16777216 vector=16777230 exact=16777231}.
+\refbib{\texttt{rules/10\_simd-intrinsics.md}; Class 02 (IEEE 754 rounding).}
+\end{sol}
+
+% ---------------------------------------------------------------- Q10
+\questao{What \texttt{LoadUnsafe} gives up, and two ways to handle the tail (hard).}
+\origem{original exercise on unchecked vector loads and tails, built on \texttt{rules/10\_simd-intrinsics.md} ``Memory access'', ``Unsafe code'' and the pitfalls ``Forgetting the tail, or reading
+past the end with \texttt{LoadUnsafe}'' and ``\texttt{fixed}-pinning inside a hot loop''; deck slide ``Unsafe code: when bounds checks and copies must go''.}
+
+\begin{lstlisting}[language=CSharp]
+static int SumBuggy(ReadOnlySpan<int> s)
+{
+    ref int r = ref MemoryMarshal.GetReference(s);
+    var acc = Vector256<int>.Zero;
+    for (int i = 0; i < s.Length; i += 8) acc += Vector256.LoadUnsafe(ref r, (nuint)i);
+    return Vector256.Sum(acc);
+}
+int[] backing = Enumerable.Range(1, 16).ToArray();     // 1, 2, ..., 16
+int x = SumBuggy(backing.AsSpan(0, 13));
+\end{lstlisting}
+\begin{enumerate}[label=(\alph*)]
+\item What is \texttt{x}, what is the correct sum, and why is there no exception?
+\item Fix the loop with a scalar tail. Then write a \texttt{Max} that has no scalar tail, using one overlapping final vector load. Why is that trick valid for \texttt{Max} and invalid for \texttt{Sum}?
+\item The same data are summed with pointers inside \texttt{fixed (int* p = a)}. Where should the \texttt{fixed} statement go relative to the loop, and why?
+\end{enumerate}
+\resolespaco
+\begin{sol}
+\passo{1 (a)}{The loop runs for $i = 0$ and $i = 8$; the second load reads elements 8--15, three beyond the span's 13. They exist in \texttt{backing} (14, 15, 16), so nothing faults:
+\texttt{x} $= 1 + \dots + 16 = 136$ instead of $1 + \dots + 13 = 91$. \texttt{LoadUnsafe} does no bounds check; reading past the span is undefined behaviour: here a silently wrong result,
+at the end of a page an access violation. Observed: \texttt{buggy=136 correct=91}.}
+\passo{2 (b)}{Correct loop: \texttt{for (; i <= s.Length - 8; i += 8)} then a scalar tail (the \texttt{SumVector256} of Question 7). Overlapping tail for \texttt{Max}:}
+\begin{lstlisting}[language=CSharp]
+static int MaxVector(ReadOnlySpan<int> s)        // s.Length >= 8 here
+{
+    ref int r = ref MemoryMarshal.GetReference(s);
+    var acc = Vector256.LoadUnsafe(ref r);
+    int i = 8;
+    for (; i <= s.Length - 8; i += 8)
+        acc = Vector256.Max(acc, Vector256.LoadUnsafe(ref r, (nuint)i));
+    acc = Vector256.Max(acc, Vector256.LoadUnsafe(ref r, (nuint)(s.Length - 8)));  // overlaps
+    int best = acc[0];
+    for (int k = 1; k < 8; k++) best = Math.Max(best, acc[k]);
+    return best;
+}
+\end{lstlisting}
+\noindent For $n = 13$ the last load covers elements 5--12: 5--7 are seen twice. $\max(x, x) = x$ (idempotent), so the result is unchanged; for a sum the overlapped elements would be counted
+twice. Observed: \texttt{MaxVector} equals \texttt{a.Max()} for every length 1--100 (lengths below 8 use the scalar branch).
+\passo{3 (c)}{Once, around the whole loop: \texttt{fixed} pins the array for the block; a pin per iteration adds work in the hot loop and a GC during the loop would see a pinned object
+every time. Short pins only (Class 09); for long-lived buffers use the POH or native memory. Inside the block, out-of-range pointer reads have the same silent failure as in (a).}
+\par\textbf{Answer.} (a) 136 instead of 91; \texttt{LoadUnsafe} has no bounds check. (b) \texttt{i <= n - 8} plus tail; overlapping final load is valid only for idempotent operations (max, min, any, all). (c) One \texttt{fixed} around the loop.
+\refbib{\texttt{rules/10\_simd-intrinsics.md}, ``Memory access'', ``Unsafe code (Hejlsberg ch 18)'' and pitfalls; Hejlsberg et al., \textit{The C\# Programming Language}, 4th ed., ch.~18 (\texttt{fixed}).}
+\end{sol}
+
+\end{document}
