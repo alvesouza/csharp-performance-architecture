@@ -1,0 +1,429 @@
+\documentclass[aspectratio=169,11pt]{beamer}
+\input{../_preamble.tex}
+\title{Class 04 --- Pipelines, ILP and the Code-Optimisation Playbook}
+\subtitle{High-Performance C\# through Computer Architecture}
+\author{Self-study course}
+\date{}
+
+\lstset{language=[Sharp]C}
+\lstdefinelanguage{asmx}{morekeywords={mov,add,inc,cmp,jae,jl,call,vaddsd,vmovsd},sensitive=false,morecomment=[l]{;}}
+
+\begin{document}
+
+\begin{frame}
+  \titlepage
+\end{frame}
+
+\begin{frame}{Where this sits}
+  \begin{columns}[T]
+    \begin{column}{0.55\textwidth}
+      \begin{itemize}
+        \item \textbf{Previous:} Class 03 --- the machine code the JIT emits.
+        \item \textbf{This class:} how a modern core executes that code, and how to restructure loops
+              so it can execute several operations per cycle.
+        \item \textbf{Next:} Class 05 --- what happens when the core guesses a branch wrong.
+      \end{itemize}
+    \end{column}
+    \begin{column}{0.42\textwidth}
+      \small
+      \textbf{Model-course lectures}
+      \begin{itemize}
+        \item CMU 15-213 L15 \emph{Code Optimization} (CS:APP ch.~5)
+        \item MIT 6.172 (F18) L2 \emph{Bentley Rules for Optimizing Work}
+      \end{itemize}
+    \end{column}
+  \end{columns}
+\end{frame}
+
+\begin{frame}{Learning goals}
+  \begin{enumerate}
+    \item Explain pipelining, hazards, and superscalar out-of-order execution at the level of CS:APP 5.7.
+    \item Compute the \textbf{latency bound} and \textbf{throughput bound} of a loop from latency, issue time and capacity.
+    \item Draw the data-flow critical path of a reduction loop.
+    \item Apply loop unrolling, multiple accumulators and reassociation in C\#, and know why the JIT will not do them for FP.
+    \item Recognise when the JIT removes bounds checks, and what to do when it does not.
+    \item Apply the general playbook: hoisting, removing redundant memory references, strength reduction.
+  \end{enumerate}
+\end{frame}
+
+\begin{frame}{Motivation: the \texttt{combine} family (CS:APP ch.~5)}
+  \centering\small
+  \begin{tabular}{lll}
+    \toprule
+    Version & Change & Limit it attacks \\
+    \midrule
+    \texttt{combine1} & accessor calls, length re-read every iteration & procedure-call overhead \\
+    \texttt{combine2} & hoist the length out of the loop & loop inefficiency \\
+    \texttt{combine3} & direct array access, accumulate through a pointer & --- \\
+    \texttt{combine4} & accumulate in a local & redundant memory refs \\
+    \texttt{combine5} & unroll $k\times1$ & loop overhead \\
+    \texttt{combine6} & unroll $k\times k$: $k$ accumulators & \textbf{latency bound} \\
+    \texttt{combine7} & unroll $k\times1a$: reassociate & \textbf{latency bound} \\
+    \bottomrule
+  \end{tabular}
+
+  \medskip
+  Same sum or product of a \texttt{double[]}, same $O(n)$. The lab ports all seven to C\# and measures the CPE of each.
+  The \emph{why} is the content of this class.
+\end{frame}
+
+\begin{frame}{Pipelining}
+  \centering
+  \begin{tikzpicture}[x=1.0cm,y=0.5cm,st/.style={draw,minimum width=0.95cm,minimum height=0.42cm,font=\tiny,inner sep=0}]
+    \foreach \i in {0,...,4} {
+      \node[font=\scriptsize,left] at (-0.1,-\i) {instr \i};
+      \foreach \s/\c [count=\k from 0] in {IF/accent!15,ID/accent!30,EX/ok!25,MEM/warn!15,WB/gray!20}
+        \node[st,fill=\c] at ({\i+\k+0.5},-\i) {\s};
+    }
+    \foreach \t in {1,...,9} \node[font=\tiny] at ({\t-0.5},0.9) {\t};
+    \node[font=\scriptsize,right] at (9.1,0.9) {cycle};
+  \end{tikzpicture}
+  \begin{itemize}\small
+    \item Each stage works on a different instruction: once full, one instruction \emph{completes} per cycle
+          although each one takes 5 cycles (H\&P App.~C; CS:APP 4.4).
+    \item Throughput is set by the slowest stage; latency by the depth. Deep pipelines raise the clock but make every
+          flush (mispredicted branch, Class 05) more expensive.
+  \end{itemize}
+\end{frame}
+
+\begin{frame}{Hazards: when the pipeline cannot advance}
+  \begin{itemize}
+    \item \textbf{Data hazard}: an instruction needs a result not yet produced.
+          Forwarding (bypass) hides some; the rest stall. \emph{Loop-carried dependencies are data hazards
+          that repeat every iteration.}
+    \item \textbf{Control hazard}: the next fetch address depends on an unresolved branch $\Rightarrow$ predict and
+          speculate (Class 05).
+    \item \textbf{Structural hazard}: two instructions need the same unit in the same cycle (e.g.\ one divider).
+  \end{itemize}
+  \keyidea{The core is a parallel machine. Your loop is fast when it hands the core many
+  \emph{independent} operations, and slow when every operation waits for the previous one.}
+\end{frame}
+
+\begin{frame}{A superscalar out-of-order core (CS:APP 5.7, simplified)}
+  \centering
+  \begin{tikzpicture}[
+      blk/.style={draw,rounded corners,align=center,font=\scriptsize,minimum height=0.8cm},
+      arr/.style={-{Stealth},thick}]
+    \node[blk,fill=accent!12,minimum width=3.2cm] (fe) at (0,2) {Front end: fetch, branch\\predictor, decode to $\mu$ops};
+    \node[blk,fill=accent!20,minimum width=3.2cm] (rn) at (4.4,2) {Rename / allocate\\reorder buffer (ROB)};
+    \node[blk,fill=accent!12,minimum width=2.6cm] (sch) at (8.4,2) {Scheduler\\(reservation stations)};
+    \foreach \u/\x in {ALU/5.6,ALU/6.85,{FP add}/8.1,{FP mul}/9.35,Load/10.6,Store/11.85} \node[blk,fill=ok!15,minimum width=1.1cm,font=\tiny] at (\x,0.3) {\u};
+    \node[blk,fill=warn!12,minimum width=3.2cm] (ret) at (0,0.3) {Retirement: commit in\\program order};
+    \node[blk,fill=gray!12,minimum width=2.4cm] (l1) at (11.2,2) {L1 data cache};
+    \draw[arr] (fe) -- (rn);
+    \draw[arr] (rn) -- (sch);
+    \draw[thick] (sch.south) -- (8.4,1.15);
+    \draw[thick] (5.6,1.15) -- (11.85,1.15);
+    \foreach \x in {5.6,6.85,8.1,9.35,10.6,11.85} \draw[arr] (\x,1.15) -- (\x,0.72);
+    \draw[arr] (5.0,0.3) -- node[above,font=\tiny]{results} (ret.east);
+    \draw[arr,<->] (l1.east) -| (12.7,0.3) -- (12.42,0.3);
+  \end{tikzpicture}
+  \begin{itemize}\small
+    \item Many instructions are in flight; each $\mu$op runs as soon as its inputs are ready (data-flow order).
+    \item Register renaming removes false dependencies; the ROB retires in order, so speculation can be undone.
+    \item Several functional units, each \emph{pipelined}: an FP adder can start a new add every cycle.
+  \end{itemize}
+\end{frame}
+
+\begin{frame}{Latency, issue time, capacity --- and the two bounds}
+  \begin{columns}[T]
+    \begin{column}{0.52\textwidth}
+      \centering\footnotesize
+      \begin{tabular}{lccc}
+        \toprule
+        Operation & Latency & Issue & Capacity \\
+        \midrule
+        integer add & 1 & 1 & 4 \\
+        integer mul & 3 & 1 & 1 \\
+        FP add & 3 & 1 & 1 \\
+        FP mul & 5 & 1 & 2 \\
+        \bottomrule
+      \end{tabular}
+
+      \scriptsize CS:APP 3e Fig.~5.12, its Intel Haswell reference machine. \textbf{Your core differs}: look it up in Fog's \emph{instruction\_tables}.
+    \end{column}
+    \begin{column}{0.45\textwidth}
+      \small
+      \textbf{Latency bound}: a chain of dependent ops
+      \[ \text{CPE} \geq L \]
+      \textbf{Throughput bound}: all units busy
+      \[ \text{CPE} \geq \frac{\text{issue time}}{\text{capacity}} \]
+      Loads count too: 2 load units $\Rightarrow$ CPE $\geq 0.5$ per element loaded.
+    \end{column}
+  \end{columns}
+  \medskip
+  \small Example (CS:APP numbers): a \texttt{double} sum with one accumulator is latency-bound at CPE $\approx 3$; the hardware could do 1.
+\end{frame}
+
+\begin{frame}[fragile]{\texttt{combine1}, \texttt{combine2}, \texttt{combine4} in C\#}
+\begin{lstlisting}
+public sealed class Vec
+{
+    private readonly double[] _d;
+    public Vec(double[] d) => _d = d;
+    public int Length => _d.Length;
+    public bool Get(int i, out double v)                  // checked accessor, as in CS:APP
+    { if ((uint)i >= (uint)_d.Length) { v = 0; return false; } v = _d[i]; return true; }
+    public double[] Data => _d;
+}
+
+static void Combine1(Vec v, ref double dest)
+{ dest = 0; for (int i = 0; i < v.Length; i++) { v.Get(i, out var x); dest += x; } }
+
+static void Combine4(Vec v, ref double dest)
+{ double[] d = v.Data; double acc = 0; for (int i = 0; i < d.Length; i++) acc += d[i]; dest = acc; }
+\end{lstlisting}
+  \small
+  Unlike C at \texttt{-O1}, the JIT will probably \textbf{inline} \texttt{Length} and \texttt{Get}: the gap between
+  \texttt{combine1} and \texttt{combine2} may vanish. Check the listing before explaining a number.
+\end{frame}
+
+\begin{frame}[fragile]{\texttt{combine3}: why a \texttt{ref} accumulator is slow}
+\begin{lstlisting}
+static void Combine3(double[] d, ref double dest)
+{
+    dest = 0;
+    for (int i = 0; i < d.Length; i++)
+        dest += d[i];          // load dest, add, store dest -- every iteration
+}
+// legal call that the JIT must respect:
+Combine3(arr, ref arr[^1]);    // dest aliases the last element
+\end{lstlisting}
+  \begin{itemize}\small
+    \item \texttt{dest} may \textbf{alias} an element of \texttt{d}; the JIT must keep the load and store in each
+          iteration (memory aliasing, CS:APP 5.1 and 5.6).
+    \item The loop-carried chain now goes through memory: store $\to$ load forwarding adds latency to every element.
+    \item \textbf{Fix}: accumulate in a local (\texttt{combine4}) and write once. The same applies to fields:
+          \texttt{this.\_sum += x} in a loop is a memory chain; copy the field to a local first.
+  \end{itemize}
+\end{frame}
+
+\begin{frame}{Data flow: the critical path}
+  \centering
+  \begin{tikzpicture}[op/.style={circle,draw,fill=accent!15,inner sep=1pt,font=\scriptsize,minimum size=0.55cm},
+                      ld/.style={draw,fill=gray!15,font=\tiny,inner sep=2pt},arr/.style={-{Stealth}}]
+    \node[font=\scriptsize] at (1.8,1.0) {one accumulator};
+    \foreach \i in {0,...,3} {
+      \node[ld] (l\i) at (\i*1.1,0.3) {ld};
+      \node[op] (a\i) at (\i*1.1+0.4,-0.6) {+};
+      \draw[arr] (l\i) -- (a\i);
+    }
+    \foreach \i/\j in {0/1,1/2,2/3} \draw[arr,very thick,warn] (a\i) -- (a\j);
+    \node[font=\tiny,warn] at (1.8,-1.2) {$n$ adds in sequence: CPE $\geq L$};
+
+    \begin{scope}[xshift=6.3cm]
+      \node[font=\scriptsize] at (1.8,1.0) {two accumulators};
+      \foreach \i in {0,...,3} {
+        \node[ld] (m\i) at (\i*1.1,0.3) {ld};
+      }
+      \node[op] (b0) at (0.4,-0.6) {+}; \node[op] (b2) at (2.6,-0.6) {+};
+      \node[op,fill=ok!20] (c1) at (1.5,-1.5) {+}; \node[op,fill=ok!20] (c3) at (3.7,-1.5) {+};
+      \draw[arr] (m0) -- (b0); \draw[arr] (m2) -- (b2); \draw[arr] (m1) -- (c1); \draw[arr] (m3) -- (c3);
+      \draw[arr,very thick,warn] (b0) -- (b2); \draw[arr,very thick,ok] (c1) -- (c3);
+      \node[font=\tiny,ok!60!black] at (1.9,-2.1) {two chains of $n/2$: CPE $\geq L/2$};
+    \end{scope}
+  \end{tikzpicture}
+  \begin{itemize}\small
+    \item Loads are independent of each other and run ahead; the \textbf{adds through the accumulator} form the chain.
+    \item The loop runs at the speed of its longest dependency chain, not at the count of its instructions.
+  \end{itemize}
+\end{frame}
+
+\begin{frame}[fragile]{\texttt{combine5}: $k\times1$ unrolling}
+\begin{lstlisting}
+static double Combine5(double[] d)          // 2 x 1
+{
+    double acc = 0;
+    int i = 0;
+    for (; i + 1 < d.Length; i += 2)
+        acc = (acc + d[i]) + d[i + 1];        // still ONE chain through acc
+    for (; i < d.Length; i++) acc += d[i];   // tail
+    return acc;
+}
+\end{lstlisting}
+  \begin{itemize}\small
+    \item Halves the loop overhead (index increment, compare, branch) per element.
+    \item Does \textbf{not} break the chain: there are still $n$ dependent adds. For an FP sum it stays at the latency bound
+          (CS:APP Fig.~5.20).
+    \item Helps when overhead, not latency, dominates (e.g.\ integer add with latency 1).
+    \item The JIT does not generally unroll such loops for you; unroll by hand only where you measured a gain.
+  \end{itemize}
+\end{frame}
+
+\begin{frame}[fragile]{\texttt{combine6}: $k\times k$ --- multiple accumulators}
+\begin{lstlisting}
+static double Combine6(double[] d)          // 2 x 2
+{
+    double a0 = 0, a1 = 0;
+    int i = 0;
+    for (; i + 1 < d.Length; i += 2)
+    {
+        a0 += d[i];                          // chain 0: even elements
+        a1 += d[i + 1];                      // chain 1: odd elements
+    }
+    for (; i < d.Length; i++) a0 += d[i];
+    return a0 + a1;                          // combine at the end
+}
+\end{lstlisting}
+  \begin{itemize}\small
+    \item Two independent chains $\Rightarrow$ two adds in flight $\Rightarrow$ latency bound halves.
+    \item Changes the order of FP additions: the result may differ in the last bits. Decide if that is acceptable.
+    \item \texttt{d[i + 1]} may keep a bounds check: read the listing (frame ``When the check stays'').
+  \end{itemize}
+\end{frame}
+
+\begin{frame}{How many accumulators?}
+  \begin{itemize}
+    \item To saturate an operation you need enough independent operations in flight to cover its latency on every unit:
+          \[ k \;\geq\; C \cdot L \qquad (\text{CS:APP 5.9.1}) \]
+    \item CS:APP's Haswell numbers: FP add $C=1, L=3 \Rightarrow k\geq3$; FP mul $C=2, L=5 \Rightarrow k\geq10$.
+    \item Upper limit: registers. x64 has 16 \texttt{xmm} registers (32 with AVX-512); too many accumulators
+          spill to the stack and the loop gets slower (CS:APP 5.11.1, \emph{register spilling}).
+    \item Beyond the throughput bound only SIMD helps: one instruction, several elements (Class 10).
+  \end{itemize}
+  \pitfall{Using the data size that fits DRAM, not L1. A loop that streams from memory is bandwidth-bound,
+  and accumulators will show no gain. Size the lab arrays to stay in L1/L2.}
+\end{frame}
+
+\begin{frame}[fragile]{\texttt{combine7}: $k\times1a$ --- reassociation}
+\begin{lstlisting}
+for (; i + 1 < d.Length; i += 2)
+    acc = acc + (d[i] + d[i + 1]);   // the inner add does not depend on acc
+\end{lstlisting}
+  \begin{itemize}\small
+    \item Only one add per two elements is on the critical path: about the same effect as two accumulators
+          (CS:APP Fig.~5.29).
+    \item For integers addition is associative, so the transformation is exact.
+    \item For \texttt{double}, $(a+b)+c \neq a+(b+c)$: the JIT will never reassociate for you
+          (there is no ``fast-math'' mode in RyuJIT). Every ILP or SIMD reordering of an FP reduction is a numerical
+          decision \emph{you} make.
+  \end{itemize}
+  \keyidea{Compilers preserve program semantics. Breaking a dependency chain that the semantics
+  require is the programmer's job --- with the numerical consequences in view.}
+\end{frame}
+
+\begin{frame}[fragile]{Bounds-check elimination (BCE)}
+  \begin{columns}[T]
+    \begin{column}{0.5\textwidth}
+\begin{lstlisting}
+// no check: the loop bound IS the length
+for (int i = 0; i < a.Length; i++) s += a[i];
+foreach (var x in span) s += x;
+
+// check, or a cloned loop guarded by an
+// up-front test: n is unrelated to a.Length
+for (int i = 0; i < n; i++) s += a[i];
+
+// fix: slice once, loop over the slice
+ReadOnlySpan<double> v = a.AsSpan(0, n);
+for (int i = 0; i < v.Length; i++) s += v[i];
+\end{lstlisting}
+    \end{column}
+    \begin{column}{0.47\textwidth}
+\begin{lstlisting}[language=asmx]
+; what a remaining check looks like
+LOOP: cmp   edx, r8d        ; i vs Length
+      jae   SHORT FAIL      ; unsigned!
+      vaddsd xmm0, xmm0, qword ptr [rcx+8*rdx+0x10]
+      ...
+FAIL: call  CORINFO_HELP_RNGCHKFAIL
+\end{lstlisting}
+      \small
+      \begin{itemize}
+        \item A check is a compare and a never-taken branch: cheap alone, but it adds $\mu$ops,
+              and can block other loop optimisations.
+        \item The slice checks \texttt{n} once, outside the loop.
+      \end{itemize}
+    \end{column}
+  \end{columns}
+\end{frame}
+
+\begin{frame}[fragile]{When the check stays: options in order of preference}
+  \begin{enumerate}\small
+    \item Restructure so the loop condition uses the indexed span's own \texttt{Length} (slice first).
+    \item For two arrays, slice both to the same length and loop over one; confirm in the listing.
+    \item Index from the end or with \texttt{i + 1}? Check the listing --- the JIT may keep one check per access.
+    \item Last resort, measured and reviewed: no checks at all.
+  \end{enumerate}
+\begin{lstlisting}
+// No bounds checks. YOU guarantee 0 <= i < a.Length; a bug here is memory corruption.
+ref double r0 = ref MemoryMarshal.GetArrayDataReference(a);
+double acc = 0;
+for (int i = 0; i < n; i++)
+    acc += Unsafe.Add(ref r0, i);
+\end{lstlisting}
+  \pitfall{Removing checks rarely changes the CPE of a latency-bound loop: fix the dependency chain first,
+  then see if checks still matter.}
+\end{frame}
+
+\begin{frame}{The general playbook (Bentley rules, CS:APP 5.4--5.6) in C\#}
+  \begin{itemize}\small
+    \item \textbf{Hoist loop invariants}: \texttt{list.Count}, property getters, \texttt{Math.Sqrt(constant)} --- read once into a local.
+    \item \textbf{Remove redundant memory references}: accumulate in locals, not fields, \texttt{ref} parameters or array slots.
+    \item \textbf{Avoid calls the JIT cannot inline} in the inner loop: interface calls, delegates, LINQ lambdas.
+    \item \textbf{Strength reduction}: index arithmetic $i\cdot n + j$ updated incrementally; multiply instead of divide by a constant reciprocal (if precision allows).
+    \item \textbf{Precompute} tables for expensive pure functions (but mind the cache: Class 06).
+    \item \textbf{Use \texttt{Span<T>} and \texttt{ref} locals} to give the JIT simple, analysable loops.
+  \end{itemize}
+  \small MIT 6.172 L2 lists these as rules for \emph{work}; CS:APP 5.7--5.9 add the rules for \emph{parallelism}.
+\end{frame}
+
+\begin{frame}{Pitfalls}
+  \begin{itemize}
+    \item Unrolling without extra accumulators and expecting the latency bound to move.
+    \item More accumulators than registers: spills make it slower.
+    \item Arrays that do not fit in cache: you measure memory bandwidth, not the core.
+    \item Forgetting the scalar tail loop (wrong result when $n$ is odd).
+    \item Expecting bit-identical FP results after reassociation.
+    \item Removing bounds checks with \texttt{Unsafe} before fixing the real bottleneck.
+    \item Comparing with CS:APP's CPE values: different core, different numbers.
+  \end{itemize}
+\end{frame}
+
+\begin{frame}{Lab brief}
+  \labbox{\textbf{Labs/lab-04-pipelines-ilp/}\\[2pt]
+  Port CS:APP's \texttt{combine1} $\to$ \texttt{combine7} (sum and product of \texttt{double[]}) to C\#.
+  Use an array size that fits in L1/L2; compute CPE from the measured time and your core's clock
+  (or from cycle counters).
+  \begin{itemize}\small
+    \item \textbf{Target}: measured CPE within $1.5\times$ of the throughput bound predicted from Fog's instruction tables;
+          the $4\times4$ unrolled version $\geq 3\times$ \texttt{combine1}.
+    \item Annotate each version's listing: where is the chain, where are the checks?
+    \item Report all results as ratios vs.\ \texttt{combine1}, with the CPU model.
+  \end{itemize}}
+\end{frame}
+
+\begin{frame}{Readings}
+  \begin{itemize}\small
+    \reading{CS:APP 3e, 4.4 \emph{General Principles of Pipelining}}{core}
+    \reading{CS:APP 3e, 5.1--5.12 (compiler limits, modern processors, unrolling, parallelism, limiting factors, memory performance)}{core}
+    \reading{H\&P, CA:AQA 6e, ch.~3 \emph{Instruction-Level Parallelism} + App.~C \emph{Pipelining}}{architecture}
+    \reading{Stallings, COA 8e, ch.~12 \emph{Processor Structure and Function}, ch.~14 \emph{ILP and Superscalar Processors}}{architecture}
+    \reading{Fog, \emph{microarchitecture} (pipeline of your core) and \emph{instruction\_tables}}{reference}
+    \reading{Bakhvalov, \emph{Performance Analysis and Tuning on Modern CPUs} 2e (free; not in \texttt{Livros/})}{optional}
+  \end{itemize}
+\end{frame}
+
+\begin{frame}{Self-check questions}
+  \begin{enumerate}
+    \item With CS:APP's numbers, what are the latency and throughput bounds for an FP product? For an integer sum?
+    \item Why does $2\times1$ unrolling not improve an FP sum, while $2\times2$ does?
+    \item Why must the JIT keep the load and store in \texttt{combine3}? Give the aliasing call.
+    \item How many accumulators would saturate an operation with $L=4$ and $C=2$?
+    \item Why will RyuJIT not turn \texttt{combine4} into \texttt{combine7} for \texttt{double}? Would it be allowed for \texttt{long}?
+    \item Which of these loops keeps a bounds check: \texttt{i < a.Length}, \texttt{i < n}, slice-then-loop?
+    \item When does removing bounds checks not change the CPE at all?
+  \end{enumerate}
+\end{frame}
+
+\begin{frame}{Summary}
+  \begin{itemize}
+    \item Modern cores are pipelined, superscalar and out of order: they run independent operations in parallel.
+    \item Two bounds: latency (longest dependency chain) and throughput (units $\times$ issue rate, loads included).
+    \item Local accumulators remove memory chains; multiple accumulators and reassociation shorten the critical path; $k \geq C\cdot L$.
+    \item The JIT preserves FP semantics: reordering is your decision.
+    \item Loop over the span's own length to get bounds checks removed; \texttt{Unsafe} only as a measured last resort.
+  \end{itemize}
+\end{frame}
+
+\end{document}

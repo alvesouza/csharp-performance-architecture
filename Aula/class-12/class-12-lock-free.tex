@@ -1,0 +1,456 @@
+\documentclass[aspectratio=169,11pt]{beamer}
+\input{../_preamble.tex}
+\title{Class 12 --- Lock-Free Synchronization and Concurrent Data Structures}
+\subtitle{High-Performance C\# through Computer Architecture}
+\author{Self-study course}
+\date{}
+\lstset{language=[Sharp]C,morekeywords={var,async,await,ref,readonly,stackalloc,nint,nuint,unmanaged,record,init,scoped,when,is,not}}
+\newcommand{\cs}[1]{\texttt{#1}}
+
+\begin{document}
+
+\frame{\titlepage}
+
+% ---------------------------------------------------------------
+\begin{frame}{Where this sits}
+\begin{itemize}
+  \item \textbf{Previous:} Class 11 --- coherence, false sharing, acquire/release, atomics.
+  \item \textbf{This class:} building data structures directly on compare-and-swap: progress guarantees, ABA, contention, and the BCL's concurrent collections.
+  \item \textbf{Next:} Class 13 --- the OS, I/O and async.
+\end{itemize}
+\medskip
+\textbf{Model-course mapping}
+\begin{itemize}
+  \item MIT 6.172 L16 \emph{Nondeterministic Parallel Programming}, L17 \emph{Synchronization Without Locks}.
+  \item Cornell CS 3410 assignment \emph{Concurrent Hash Table}; CMU 15-213 L23 \emph{Synchronization: Advanced}.
+  \item Theory: Herlihy, Shavit et al., \emph{The Art of Multiprocessor Programming} (a ``missing book'' for this course).
+\end{itemize}
+\end{frame}
+
+% ---------------------------------------------------------------
+\begin{frame}{Learning goals}
+By the end of this class you can:
+\begin{enumerate}
+  \item Define blocking, obstruction-free, lock-free and wait-free progress.
+  \item Write a correct \cs{Interlocked.CompareExchange} retry loop.
+  \item Implement a Treiber stack and explain why the GC prevents most ABA bugs in C\# --- and when it does not.
+  \item Reduce CAS contention with backoff and by removing sharing.
+  \item Explain how \cs{ConcurrentQueue<T>}, \cs{ConcurrentDictionary} and \cs{Channel<T>} are built and what they cost.
+  \item Build and stress-test a single-producer single-consumer ring buffer with only \cs{Volatile} reads and writes.
+\end{enumerate}
+\end{frame}
+
+% ---------------------------------------------------------------
+\begin{frame}{Why not just lock? Progress guarantees}
+\begin{columns}[T]
+\begin{column}{0.5\textwidth}\small
+\begin{itemize}
+  \item A lock holder that is preempted, page-faults or stalls blocks every waiter (convoys, priority inversion).
+  \item \textbf{Lock-free}: some thread always completes in a finite number of steps, whatever the scheduler does.
+  \item \textbf{Wait-free}: \emph{every} thread completes in a bounded number of steps.
+  \item Lock-free is a \emph{progress} property, not a speed guarantee. Contended CAS loops can be slower than a good lock.
+\end{itemize}
+\end{column}
+\begin{column}{0.47\textwidth}
+\centering
+\begin{tikzpicture}[font=\scriptsize,b/.style={draw,rounded corners,minimum width=4.2cm,minimum height=0.6cm}]
+  \node[b,fill=ok!35] (w) at (0,3) {wait-free: every thread finishes};
+  \node[b,fill=ok!20] (l) at (0,2) {lock-free: someone finishes};
+  \node[b,fill=accent!15] (o) at (0,1) {obstruction-free: alone, finishes};
+  \node[b,fill=warn!15] (k) at (0,0) {blocking: may wait forever};
+  \draw[-{Stealth},thick] (2.5,0) -- node[right,align=left] {stronger} (2.5,3);
+\end{tikzpicture}
+\end{column}
+\end{columns}
+\keyidea{Choose lock-free when a stalled thread must not stall the others, or when a measured lock is the bottleneck --- not by default.}
+\end{frame}
+
+% ---------------------------------------------------------------
+\begin{frame}{Compare-and-swap: the primitive}
+\[
+  \mathrm{CAS}(\mathit{loc}, \mathit{exp}, \mathit{new}):\quad
+  \mathit{old} \gets {*}\mathit{loc};\ \ \text{if } \mathit{old} = \mathit{exp}:\ {*}\mathit{loc} \gets \mathit{new};\ \ \text{return } \mathit{old}
+\]
+\centerline{\small all as one indivisible step}
+\begin{itemize}\small
+  \item C\#: \cs{Interlocked.CompareExchange(ref loc, value, comparand)} returns the \emph{original} value: success iff it equals \cs{comparand}.
+  \item x64: \texttt{lock cmpxchg}. Arm64: a \texttt{cas} instruction (LSE) or a load-linked / store-conditional pair (\texttt{ldaxr}/\texttt{stlxr}) that fails if anyone touched the line.
+  \item Full fence in .NET: no reordering across it.
+  \item Works on \cs{int}, \cs{long}, \cs{float}, \cs{double}, \cs{nint}, object references (by reference identity, not \cs{Equals}).
+\end{itemize}
+\pitfall{CAS compares bits or references, not logical equality: two different but \texttt{Equals} objects do not match.}
+\end{frame}
+
+% ---------------------------------------------------------------
+\begin{frame}[fragile]{The CAS retry loop}
+\begin{columns}[T]
+\begin{column}{0.6\textwidth}
+\begin{lstlisting}
+// Atomically: target = max(target, value)
+static long AtomicMax(ref long target, long value)
+{
+    long cur = Volatile.Read(ref target);
+    while (value > cur)
+    {
+        long seen = Interlocked.CompareExchange(
+            ref target, value, cur);
+        if (seen == cur) return value; // installed
+        cur = seen;         // lost the race: retry
+    }
+    return cur;             // already >= value
+}
+\end{lstlisting}
+\end{column}
+\begin{column}{0.38\textwidth}
+\centering
+\begin{tikzpicture}[font=\scriptsize,s/.style={draw,rounded corners,fill=accent!12,minimum width=2.6cm,minimum height=0.55cm}]
+  \node[s] (r) at (0,2.4) {read current};
+  \node[s] (c) at (0,1.4) {compute new};
+  \node[s] (x) at (0,0.4) {CAS};
+  \node[s,fill=ok!20] (d) at (0,-0.6) {done};
+  \draw[-{Stealth}] (r) -- (c); \draw[-{Stealth}] (c) -- (x);
+  \draw[-{Stealth}] (x) -- node[right] {success} (d);
+  \draw[-{Stealth},warn] (x.west) -- ++(-0.5,0) |- node[left,pos=0.25] {failure} (r.west);
+\end{tikzpicture}
+\end{column}
+\end{columns}
+\medskip
+\begin{itemize}\small
+  \item The ``compute'' step must be pure: it may run many times.
+  \item Reuse the value CAS returned instead of re-reading: one less load of a contended line.
+\end{itemize}
+\end{frame}
+
+% ---------------------------------------------------------------
+\begin{frame}[fragile]{A lock-free stack (Treiber)}
+\begin{columns}[T]
+\begin{column}{0.49\textwidth}
+\begin{lstlisting}
+sealed class Node(T v)
+{ public readonly T Value = v; public Node? Next; }
+private Node? _head;
+
+public void Push(T value)
+{
+    var node = new Node(value);
+    var spin = new SpinWait();
+    while (true)
+    {
+        Node? h = Volatile.Read(ref _head);
+        node.Next = h;
+        if (Interlocked.CompareExchange(
+              ref _head, node, h) == h)
+            return;
+        spin.SpinOnce();
+    }
+}
+\end{lstlisting}
+\end{column}
+\begin{column}{0.49\textwidth}
+\begin{lstlisting}
+public bool TryPop(out T value)
+{
+    var spin = new SpinWait();
+    while (true)
+    {
+        Node? h = Volatile.Read(ref _head);
+        if (h is null)
+        { value = default!; return false; }
+        if (Interlocked.CompareExchange(
+              ref _head, h.Next, h) == h)
+        { value = h.Value; return true; }
+        spin.SpinOnce();
+    }
+}
+\end{lstlisting}
+\footnotesize
+Linearization point: the successful CAS --- each operation appears to take effect at that instant.
+\end{column}
+\end{columns}
+\end{frame}
+
+% ---------------------------------------------------------------
+\begin{frame}{The ABA problem}
+\centering
+\begin{tikzpicture}[font=\scriptsize,x=1cm,y=0.6cm]
+  \draw[-{Stealth}] (0,0) -- (11,0) node[right] {time};
+  \node[anchor=west,accent] at (0,2.2) {T1: reads \texttt{head = A}, \texttt{A.Next = B}, then is preempted};
+  \node[anchor=west,warn] at (2.2,1.2) {T2: pops A, pops B, pushes A again (reused node)};
+  \node[anchor=west,accent] at (5.6,0.4) {T1: CAS(head, A $\to$ B) succeeds};
+  \draw[warn,thick] (2.2,0) -- (5.4,0);
+  \node[below] at (8,-0.2) {\texttt{head} = B, but B was popped: stack corrupted};
+\end{tikzpicture}
+
+\medskip
+\begin{itemize}\small
+  \item CAS checks ``same value'', not ``nothing happened''. A value that went A $\to$ B $\to$ A fools it.
+  \item \textbf{In C\# with fresh nodes, ABA cannot happen}: T1 still holds a reference to A, so the GC cannot free A and recycle its address for a new node.
+  \item ABA \textbf{returns} when you pool and reuse nodes, or when nodes are \emph{indices} into an array (struct-of-arrays queues, free lists).
+  \item Fix: a \textbf{version tag} --- pack (index, counter) into one \cs{long} and CAS the pair; the counter changes on every update.
+\end{itemize}
+\end{frame}
+
+% ---------------------------------------------------------------
+\begin{frame}[fragile]{Version tags and backoff}
+\begin{lstlisting}
+// head = (version << 32) | index ; every successful CAS bumps the version
+long old  = Volatile.Read(ref _head);
+int  idx  = (int)old;                            // low 32 bits
+long next = (((old >> 32) + 1) << 32) | (uint)_next[idx];
+if (Interlocked.CompareExchange(ref _head, next, old) == old) { /* popped idx */ }
+\end{lstlisting}
+\begin{columns}[T]
+\begin{column}{0.5\textwidth}\small
+\textbf{Contention}
+\begin{itemize}
+  \item $k$ threads CASing one line: at most one wins per round, the others retry and keep pulling the line (Class 11).
+  \item Throughput can \emph{drop} as threads are added.
+\end{itemize}
+\end{column}
+\begin{column}{0.47\textwidth}\small
+\textbf{Remedies}
+\begin{itemize}
+  \item \cs{SpinWait.SpinOnce()}: escalating pause, then yields to the scheduler.
+  \item Exponential backoff with jitter.
+  \item Remove the hot spot: per-core or per-thread structures, batching, combining.
+\end{itemize}
+\end{column}
+\end{columns}
+\end{frame}
+
+% ---------------------------------------------------------------
+\begin{frame}{Inside \texttt{ConcurrentQueue<T>}}
+\centering
+\begin{tikzpicture}[font=\scriptsize,x=0.55cm]
+  \foreach \s/\o in {0/0,1/9} {
+    \foreach \i in {0,...,7} \draw[fill=accent!10] (\o+\i,0) rectangle (\o+\i+1,0.8);
+    \foreach \i in {0,...,7} \node[font=\tiny] at (\o+\i+0.5,-0.25) {seq};
+  }
+  \draw[-{Stealth},thick] (8,0.4) -- (9,0.4);
+  \node[above] at (4,0.9) {segment 1 (ring array)};
+  \node[above] at (13,0.9) {segment 2 (larger)};
+  \node[draw,fill=warn!15,align=center] at (4,-1.3) {head | padding | tail\\(padded, Class 11)};
+\end{tikzpicture}
+
+\medskip
+\begin{itemize}\small
+  \item A linked list of bounded ring segments; each slot carries a \textbf{sequence number} that tells producers and consumers whether the slot is free, filled, or being used.
+  \item Enqueue: CAS to claim the tail index, write the item, then publish by updating the slot's sequence number. Dequeue mirrors it on the head.
+  \item Head and tail sit on separate cache lines; moving to a new segment is the rare slow path.
+  \item Multi-producer multi-consumer, lock-free in the common case, no allocation per item once segments exist.
+\end{itemize}
+\end{frame}
+
+% ---------------------------------------------------------------
+\begin{frame}{\texttt{ConcurrentDictionary} and \texttt{Channel<T>}}
+\begin{columns}[T]
+\begin{column}{0.49\textwidth}\small
+\textbf{\cs{ConcurrentDictionary<K,V>}}
+\begin{itemize}
+  \item Reads (\cs{TryGetValue}) take no lock.
+  \item Writes take one of several \emph{striped} locks, each guarding a subset of buckets.
+  \item \cs{Count}, \cs{ToArray}, resizing take \textbf{all} locks: keep them off hot paths.
+  \item \cs{GetOrAdd(key, factory)} may run the factory more than once under a race; only one result is stored.
+\end{itemize}
+\end{column}
+\begin{column}{0.49\textwidth}\small
+\textbf{\cs{System.Threading.Channels}}
+\begin{itemize}
+  \item Async producer/consumer queues: readers and writers \cs{await} instead of blocking threads.
+  \item Bounded channels give \textbf{backpressure} (\cs{FullMode = Wait}).
+  \item \cs{SingleReader}/\cs{SingleWriter} hints let the library pick a cheaper implementation.
+  \item The right default between pipeline stages (Class 13).
+\end{itemize}
+\end{column}
+\end{columns}
+\keyidea{The BCL types are tuned and tested on x64 and Arm64. Build your own only for a narrower contract (e.g.\ SPSC) they cannot exploit --- and prove the gain.}
+\end{frame}
+
+% ---------------------------------------------------------------
+\begin{frame}{Design: a single-producer single-consumer ring}
+\begin{columns}[T]
+\begin{column}{0.42\textwidth}
+\centering
+\begin{tikzpicture}[font=\scriptsize]
+  \foreach \i/\c in {0/white,1/white,2/white,3/ok!30,4/ok!30,5/ok!30,6/white,7/white} {
+    \pgfmathsetmacro{\a}{90-\i*45}
+    \draw[fill=\c] (0,0) -- (\a+22.5:1.6) arc[start angle=\a+22.5, end angle=\a-22.5, radius=1.6] -- cycle;
+    \node at (\a:1.95) {\i};
+  }
+  \fill[white] (0,0) circle (0.6);
+  \draw[-{Stealth},thick,accent] (0,0) -- (-45:1.3);
+  \node[accent,anchor=north] at (0,-2.45) {head = 3 (next read)};
+  \draw[-{Stealth},thick,warn] (0,0) -- (180:1.3);
+  \node[warn,anchor=north] at (0,-2.1) {tail = 6 (next write)};
+  \node[font=\tiny] at (0,0) {items 3--5};
+\end{tikzpicture}
+\end{column}
+\begin{column}{0.55\textwidth}\small
+\begin{itemize}
+  \item Capacity $C = 2^k$; slot of index $i$ is $i \,\&\, (C-1)$.
+  \item \texttt{head}, \texttt{tail}: 64-bit counters that only grow (no wrap-around ambiguity).
+  \item Empty iff $\mathit{head} = \mathit{tail}$; full iff $\mathit{tail} - \mathit{head} = C$.
+  \item \textbf{Only the producer writes \texttt{tail}; only the consumer writes \texttt{head}}. No variable has two writers $\Rightarrow$ no CAS needed.
+  \item Release on publish, acquire on observe (Class 11). Head and tail padded apart.
+\end{itemize}
+\end{column}
+\end{columns}
+\end{frame}
+
+% ---------------------------------------------------------------
+\begin{frame}[fragile]{SPSC ring: state and the producer side}
+\begin{columns}[T]
+\begin{column}{0.47\textwidth}
+\begin{lstlisting}
+public sealed class SpscRing<T>
+{
+  readonly T[] _buf;
+  readonly int _mask;
+  PaddedLong _head;  // consumer writes
+  PaddedLong _tail;  // producer writes
+
+  public SpscRing(int cap)
+  {
+    if (!BitOperations.IsPow2(cap))
+      throw new ArgumentException("pow2");
+    _buf = new T[cap];
+    _mask = cap - 1;
+  }
+\end{lstlisting}
+\end{column}
+\begin{column}{0.51\textwidth}
+\begin{lstlisting}
+  public bool TryEnqueue(T item) // producer
+  {
+    long t = _tail.Value;  // own index
+    long h = Volatile.Read(ref _head.Value);
+    if (t - h == _buf.Length)
+      return false;                  // full
+    _buf[t & _mask] = item;
+    // release: the slot write above
+    // is visible before the new tail
+    Volatile.Write(ref _tail.Value, t + 1);
+    return true;
+  }
+\end{lstlisting}
+\end{column}
+\end{columns}
+\medskip
+\small \cs{PaddedLong} is the 128-byte struct from Class 11 (value at offset 64). A power-of-two capacity turns the modulo into a mask; 64-bit indices never wrap in practice.
+\end{frame}
+
+% ---------------------------------------------------------------
+\begin{frame}[fragile]{SPSC ring: the consumer side}
+\begin{lstlisting}
+    public bool TryDequeue(out T item)                     // consumer thread only
+    {
+        long h = _head.Value;                              // own index: plain read
+        if (h == Volatile.Read(ref _tail.Value))           // acquire: see the slot
+        { item = default!; return false; }                 // empty
+        item = _buf[h & _mask];
+        _buf[h & _mask] = default!;                        // drop the reference for the GC
+        Volatile.Write(ref _head.Value, h + 1);            // release: slot is free again
+        return true;
+    }
+}
+\end{lstlisting}
+\begin{itemize}\small
+  \item Mirror image of \cs{TryEnqueue}: each side reads the other side's index with acquire and publishes its own with release.
+  \item Clearing the slot matters for reference types: otherwise the ring keeps dead objects alive (and promotes them, Class 09).
+  \item No method allocates: 0 B per operation once the ring exists.
+\end{itemize}
+\end{frame}
+
+% ---------------------------------------------------------------
+\begin{frame}{Why the ring is correct (and fast)}
+\begin{itemize}\small
+  \item \textbf{Publish}: the producer writes the slot, \emph{then} release-writes \texttt{tail}. A consumer that acquire-reads the new \texttt{tail} is guaranteed to see the slot's contents.
+  \item \textbf{Free}: the consumer reads and clears the slot, \emph{then} release-writes \texttt{head}. A producer that acquire-reads it can safely overwrite the slot.
+  \item Each thread reads its \emph{own} index with a plain read: nobody else writes it.
+  \item \textbf{No atomics}: on x64 a release store and an acquire load are ordinary \texttt{mov}s; the JIT only must not reorder them. On Arm64 they become \texttt{stlr}/\texttt{ldar}.
+  \item \textbf{No false sharing} of the two indices (\cs{PaddedLong} from Class 11).
+  \item Further step for the lab: cache the other side's index in a private field and re-read the shared one only when the cached value says full/empty --- fewer cross-core reads.
+\end{itemize}
+\pitfall{Two producers on this ring corrupt it silently: \texttt{tail} would have two writers. Enforce the contract (one dedicated thread per side) and document it on the type.}
+\end{frame}
+
+% ---------------------------------------------------------------
+\begin{frame}{Testing lock-free code}
+\begin{itemize}\small
+  \item \textbf{Sequence-number stress test}: the producer enqueues $0, 1, 2, \ldots, N-1$; the consumer asserts it receives exactly the next number every time. Lost, duplicated or reordered items fail at once.
+  \item Run long ($N = 10^8$ in the lab), with the buffer small (to hit full/empty constantly) and large.
+  \item Vary timing: random short spins on one side, different thread counts, Debug and Release (the JIT reorders differently).
+  \item Run on Arm64 if you can (Apple silicon, Graviton, Ampere): weaker ordering exposes missing barriers that x86 hides.
+  \item Passing tests do not prove correctness. Write down the invariant (who writes what, which release pairs with which acquire) next to the code.
+\end{itemize}
+\keyidea{A lock-free structure without a stress test and a written invariant is a bug waiting for a different CPU.}
+\end{frame}
+
+% ---------------------------------------------------------------
+\begin{frame}{Pitfalls}
+\begin{itemize}\small
+  \item A side-effecting ``compute'' step inside a CAS loop: it runs again on every retry.
+  \item Re-reading the shared location instead of using the value CAS returned.
+  \item Pooling nodes (or using indices) without version tags: ABA.
+  \item Spinning without \cs{SpinWait}/backoff: burns the core, starves the thread you are waiting for (especially with SMT or few cores).
+  \item \cs{ConcurrentDictionary.Count} or \cs{ToArray()} in a hot loop: takes every lock.
+  \item Using a hand-written structure where \cs{ConcurrentQueue<T>} or a \cs{Channel<T>} would do.
+  \item Head and tail in adjacent fields: false sharing turns a lock-free queue into a slow one.
+\end{itemize}
+\end{frame}
+
+% ---------------------------------------------------------------
+\begin{frame}{Lab brief}
+\labbox{\small \textbf{Folder:} \cs{Labs/lab-12-lock-free/}
+
+\textbf{Task:} implement the SPSC ring; benchmark it against \cs{ConcurrentQueue<T>} and a bounded \cs{Channel<T>} (\cs{SingleReader}/\cs{SingleWriter} set) with one producer and one consumer thread.
+
+\textbf{Target:} SPSC ring $\geq 2\times$ the \cs{ConcurrentQueue<T>} throughput with 0 B allocated per operation; passes a $10^8$-operation stress test with sequence-number checks.
+
+\textbf{Record:} CPU model, whether producer and consumer share a physical core (SMT) or not, buffer capacity.}
+\medskip
+\begin{itemize}\small
+  \item Run once with the two threads on SMT siblings and once on different cores if you can pin them; explain the difference with Class 11.
+  \item Optional: remove \cs{PaddedLong} and measure the false-sharing cost on this real structure.
+\end{itemize}
+\end{frame}
+
+% ---------------------------------------------------------------
+\begin{frame}{Readings}
+\begin{itemize}\small
+  \reading{Bryant \& O'Hallaron, \emph{CS:APP} 3e, \S12.5 ``Synchronizing Threads with Semaphores''}{\S12.5}
+  \reading{Bryant \& O'Hallaron, \emph{CS:APP} 3e, \S12.7 ``Other Concurrency Issues''}{\S12.7}
+  \reading{Richter, \emph{CLR via C\#} 4e, ch.~29 ``Primitive Thread Synchronization Constructs''}{}
+  \reading{Albahari, \emph{C\# 5.0 in a Nutshell}, ch.~22 ``Advanced Threading''}{}
+  \reading{MIT 6.172 L17 \emph{Synchronization Without Locks} (OCW lecture slides)}{ocw.mit.edu}
+  \reading{Toub, \emph{Performance Improvements in .NET 10} / \emph{.NET 11} (threading sections)}{devblogs.microsoft.com}
+  \reading{Herlihy, Shavit et al., \emph{The Art of Multiprocessor Programming} 2e (not in \cs{Livros/})}{gap book}
+\end{itemize}
+\end{frame}
+
+% ---------------------------------------------------------------
+\begin{frame}{Self-check questions}
+\begin{enumerate}\small
+  \item What is the difference between lock-free and wait-free? Is a CAS-loop counter wait-free?
+  \item What does \cs{Interlocked.CompareExchange} return, and how do you tell success from failure?
+  \item Describe an ABA interleaving on a Treiber stack. Why does a fresh-node C\# stack not suffer from it?
+  \item Why can adding threads reduce the throughput of a CAS-based counter?
+  \item Why does the SPSC ring need no CAS at all? Which acquire pairs with which release?
+  \item Name two operations on \cs{ConcurrentDictionary} that should stay off a hot path, and why.
+  \item What does a sequence-number stress test detect that a ``sum of all items'' check would miss?
+\end{enumerate}
+\end{frame}
+
+% ---------------------------------------------------------------
+\begin{frame}{Summary}
+\begin{itemize}
+  \item Lock-free means system-wide progress, not automatic speed.
+  \item CAS loops: read, compute purely, CAS, retry with the returned value; back off under contention.
+  \item The GC removes ABA for fresh nodes; pooled nodes and indices need version tags.
+  \item \cs{ConcurrentQueue}, \cs{ConcurrentDictionary} and \cs{Channel<T>} cover most needs; know their slow paths.
+  \item A narrower contract (SPSC) allows a faster structure with only acquire/release --- prove it with a stress test and a benchmark.
+\end{itemize}
+\keyidea{Next class: when the thread is not computing but waiting --- system calls, I/O and async.}
+\end{frame}
+
+\end{document}

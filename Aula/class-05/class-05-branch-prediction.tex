@@ -1,0 +1,375 @@
+\documentclass[aspectratio=169,11pt]{beamer}
+\input{../_preamble.tex}
+\title{Class 05 --- Branch Prediction and Control Flow}
+\subtitle{High-Performance C\# through Computer Architecture}
+\author{Self-study course}
+\date{}
+
+\lstset{language=[Sharp]C}
+\lstdefinelanguage{asmx}{morekeywords={mov,add,lea,cmp,jl,jge,cmovge,setge,movzx,ret},sensitive=false,morecomment=[l]{;}}
+
+\begin{document}
+
+\begin{frame}
+  \titlepage
+\end{frame}
+
+\begin{frame}{Where this sits}
+  \begin{columns}[T]
+    \begin{column}{0.55\textwidth}
+      \begin{itemize}
+        \item \textbf{Previous:} Class 04 --- pipelines, ILP, the latency and throughput bounds.
+        \item \textbf{This class:} control hazards. How the core guesses branches, what a wrong guess costs,
+              and how to write C\# whose control flow is predictable or absent.
+        \item \textbf{Next:} Class 06 --- the memory hierarchy.
+      \end{itemize}
+    \end{column}
+    \begin{column}{0.42\textwidth}
+      \small
+      \textbf{Model-course lectures}
+      \begin{itemize}
+        \item CMU 15-213 L3--4 \emph{Machine-Level Programming: Control} (CS:APP 3.6)
+        \item Cornell CS 3410 (FA25) wk 6: RISC-V control flow
+      \end{itemize}
+    \end{column}
+  \end{columns}
+\end{frame}
+
+\begin{frame}{Learning goals}
+  \begin{enumerate}
+    \item Explain why a pipelined core must predict branches and what a misprediction costs.
+    \item Describe a 2-bit saturating counter, history-based prediction, the BTB and the return stack.
+    \item Estimate the cost of an unpredictable branch: $p_{\text{miss}} \times$ penalty per execution.
+    \item Compare conditional jumps with conditional moves (CS:APP 3.6.5--3.6.6) and know when each wins.
+    \item Write branch-free C\# (masks, ternaries the JIT turns into \texttt{cmov}, lookup tables) and verify it in the listing.
+    \item Measure mispredictions with BenchmarkDotNet hardware counters or \texttt{perf stat}.
+  \end{enumerate}
+\end{frame}
+
+\begin{frame}[fragile]{Motivation: same work, different data}
+\begin{lstlisting}
+static long SumBig(byte[] data)
+{
+    long sum = 0;
+    foreach (byte b in data)
+        if (b >= 128)          // taken for about half of the elements
+            sum += b;
+    return sum;
+}
+\end{lstlisting}
+  \begin{itemize}
+    \item Run it on random bytes, then on the \emph{same} bytes sorted. Identical instructions, identical count.
+    \item On many machines the sorted run is much faster --- \textbf{if} the JIT emitted a branch.
+    \item Predict the ratio before the lab, then measure it. This class explains the gap.
+  \end{itemize}
+\end{frame}
+
+\begin{frame}{Why branches cost: speculation and flush}
+  \centering
+  \begin{tikzpicture}[x=0.85cm,y=0.5cm,st/.style={draw,minimum width=0.8cm,minimum height=0.42cm,font=\tiny,inner sep=0}]
+    \foreach \s/\c [count=\k from 0] in {IF/accent!15,ID/accent!30,EX/ok!25,MEM/warn!15,WB/gray!20}
+      \node[st,fill=\c] at ({\k+0.5},0) {\s};
+    \node[font=\scriptsize,left] at (-0.1,0) {branch};
+    \foreach \i in {1,2} {
+      \foreach \s [count=\k from 0] in {IF,ID} \node[st,fill=warn!35] at ({\i+\k+0.5},-\i) {\s};
+      \node[font=\scriptsize,left] at (-0.1,-\i) {guessed path \i};
+    }
+    \node[font=\scriptsize,warn,right] at (5.2,-1.5) {resolved in EX: wrong $\Rightarrow$ flush};
+    \foreach \s/\c [count=\k from 0] in {IF/accent!15,ID/accent!30,EX/ok!25,MEM/warn!15,WB/gray!20}
+      \node[st,fill=\c] at ({\k+3.5},-3) {\s};
+    \node[font=\scriptsize,left] at (-0.1,-3) {correct path};
+  \end{tikzpicture}
+  \begin{itemize}\small
+    \item The front end must fetch the next instruction long before the branch condition is computed: it \emph{predicts} and runs ahead speculatively.
+    \item A wrong guess throws away all younger work and refetches: roughly the length of the pipeline.
+    \item Fog (\emph{microarchitecture}) measures about 15--20 clock cycles on recent Intel cores and about 18 on AMD Zen 1--3.
+  \end{itemize}
+\end{frame}
+
+\begin{frame}{The 2-bit saturating counter}
+  \centering
+  \begin{tikzpicture}[st/.style={circle,draw,minimum size=1.25cm,align=center,font=\scriptsize},arr/.style={-{Stealth},thick}]
+    \node[st,fill=warn!25] (snt) at (0,0) {strongly\\not taken};
+    \node[st,fill=warn!10] (wnt) at (3,0) {weakly\\not taken};
+    \node[st,fill=ok!10]   (wt)  at (6,0) {weakly\\taken};
+    \node[st,fill=ok!25]   (st)  at (9,0) {strongly\\taken};
+    \draw[arr] (snt) to[bend left=25] node[above,font=\tiny]{T} (wnt);
+    \draw[arr] (wnt) to[bend left=25] node[above,font=\tiny]{T} (wt);
+    \draw[arr] (wt)  to[bend left=25] node[above,font=\tiny]{T} (st);
+    \draw[arr] (st)  to[bend left=25] node[below,font=\tiny]{N} (wt);
+    \draw[arr] (wt)  to[bend left=25] node[below,font=\tiny]{N} (wnt);
+    \draw[arr] (wnt) to[bend left=25] node[below,font=\tiny]{N} (snt);
+    \draw[arr] (snt) to[loop left] node[left,font=\tiny]{N} (snt);
+    \draw[arr] (st)  to[loop right] node[right,font=\tiny]{T} (st);
+  \end{tikzpicture}
+  \begin{itemize}\small
+    \item Predict ``taken'' in the two right states. One surprise does not flip a strongly biased branch (loop exits cost one miss, not two).
+    \item A table of such counters indexed by branch address: works for branches that are \emph{biased}.
+    \item A branch taken 50\% of the time at random defeats it: about every second prediction is wrong.
+  \end{itemize}
+\end{frame}
+
+\begin{frame}{Modern predictors in one slide}
+  \begin{itemize}
+    \item \textbf{History-based}: index the counters with the branch address combined with the outcomes of the last
+          branches (global history; ``gshare'' XORs them). Learns patterns such as T,T,N repeating and correlations between branches.
+    \item Current cores use long histories and several tables (Fog describes the predictor of each family);
+          they learn surprisingly complex patterns --- but not random data.
+    \item \textbf{BTB} (branch target buffer): predicts \emph{where} a taken branch goes, before decoding it.
+    \item \textbf{Indirect predictor}: targets of \texttt{call [reg]} / \texttt{jmp [reg]} --- virtual and interface calls, \texttt{switch} jump tables.
+    \item \textbf{Return stack buffer}: predicts \texttt{ret} targets; very deep recursion can overflow it.
+  \end{itemize}
+  \keyidea{Prediction is pattern learning over \emph{your data}. Predictable data $\Rightarrow$ branches are almost free;
+  random data $\Rightarrow$ each data-dependent branch costs about half a pipeline flush.}
+\end{frame}
+
+\begin{frame}{Cost model and worked example}
+  For a loop over $N$ elements with one data-dependent branch:
+  \[
+    \text{cycles} \;\approx\; N\,\bigl(c_0 + p_{\text{miss}}\cdot \Delta\bigr)
+  \]
+  $c_0$: cycles per element when predicted correctly; $\Delta$: misprediction penalty; $p_{\text{miss}}$: miss rate.
+  \begin{itemize}\small
+    \item Random bytes, threshold 128: $P(\text{taken}) = 1/2$ and no pattern $\Rightarrow p_{\text{miss}}\approx 0.5$.
+    \item Sorted bytes: one switch from N to T in the whole array $\Rightarrow p_{\text{miss}}\approx 0$.
+    \item With $\Delta \approx 15$--$20$ cycles (Fog's range): the random case pays about $7.5$--$10$ extra cycles per element.
+    \item If $c_0$ is only a few cycles, that is a large multiple. \textbf{Estimate first, then check against your measurement.}
+  \end{itemize}
+  \pitfall{The model assumes the JIT emitted a branch. If it emitted \texttt{cmov}, $p_{\text{miss}}=0$ for both inputs and the gap disappears.}
+\end{frame}
+
+\begin{frame}[fragile]{Machine level: conditional jump vs.\ conditional move}
+  \begin{columns}[T]
+    \begin{column}{0.48\textwidth}
+      \textbf{Branch} (CS:APP 3.6.5)
+\begin{lstlisting}[language=asmx]
+; ecx = b, eax = sum (typical shape)
+      cmp   ecx, 128
+      jl    SHORT SKIP      ; predicted!
+      add   eax, ecx
+SKIP: ...
+\end{lstlisting}
+    \end{column}
+    \begin{column}{0.48\textwidth}
+      \textbf{Conditional move} (CS:APP 3.6.6)
+\begin{lstlisting}[language=asmx]
+; compute both, select one
+      lea    edx, [rax+rcx]  ; sum + b
+      cmp    ecx, 128
+      cmovge eax, edx        ; sum = b>=128 ? sum+b : sum
+\end{lstlisting}
+    \end{column}
+  \end{columns}
+  \begin{itemize}\small
+    \item The branch lets the core continue speculatively: free if predicted, a flush if not.
+    \item \texttt{cmov} has no prediction: it waits for the condition, then selects. Constant cost.
+    \item \texttt{setcc} turns a flag into 0/1 (\texttt{b ? 1 : 0}); also branch-free.
+  \end{itemize}
+\end{frame}
+
+\begin{frame}{When is branch-free better?}
+  \begin{columns}[T]
+    \begin{column}{0.48\textwidth}
+      \textbf{Prefer branch-free} when
+      \begin{itemize}\small
+        \item the condition depends on data with no pattern;
+        \item both sides are cheap and side-effect free;
+        \item the selected value is not on a long dependency chain.
+      \end{itemize}
+    \end{column}
+    \begin{column}{0.48\textwidth}
+      \textbf{Prefer a branch} when
+      \begin{itemize}\small
+        \item it is strongly biased (error checks, loop exits);
+        \item one side is expensive or may fault (null deref, division);
+        \item the branch lets the core skip work and run ahead.
+      \end{itemize}
+    \end{column}
+  \end{columns}
+  \medskip
+  \begin{itemize}\small
+    \item \texttt{cmov} turns a control dependency into a \emph{data} dependency: in a reduction, the select sits on the critical path (Class 04).
+    \item CS:APP 3.6.6: compilers use conditional moves only when both expressions are cheap and safe to evaluate.
+  \end{itemize}
+\end{frame}
+
+\begin{frame}[fragile]{Branch-free C\#}
+\begin{lstlisting}
+// 1. plain branch
+if (b >= 128) sum += b;
+
+// 2. ternary: the JIT's if-conversion (since .NET 8) may emit cmov -- or may not
+sum += b >= 128 ? b : 0;
+
+// 3. mask arithmetic: always branch-free; b in 0..255
+int v = b;
+int mask = (v - 128) >> 31;          // -1 if v < 128, else 0
+sum += ~mask & v;
+
+// 4. library helpers often compile branch-free
+int clamped = Math.Clamp(x, lo, hi);
+int n = Math.Max(a, b);
+\end{lstlisting}
+  \small
+  The JIT's if-conversion is heuristic (shape of the code, loop context, cost). \textbf{Always confirm in the
+  \texttt{[DisassemblyDiagnoser]} output}: look for \texttt{cmov}/\texttt{setcc} vs.\ \texttt{jcc}.
+\end{frame}
+
+\begin{frame}[fragile]{The benchmark}
+\begin{lstlisting}
+[DisassemblyDiagnoser(maxDepth: 2)]
+[HardwareCounters(HardwareCounter.BranchMispredictions, HardwareCounter.BranchInstructions)]
+public class BranchBench
+{
+    private byte[] _rnd = default!, _sorted = default!;
+
+    [GlobalSetup] public void Setup()
+    {
+        _rnd = new byte[1 << 20];
+        new Random(42).NextBytes(_rnd);
+        _sorted = (byte[])_rnd.Clone();
+        Array.Sort(_sorted);
+    }
+    [Benchmark(Baseline = true)] public long RandomData() => SumBig(_rnd);
+    [Benchmark] public long SortedData() => SumBig(_sorted);
+    [Benchmark] public long RandomMask() => SumMask(_rnd);   // version 3
+}
+\end{lstlisting}
+\end{frame}
+
+\begin{frame}[fragile]{Measuring mispredictions}
+  \begin{itemize}\small
+    \item \textbf{Windows}: \texttt{[HardwareCounters(...)]} reads PMU events through ETW; run the benchmark as administrator.
+          BenchmarkDotNet adds columns per operation (e.g.\ \texttt{BranchMispredictions/Op}).
+    \item \textbf{Linux}: wrap the run with \texttt{perf}:
+  \end{itemize}
+\begin{lstlisting}[language=bash]
+perf stat -e branches,branch-misses dotnet bin/Release/net10.0/Lab05.dll --filter "*RandomData*"
+\end{lstlisting}
+  \begin{itemize}\small
+    \item Compute $p_{\text{miss}} = \text{misses}/\text{branches}$ for each variant --- but remember the loop's own
+          back-edge branch is in the count and is almost always predicted.
+    \item Check consistency: (time random $-$ time sorted) $\approx$ extra misses $\times\ \Delta$ / frequency.
+          If not, the cost model or the code shape is different from what you assumed.
+    \item Laptops and VMs may not expose PMU counters: say so in the report.
+  \end{itemize}
+\end{frame}
+
+\begin{frame}[fragile]{Control vs.\ data: \texttt{switch} and lookup tables}
+\begin{lstlisting}
+enum Op : byte { Add, Sub, Mul, Div }
+
+// control: a compare chain or a jump table (one indirect branch per call)
+static int Prec(Op op) => op switch { Op.Add => 1, Op.Sub => 1, Op.Mul => 2, Op.Div => 2, _ => 0 };
+
+// data: one load, no branch on op (static data, no allocation)
+private static ReadOnlySpan<byte> PrecTable => new byte[] { 1, 1, 2, 2 };
+static int Prec2(Op op) => PrecTable[(int)op];      // bounds-checked
+\end{lstlisting}
+  \begin{itemize}\small
+    \item A dense \texttt{switch} can compile to a jump table: \texttt{jmp [table + 8*op]}, predicted by the indirect predictor.
+          Random \texttt{op} values defeat it just like a conditional branch.
+    \item A lookup table turns control flow into a memory access: no misprediction, but it costs cache space (Class 06).
+    \item The \texttt{ReadOnlySpan<byte> => new byte[] \{...\}} property pattern points into the assembly's data: no allocation.
+  \end{itemize}
+\end{frame}
+
+\begin{frame}{Make the data predictable}
+  \begin{itemize}
+    \item \textbf{Sort or partition} first, if the data is processed many times or must be sorted anyway:
+          sorting costs $O(n\log n)$; it pays only when the branchy pass is repeated or the order is useful.
+    \item \textbf{Partition by type}: a loop over \texttt{IShape[]} with mixed types makes the virtual-call target
+          random (indirect mispredictions, and PGO guards fail). Keep one array per concrete type, process each in turn.
+    \item \textbf{Separate the rare case}: filter exceptional items into their own list, then run a branch-free loop over the rest
+          (``existential processing'', Fabian ch.~3).
+    \item \textbf{Hoist decisions out of loops}: test a flag once and run one of two loops, instead of testing it every iteration.
+  \end{itemize}
+\end{frame}
+
+\begin{frame}[fragile]{Exceptions are not control flow}
+  \begin{columns}[T]
+    \begin{column}{0.5\textwidth}
+\begin{lstlisting}
+// slow when failures are common
+int ParseOrZero(string s)
+{
+    try { return int.Parse(s); }
+    catch (FormatException) { return 0; }
+}
+
+// a predictable branch instead
+int ParseOrZero2(string s)
+    => int.TryParse(s, out var v) ? v : 0;
+\end{lstlisting}
+    \end{column}
+    \begin{column}{0.47\textwidth}
+      \begin{itemize}\small
+        \item A thrown exception allocates, captures a stack trace and unwinds frames through the runtime:
+              far more expensive than a mispredicted branch.
+        \item Use \texttt{Try...} APIs when failure is an expected outcome.
+        \item Keep \texttt{throw} for truly exceptional cases, in cold \texttt{[DoesNotReturn]} helpers (Class 03).
+        \item Measure both on inputs with 0\%, 1\% and 50\% invalid strings.
+      \end{itemize}
+    \end{column}
+  \end{columns}
+\end{frame}
+
+\begin{frame}{Pitfalls}
+  \begin{itemize}
+    \item Concluding ``branches are slow'' from a benchmark where the JIT emitted \texttt{cmov} --- or the reverse.
+    \item Testing only on sorted or constant data: real inputs are often random.
+    \item Making a predictable branch branch-free and lengthening the critical path.
+    \item Sorting data to save mispredictions, then not counting the sort.
+    \item Mask tricks that overflow outside their domain.
+    \item Exceptions for expected failures in hot paths.
+    \item Reading hardware counters on a VM that does not virtualise the PMU.
+  \end{itemize}
+\end{frame}
+
+\begin{frame}{Lab brief}
+  \labbox{\textbf{Labs/lab-05-branch-prediction/}\\[2pt]
+  The classic ``sum the elements $\geq 128$'' over a random vs.\ sorted \texttt{byte[]}, plus branch-free variants.
+  \begin{itemize}\small
+    \item \textbf{Target}: measure the misprediction rate with \texttt{[HardwareCounters(HardwareCounter.BranchMispredictions)]}
+          (Windows, admin) or \texttt{perf stat} (Linux); the branch-free version runs within 10\% of the sorted case on random data.
+    \item Show in the listing whether each variant has \texttt{jcc} or \texttt{cmov}.
+    \item Check the cost model: does (random $-$ sorted) match extra misses $\times$ Fog's penalty for your core?
+  \end{itemize}}
+  \small Record the CPU model; predictors differ between core families.
+\end{frame}
+
+\begin{frame}{Readings}
+  \begin{itemize}\small
+    \reading{CS:APP 3e, 3.6 \emph{Control} (3.6.5 conditional control, 3.6.6 conditional moves, 3.6.8 switch)}{core}
+    \reading{CS:APP 3e, 5.11 \emph{Some Limiting Factors} (5.11.2 branch prediction and misprediction penalties)}{core}
+    \reading{H\&P, CA:AQA 6e, ch.~3 \emph{Instruction-Level Parallelism} (branch prediction)}{architecture}
+    \reading{Stallings, COA 8e, ch.~14 \emph{Instruction-Level Parallelism and Superscalar Processors}}{architecture}
+    \reading{Fog, \emph{microarchitecture}: branch prediction chapter for your CPU family}{reference}
+    \reading{Watson, \emph{Writing High-Performance .NET Code} 2e, ch.~5 \emph{General Coding and Class Design} (exceptions)}{.NET}
+  \end{itemize}
+\end{frame}
+
+\begin{frame}{Self-check questions}
+  \begin{enumerate}
+    \item Why does a deeper pipeline make mispredictions more expensive?
+    \item Trace a 2-bit counter for a loop branch that is taken 9 times, then not taken, repeated. How many misses per pass?
+    \item Estimate the extra cycles per element for the random case with $\Delta = 18$.
+    \item Give one case where \texttt{cmov} is slower than a branch, and explain why.
+    \item Why can the mask version be written without a branch for \texttt{byte} inputs, and what breaks for \texttt{int}?
+    \item How do virtual calls over a mixed-type array interact with branch prediction and PGO?
+    \item Your random and sorted runs take the same time. List two possible explanations and how to check them.
+  \end{enumerate}
+\end{frame}
+
+\begin{frame}{Summary}
+  \begin{itemize}
+    \item Pipelined cores speculate past branches; a wrong guess costs roughly a pipeline length (Fog: $\sim$15--20 cycles on recent cores).
+    \item Predictors learn patterns in your data: biased and patterned branches are cheap, random ones are not.
+    \item Cost $\approx N(c_0 + p_{\text{miss}}\Delta)$: estimate, then measure.
+    \item Branch-free code (masks, \texttt{cmov}, tables) has constant cost; prefer it for unpredictable conditions.
+    \item Always check the listing: the JIT may already have removed (or kept) the branch.
+    \item Sort/partition data, hoist decisions, and keep exceptions off hot paths.
+  \end{itemize}
+\end{frame}
+
+\end{document}

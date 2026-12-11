@@ -1,0 +1,407 @@
+\documentclass[aspectratio=169,11pt]{beamer}
+\input{../_preamble.tex}
+\title{Class 01 --- Measurement and the Performance Model}
+\subtitle{High-Performance C\# through Computer Architecture}
+\author{Self-study course}
+\date{}
+
+\lstset{language=[Sharp]C}
+\lstdefinelanguage{asmx}{morekeywords={mov,add,inc,cmp,jg,jle,test,xor,ret},sensitive=false,morecomment=[l]{;}}
+
+\begin{document}
+
+\begin{frame}
+  \titlepage
+\end{frame}
+
+% ------------------------------------------------------------------
+\begin{frame}{Where this sits}
+  \begin{columns}[T]
+    \begin{column}{0.55\textwidth}
+      \begin{itemize}
+        \item \textbf{Previous:} none --- this is the entry point.
+        \item \textbf{This class:} how to turn ``it feels faster'' into a number you can defend.
+        \item \textbf{Next:} Class 02 --- data representation and bit-level tricks.
+        \item Every later class ends in a BenchmarkDotNet lab: the tools of today are used 13 more times.
+      \end{itemize}
+    \end{column}
+    \begin{column}{0.42\textwidth}
+      \small
+      \textbf{Model-course lectures}
+      \begin{itemize}
+        \item MIT 6.172 (F18) L1 \emph{Intro \& Matrix Multiplication}
+        \item MIT 6.172 (F18) L10 \emph{Measurement and Timing}
+        \item CMU 15-213 L15 \emph{Code Optimization} (the CPE metric)
+      \end{itemize}
+    \end{column}
+  \end{columns}
+\end{frame}
+
+\begin{frame}{Learning goals}
+  By the end of this class you can:
+  \begin{enumerate}
+    \item State the performance model: instructions $\times$ CPI $\times$ cycle time, and CPE.
+    \item Apply Amdahl's law to decide whether an optimisation is worth doing.
+    \item Distinguish latency from throughput and name the main sources of timing noise.
+    \item Explain why tiered JIT compilation makes naive \texttt{Stopwatch} loops lie.
+    \item Write, run and read a BenchmarkDotNet benchmark with a baseline, parameters and \texttt{[MemoryDiagnoser]}.
+    \item Report a result as a ratio against a baseline, with its dispersion and the hardware it ran on.
+  \end{enumerate}
+\end{frame}
+
+% ------------------------------------------------------------------
+\begin{frame}{Motivation: performance is a measured quantity}
+  \begin{itemize}
+    \item MIT 6.172 opens with matrix multiplication: the \emph{same} algorithm, rewritten step by step
+          (language, loop order, parallelism, vectorisation), gets faster by orders of magnitude.
+    \item None of those steps changes the big-$O$. They change \textbf{how the work maps onto the machine}.
+    \item This course is about that mapping in C\#: what the JIT emits, how the core executes it,
+          and how the memory system feeds it.
+    \item But first: if you cannot measure it, you cannot claim it.
+  \end{itemize}
+  \keyidea{Every claim in this course is a \textbf{ratio against a baseline}, measured in the same run,
+  on a CPU you name. Absolute nanoseconds from someone else's machine are not evidence.}
+\end{frame}
+
+\begin{frame}{The performance model}
+  \textbf{Iron law} (H\&P 6e, ch.~1):
+  \[
+    T_{\text{CPU}} \;=\; \underbrace{N_{\text{instr}}}_{\text{compiler, algorithm}} \times
+    \underbrace{\text{CPI}}_{\text{microarchitecture}} \times
+    \underbrace{t_{\text{cycle}}}_{1/f}
+  \]
+  \textbf{Cycles per element} (CS:APP 3e, 5.2) for a loop over $n$ elements:
+  \[
+    T(n) \approx K + \text{CPE}\cdot n \qquad\Rightarrow\qquad \text{CPE} = \text{slope of } T(n)
+  \]
+  \begin{itemize}
+    \item $K$: call, setup and loop-exit overhead; CPE: the steady-state cost per element.
+    \item CPE is in \emph{cycles}, so it survives frequency changes better than ns/element.
+    \item Converting: $\text{cycles} = t[\text{ns}] \times f[\text{GHz}]$ --- but $f$ is not constant (turbo, power states).
+  \end{itemize}
+\end{frame}
+
+\begin{frame}{Amdahl's law}
+  \begin{columns}[c]
+    \begin{column}{0.5\textwidth}
+      A fraction $p$ of the run time is sped up by a factor $s$:
+      \[
+        S(s) = \frac{1}{(1-p) + p/s}, \qquad \lim_{s\to\infty} S = \frac{1}{1-p}
+      \]
+      \textbf{Worked example.} $p=0.6$, $s=3$:
+      \[
+        S = \frac{1}{0.4 + 0.2} = \frac{1}{0.6} \approx 1.67
+      \]
+      Even $s=\infty$ gives at most $1/0.4 = 2.5$.
+      \smallskip
+
+      \small Profile first: optimise the part with the large $p$.
+    \end{column}
+    \begin{column}{0.47\textwidth}
+      \begin{tikzpicture}[x=0.28cm,y=0.9cm]
+        \draw[->] (0,0) -- (17,0) node[right] {\footnotesize $s$};
+        \draw[->] (0,0) -- (0,4.4) node[above] {\footnotesize $S$};
+        \foreach \y in {1,2,3,4} \draw (0,\y) -- (-0.3,\y) node[left] {\scriptsize \y};
+        \foreach \x in {4,8,12,16} \draw (\x,0) -- (\x,-0.1) node[below] {\scriptsize \x};
+        \draw[accent,thick,domain=1:16,samples=40] plot (\x,{1/((1-0.9)+0.9/\x)});
+        \draw[ok,thick,domain=1:16,samples=40] plot (\x,{1/((1-0.6)+0.6/\x)});
+        \draw[warn,thick,domain=1:16,samples=40] plot (\x,{1/((1-0.3)+0.3/\x)});
+        \node[accent,right] at (16,{1/(0.1+0.9/16)}) {\scriptsize $p=0.9$};
+        \node[ok,right] at (16,{1/(0.4+0.6/16)}) {\scriptsize $p=0.6$};
+        \node[warn,right] at (16,{1/(0.7+0.3/16)}) {\scriptsize $p=0.3$};
+      \end{tikzpicture}
+    \end{column}
+  \end{columns}
+\end{frame}
+
+\begin{frame}{Latency vs.\ throughput}
+  \begin{itemize}
+    \item \textbf{Latency}: time from start to finish of \emph{one} operation.
+    \item \textbf{Throughput}: operations completed per unit time when many are in flight.
+    \item Pipelined hardware overlaps operations, so throughput $\neq$ 1/latency.
+  \end{itemize}
+  \centering
+  \begin{tikzpicture}[x=0.7cm,y=0.42cm,op/.style={draw,fill=accent!20,minimum height=0.36cm,inner sep=0pt}]
+    \node[left] at (0,0.2) {\scriptsize serial (dependent)};
+    \foreach \i in {0,1,2} \node[op,minimum width=2.1cm,anchor=south west] at ({3*\i},0) {\scriptsize op \i};
+    \node[left] at (0,-1.3) {\scriptsize pipelined (independent)};
+    \foreach \i in {0,...,5} \node[op,fill=ok!25,minimum width=2.1cm,anchor=south west] at (\i,{-1.6-0.95*\i}) {\scriptsize op \i};
+    \draw[->] (0,-6.6) -- (10,-6.6) node[right] {\scriptsize cycles};
+  \end{tikzpicture}
+
+  \small Same latency per op (3 cycles), but the bottom row finishes one op per cycle. Class 04 builds on this.
+\end{frame}
+
+\begin{frame}{Sources of noise}
+  \begin{columns}[T]
+    \begin{column}{0.5\textwidth}
+      \textbf{Hardware}
+      \begin{itemize}\small
+        \item Frequency scaling, turbo, thermal throttling
+        \item SMT sibling sharing the core
+        \item Cache and TLB state left by the previous run
+        \item Code and data alignment (loop crossing a fetch boundary)
+      \end{itemize}
+      \textbf{OS}
+      \begin{itemize}\small
+        \item Interrupts, other processes, power plan
+        \item Thread migration between cores
+      \end{itemize}
+    \end{column}
+    \begin{column}{0.47\textwidth}
+      \textbf{Runtime}
+      \begin{itemize}\small
+        \item JIT tiering: early calls run unoptimised code
+        \item Garbage collections triggered by earlier work
+        \item Dynamic PGO changing code after warm-up
+      \end{itemize}
+      \textbf{Mitigations}
+      \begin{itemize}\small
+        \item Many iterations, warm-up, outlier handling
+        \item High-performance power plan; idle machine; AC power
+        \item Compare within one run; repeat the run
+      \end{itemize}
+    \end{column}
+  \end{columns}
+\end{frame}
+
+\begin{frame}{How .NET runs your code: tiered compilation}
+  \centering
+  \begin{tikzpicture}[
+      box/.style={draw,rounded corners,fill=accent!10,align=center,font=\scriptsize,minimum height=0.95cm,minimum width=3.3cm},
+      arr/.style={-{Stealth},thick}]
+    \node[box] (il) at (0,0) {IL in the assembly};
+    \node[box] (t0) at (4.6,0) {Tier 0: quick JIT, no opts,\\+ PGO instrumentation};
+    \node[box,fill=ok!15] (t1) at (9.8,0) {Tier 1: full opts\\using PGO data};
+    \node[box] (osr) at (4.6,-1.6) {OSR: a hot Tier-0 loop jumps\\into optimised code mid-loop};
+    \node[box,fill=gray!10] (r2r) at (9.8,1.4) {ReadyToRun\\precompiled code};
+    \draw[arr] (il) -- (t0);
+    \draw[arr] (t0) -- node[above,font=\tiny]{call count} node[below,font=\tiny]{threshold} (t1);
+    \draw[arr] (t0) -- (osr);
+    \draw[arr] (r2r) -- node[right,font=\tiny]{hot} (t1);
+  \end{tikzpicture}
+  \begin{itemize}\small
+    \item Defaults in current .NET: tiered compilation on, OSR for loops (since .NET 7), Dynamic PGO on (since .NET 8).
+    \item The first calls you time run \textbf{Tier-0} code. The code you ship in steady state is \textbf{Tier 1}.
+    \item Knobs for experiments: \texttt{DOTNET\_TieredCompilation=0}, \texttt{DOTNET\_TieredPGO=0}, \texttt{DOTNET\_ReadyToRun=0}.
+  \end{itemize}
+\end{frame}
+
+\begin{frame}[fragile]{Why \texttt{Stopwatch} loops lie}
+\begin{lstlisting}
+var data = new int[1_000_000];
+var sw = Stopwatch.StartNew();
+for (int r = 0; r < 100; r++)
+    Sum(data);                       // (1) result discarded
+sw.Stop();
+Console.WriteLine(sw.Elapsed / 100); // (2) one number, no dispersion
+\end{lstlisting}
+  \begin{enumerate}\small
+    \item \textbf{Dead code}: an unused result invites the optimiser to drop work (after inlining).
+    \item \textbf{One sample}: no variance, no confidence interval, no outlier check.
+    \item \textbf{Tier mix}: early repetitions run Tier-0 code; you average two different programs.
+    \item \textbf{Debug build or debugger attached}: optimisations off; numbers meaningless.
+    \item \textbf{Cold state}: first touch of \texttt{data} pays page faults and cache misses.
+    \item \textbf{No baseline}: ``12 ms'' says nothing until compared with an alternative in the same run.
+  \end{enumerate}
+\end{frame}
+
+\begin{frame}{What BenchmarkDotNet does for you}
+  \centering
+  \begin{tikzpicture}[node distance=0.35cm,
+      st/.style={draw,rounded corners,fill=accent!12,font=\scriptsize,align=center,minimum height=0.8cm,text width=1.65cm},
+      arr/.style={-{Stealth},thick}]
+    \node[st] (b) {Build Release\\separate process};
+    \node[st,right=of b] (p) {Pilot\\pick invocations per iteration};
+    \node[st,right=of p] (o) {Overhead\\measure empty\\method};
+    \node[st,right=of o] (w) {Warm-up\\reach steady tier};
+    \node[st,right=of w,fill=ok!15] (a) {Actual\\workload\\iterations};
+    \node[st,right=of a] (s) {Statistics\\outliers, CI,\\summary};
+    \foreach \x/\y in {b/p,p/o,o/w,w/a,a/s} \draw[arr] (\x) -- (\y);
+  \end{tikzpicture}
+  \begin{itemize}\small
+    \item Runs each benchmark in its own process, many iterations, subtracts the measured call overhead.
+    \item Consumes the return value of each \texttt{[Benchmark]} method, so returning the result defeats dead-code elimination.
+    \item Prints the environment (CPU, OS, runtime, JIT) at the top of the report: keep it with your results.
+    \item Diagnosers add data: \texttt{[MemoryDiagnoser]} (allocations, GCs), \texttt{[DisassemblyDiagnoser]} (machine code),
+          \texttt{[HardwareCounters]} (PMU events; Windows, admin).
+  \end{itemize}
+\end{frame}
+
+\begin{frame}[fragile]{A first benchmark}
+\begin{lstlisting}
+[MemoryDiagnoser]
+public class SumBench
+{
+    [Params(1_024, 1_048_576)] public int N;     // elements
+    private int[] _data = default!;
+
+    [GlobalSetup] public void Setup()
+    {
+        var rng = new Random(42);                  // fixed seed: same data every run
+        _data = new int[N];
+        for (int i = 0; i < N; i++) _data[i] = rng.Next(0, 10);
+    }
+
+    [Benchmark(Baseline = true)]
+    public int ForLoop() { int s = 0; for (int i = 0; i < _data.Length; i++) s += _data[i]; return s; }
+
+    [Benchmark] public int Linq() => _data.Sum();    // checked arithmetic inside
+}
+// Program.cs:  BenchmarkSwitcher.FromAssembly(typeof(SumBench).Assembly).Run(args);
+\end{lstlisting}
+  \small Run: \texttt{dotnet run -c Release -- --filter "*SumBench*"}
+\end{frame}
+
+\begin{frame}{Reading the summary table}
+  \centering\small
+  \begin{tabular}{llccccc}
+    \toprule
+    Method & N & Mean & Error & StdDev & Ratio & Allocated \\
+    \midrule
+    ForLoop & 1024 & \emph{yours} & \emph{yours} & \emph{yours} & 1.00 & \emph{yours} \\
+    Linq    & 1024 & \emph{yours} & \emph{yours} & \emph{yours} & \emph{yours} & \emph{yours} \\
+    \bottomrule
+  \end{tabular}
+  \begin{itemize}\small
+    \item \textbf{Mean}: arithmetic mean of the workload iterations (per operation).
+    \item \textbf{Error}: half-width of the 99.9\% confidence interval of the mean.
+    \item \textbf{StdDev}: dispersion between iterations; \textbf{Median} is shown when the distribution is skewed.
+    \item \textbf{Ratio}: mean relative to the \texttt{Baseline = true} method \emph{in the same run} --- the number you report.
+    \item \textbf{Allocated}: managed bytes allocated per operation (from \texttt{[MemoryDiagnoser]}).
+    \item Warnings (bimodal, outliers removed) are part of the result: read them.
+  \end{itemize}
+\end{frame}
+
+\begin{frame}{Enough statistics to not fool yourself}
+  \begin{itemize}
+    \item Coefficient of variation: $\text{CV} = \sigma/\mu$. Lab target: run-to-run CV below 3\%.
+    \item Two means differ meaningfully only if their confidence intervals are clearly apart.
+    \item Mean vs.\ median: GC pauses and interrupts create a long right tail; the median resists it.
+    \item Multimodal results (two clusters) usually mean two code versions or two memory placements:
+          investigate, do not average.
+    \item Ratio of a change to its baseline is more stable across runs than either absolute time.
+  \end{itemize}
+  \pitfall{Comparing a number from today's run with one from last week's run on a laptop that was on battery.
+  Re-run the baseline every time.}
+\end{frame}
+
+\begin{frame}{Worked example: what shape should ns/element have?}
+  \begin{columns}[c]
+    \begin{column}{0.5\textwidth}
+      \begin{tikzpicture}[x=0.75cm,y=1cm]
+        \draw[->] (0,0) -- (7,0) node[below left] {\scriptsize working set (log)};
+        \draw[->] (0,0) -- (0,3) node[above] {\scriptsize ns/element};
+        \draw[accent,very thick] (0.2,0.5) -- (1.5,0.5) to[out=0,in=180] (2.1,0.9) -- (3.2,0.9)
+             to[out=0,in=180] (3.8,1.4) -- (4.8,1.4) to[out=0,in=180] (5.5,2.4) -- (6.8,2.4);
+        \node[font=\tiny] at (0.85,0.25) {L1};
+        \node[font=\tiny] at (2.65,0.65) {L2};
+        \node[font=\tiny] at (4.3,1.15) {L3};
+        \node[font=\tiny] at (6.1,2.15) {DRAM};
+      \end{tikzpicture}
+
+      {\scriptsize Schematic only, not data.}
+    \end{column}
+    \begin{column}{0.47\textwidth}
+      \small
+      \begin{itemize}
+        \item Sum an \texttt{int[]} from 4 KB to 1 GB.
+        \item Same instructions per element at every size.
+        \item Expect \textbf{plateaus} while the array fits a cache level, and \textbf{knees} where it stops fitting.
+        \item Match the knees to the cache sizes of \emph{your} CPU (spec sheet, CPU-Z, \texttt{lscpu}).
+        \item This is the lab, and Class 06 explains the plateaus.
+      \end{itemize}
+    \end{column}
+  \end{columns}
+\end{frame}
+
+\begin{frame}[fragile]{Controlling the runtime from a benchmark}
+\begin{lstlisting}
+var config = DefaultConfig.Instance
+    .AddJob(Job.Default.WithId("default"))
+    .AddJob(Job.Default.WithId("no-PGO")
+        .WithEnvironmentVariables(new EnvironmentVariable("DOTNET_TieredPGO", "0")))
+    .AddJob(Job.Default.WithId("no-tiering")
+        .WithEnvironmentVariables(new EnvironmentVariable("DOTNET_TieredCompilation", "0")));
+
+BenchmarkSwitcher.FromAssembly(typeof(Program).Assembly).Run(args, config);
+\end{lstlisting}
+  \begin{itemize}\small
+    \item Each job is a separate process with its own environment: a clean A/B of a runtime setting.
+    \item With several jobs, put the baseline on the method and compare ratios per job.
+    \item Use this in Class 03 (PGO and devirtualisation) and whenever you suspect the JIT tier.
+  \end{itemize}
+\end{frame}
+
+\begin{frame}{Record the environment}
+  \begin{itemize}
+    \item \textbf{CPU model} and core type (P-core / E-core on hybrid chips), cache sizes.
+    \item OS, power plan / governor, AC power, background load.
+    \item .NET SDK and runtime version, JIT flags, Release configuration.
+    \item BenchmarkDotNet version and job settings.
+    \item Keep the full BenchmarkDotNet report (\texttt{BenchmarkDotNet.Artifacts/results}) with your notes.
+  \end{itemize}
+  \keyidea{A result without the hardware it ran on cannot be reproduced, and in this course
+  most results depend on cache sizes, pipeline width and predictor quality.}
+\end{frame}
+
+\begin{frame}{Pitfalls}
+  \begin{itemize}
+    \item Measuring a Debug build, or with a debugger attached.
+    \item Returning nothing: the work may be optimised away. Return or consume the result.
+    \item Constant inputs that let the JIT fold the computation; use \texttt{[Params]} or setup data.
+    \item Doing setup (allocating, filling arrays) inside the \texttt{[Benchmark]} method.
+    \item Operations so short that the measurement overhead dominates; batch them.
+    \item Trusting a single run; ignoring BenchmarkDotNet's warnings.
+    \item Reporting absolute ns instead of a ratio, or omitting the CPU.
+  \end{itemize}
+\end{frame}
+
+\begin{frame}{Lab brief}
+  \labbox{\textbf{Labs/lab-01-measurement/}\\[2pt]
+  Benchmark summing an \texttt{int[]} across sizes from 4 KB to 1 GB with BenchmarkDotNet
+  (\texttt{[Params]} over sizes, \texttt{[MemoryDiagnoser]}). Plot ns/element against size (log scale).
+  \begin{itemize}\small
+    \item \textbf{Target}: run-to-run CV $<3\%$; L1/L2/L3/DRAM knees identified and matched to your CPU's published cache sizes.
+    \item Record the CPU model and all environment data from the report header.
+    \item Also time the same loop with a naive \texttt{Stopwatch} loop and explain the differences.
+  \end{itemize}}
+  \small Do not predict numbers here: measure them on your machine.
+\end{frame}
+
+\begin{frame}{Readings}
+  \begin{itemize}\small
+    \reading{CS:APP 3e (Bryant \& O'Hallaron), 1.9 \emph{Important Themes} (Amdahl's law)}{core}
+    \reading{CS:APP 3e, 5.2 \emph{Expressing Program Performance} (CPE)}{core}
+    \reading{H\&P, CA:AQA 6e, ch.~1 \emph{Fundamentals of Quantitative Design and Analysis}}{model}
+    \reading{Watson, \emph{Writing High-Performance .NET Code} 2e, ch.~1 \emph{Performance Measurement and Tools}}{.NET}
+    \reading{Alls, \emph{High-Performance Programming in C\# and .NET}, ch.~5 \emph{Application Profiling and Tracing}}{.NET}
+    \reading{BenchmarkDotNet docs: \url{https://benchmarkdotnet.org/articles/overview.html}}{tool}
+    \reading{Akinshin, \emph{Pro .NET Benchmarking} (not in \texttt{Livros/}; see missing books)}{optional}
+  \end{itemize}
+\end{frame}
+
+\begin{frame}{Self-check questions}
+  \begin{enumerate}
+    \item A routine is 70\% of run time and you make it 5$\times$ faster. What is the overall speedup? What is the ceiling?
+    \item Why is CPE more robust than ns/element when comparing two runs?
+    \item Name three reasons why the first 30 calls to a method are not representative.
+    \item What does the \emph{Error} column of BenchmarkDotNet mean, exactly?
+    \item Why should a \texttt{[Benchmark]} method return its result?
+    \item Your results show two clusters of times. List two hypotheses and how to test each.
+    \item Why is a ratio against a baseline in the same run better than an absolute time?
+  \end{enumerate}
+\end{frame}
+
+\begin{frame}{Summary}
+  \begin{itemize}
+    \item Time = instructions $\times$ CPI $\times$ cycle time; loops are characterised by CPE.
+    \item Amdahl's law bounds the payoff: optimise the part that dominates.
+    \item Latency and throughput are different; pipelined hardware makes them diverge.
+    \item Tiered JIT, PGO, GC, frequency scaling and caches all perturb timings.
+    \item BenchmarkDotNet handles warm-up, overhead, statistics and isolation; diagnosers add allocations and disassembly.
+    \item Report: ratio vs.\ baseline, dispersion, CPU model. Never a lone number.
+  \end{itemize}
+\end{frame}
+
+\end{document}

@@ -1,0 +1,48 @@
+% Shared Beamer preamble for the study-project class slides.
+% Compile with pdflatex (twice). lmodern + cmap keep the PDF text copyable:
+% verify with `pdffonts <file>.pdf` -> every font Type 1, uni = yes.
+\usepackage[T1]{fontenc}
+\usepackage{lmodern}
+\usepackage{cmap}
+\usepackage[utf8]{inputenc}
+\usepackage{amsmath,amssymb,mathtools}
+\usepackage{booktabs}
+\usepackage{xcolor}
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta,positioning,shapes.geometric,calc,fit,decorations.pathreplacing}
+\usepackage{listings}
+\usepackage{hyperref}
+
+\usetheme{default}
+\usecolortheme{default}
+\setbeamertemplate{navigation symbols}{}
+\setbeamertemplate{footline}[frame number]
+\definecolor{accent}{RGB}{31,78,121}
+\definecolor{warn}{RGB}{176,58,46}
+\definecolor{ok}{RGB}{30,120,60}
+\setbeamercolor{frametitle}{fg=accent}
+\setbeamercolor{title}{fg=accent}
+\setbeamercolor{structure}{fg=accent}
+\setbeamerfont{frametitle}{series=\bfseries}
+
+\lstset{
+  basicstyle=\ttfamily\scriptsize,
+  keywordstyle=\color{accent}\bfseries,
+  commentstyle=\color{gray}\itshape,
+  stringstyle=\color{ok},
+  columns=fullflexible,
+  keepspaces=true,
+  breaklines=true,
+  frame=single,
+  rulecolor=\color{gray!40},
+  showstringspaces=false,
+  upquote=true,
+  literate={-}{-}1
+}
+
+% \reading{Book, ch. X}{pages} -- one line in the Readings frame
+\newcommand{\reading}[2]{\item #1 \hfill {\footnotesize #2}}
+% boxes
+\newcommand{\keyidea}[1]{\begin{block}{Key idea}#1\end{block}}
+\newcommand{\pitfall}[1]{\begin{alertblock}{Pitfall}#1\end{alertblock}}
+\newcommand{\labbox}[1]{\begin{exampleblock}{Lab}#1\end{exampleblock}}

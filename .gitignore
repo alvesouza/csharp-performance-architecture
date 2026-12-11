@@ -1,0 +1,40 @@
+# secrets
+.env
+.env.*
+!.env.example
+# copyrighted material stays local
+Livros/
+NotebookLM/sources/
+# video render output; scene scripts and companion.html stay versioned
+Videos/*/media*/
+Videos/*/audio/
+Videos/*/build/
+Videos/**/*.mp4
+Videos/*/*.log
+# tool output and caches
+graphify-out/
+__pycache__/
+.venv/
+.ipynb_checkpoints/
+# build output (labs)
+bin/
+obj/
+build/
+out/
+*.o
+*.obj
+*.exe
+*.pdb
+BenchmarkDotNet.Artifacts/
+.vs/
+# LaTeX build files
+*.aux
+*.log
+*.nav
+*.out
+*.snm
+*.toc
+*.vrb
+*.synctex.gz
+*.fls
+*.fdb_latexmk

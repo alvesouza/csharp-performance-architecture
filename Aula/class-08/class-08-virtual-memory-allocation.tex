@@ -1,0 +1,489 @@
+\documentclass[aspectratio=169,11pt]{beamer}
+\input{../_preamble.tex}
+\title{Class 08 --- Virtual Memory, Allocators and Allocation-Free C\#}
+\subtitle{High-Performance C\# through Computer Architecture}
+\author{Self-study course}
+\date{}
+\lstset{language=[Sharp]C,morekeywords={var,async,await,ref,readonly,stackalloc,nint,nuint,unmanaged,record,init,scoped,when,is,not}}
+\newcommand{\cs}[1]{\texttt{#1}}
+
+\begin{document}
+
+\frame{\titlepage}
+
+% ---------------------------------------------------------------
+\begin{frame}{Where this sits}
+\begin{itemize}
+  \item \textbf{Previous:} Class 07 --- data-oriented layout and value types (what an object costs in bytes).
+  \item \textbf{This class:} where those bytes come from --- pages, the TLB, allocators --- and how to write hot paths that allocate nothing.
+  \item \textbf{Next:} Class 09 --- garbage collector internals and tuning (what happens to the bytes you did allocate).
+\end{itemize}
+\medskip
+\textbf{Model-course mapping}
+\begin{itemize}
+  \item CMU 15-213 L11--12 \emph{Virtual Memory: Concepts / Details}; L13--14 \emph{Dynamic Memory Allocation: Basic / Advanced}; malloclab.
+  \item Cornell CS 3410 wk 3 (Heap \& Allocation), wk 12 (Virtual Memory 1--2).
+  \item MIT 6.172 L11 \emph{Storage Allocation}, L12 \emph{Parallel Storage Allocation}; Harvard CS 61 Malloc pset.
+\end{itemize}
+\end{frame}
+
+% ---------------------------------------------------------------
+\begin{frame}{Learning goals}
+By the end of this class you can:
+\begin{enumerate}
+  \item Trace a virtual address through a 4-level x86-64 page table and explain what the TLB caches.
+  \item Distinguish reserved, committed and resident memory, and say when a page fault happens.
+  \item Explain free-list allocators (fits, coalescing, fragmentation) and why a bump allocator is faster.
+  \item Describe the .NET allocation context and why ``allocation is cheap'' is only half the story.
+  \item Pick the right allocation-free tool: \cs{Span<T>}, \cs{stackalloc}, \cs{ArrayPool<T>}, \cs{Memory<T>}, \cs{ObjectPool<T>}, \cs{string.Create}, UTF-8 literals, \cs{SearchValues}.
+  \item Prove the result with \cs{[MemoryDiagnoser]}: bytes allocated per operation, as a ratio vs.\ a baseline.
+\end{enumerate}
+\end{frame}
+
+% ---------------------------------------------------------------
+\begin{frame}{Motivation: the three costs of one \texttt{new}}
+\begin{columns}[T]
+\begin{column}{0.55\textwidth}
+\begin{enumerate}
+  \item \textbf{Allocate.} In .NET usually a pointer bump --- cheap.
+  \item \textbf{Touch.} Fresh memory is not in cache; new pages may not even be mapped yet (page fault, zero-fill, TLB miss).
+  \item \textbf{Reclaim.} Every byte allocated brings the next GC closer; survivors are copied (Class 09).
+\end{enumerate}
+\medskip
+Allocation-free hot paths remove costs 2 and 3 from the loop, not just cost 1.
+\end{column}
+\begin{column}{0.42\textwidth}
+\keyidea{Measure \emph{bytes allocated per operation} first (\cs{[MemoryDiagnoser]}). Time follows bytes far more often than the reverse --- but confirm it in the lab, on your CPU.}
+\end{column}
+\end{columns}
+\end{frame}
+
+% ---------------------------------------------------------------
+\begin{frame}{Virtual memory: every process sees its own address space}
+\centering
+\begin{tikzpicture}[font=\scriptsize, page/.style={draw,minimum width=1.6cm,minimum height=0.45cm}]
+  \node[font=\footnotesize\bfseries] at (0,2.7) {Virtual pages (process A)};
+  \foreach \i/\l in {0/VP 0,1/VP 1,2/VP 2,3/VP 3,4/VP 4} \node[page,fill=accent!10] (v\i) at (0,2.1-\i*0.5) {\l};
+  \node[font=\footnotesize\bfseries] at (4.2,2.7) {Page table};
+  \foreach \i/\l in {0/{valid, PP 2},1/{not mapped},2/{valid, PP 0},3/{on disk},4/{valid, PP 3}} \node[draw,minimum width=2.4cm,minimum height=0.45cm] (t\i) at (4.2,2.1-\i*0.5) {\l};
+  \node[font=\footnotesize\bfseries] at (8.6,2.7) {Physical pages (DRAM)};
+  \foreach \i/\l in {0/PP 0,1/PP 1,2/PP 2,3/PP 3} \node[page,fill=ok!10] (p\i) at (8.6,2.1-\i*0.5) {\l};
+  \foreach \i in {0,...,4} \draw[-{Stealth}] (v\i.east) -- (t\i.west);
+  \draw[-{Stealth},accent] (t0.east) -- (p2.west);
+  \draw[-{Stealth},accent] (t2.east) -- (p0.west);
+  \draw[-{Stealth},accent] (t4.east) -- (p3.west);
+  \node[draw,dashed,minimum width=2.2cm] (disk) at (8.6,-1.0) {swap / file};
+  \draw[-{Stealth},warn,dashed] (t3.east) -- (disk.west);
+\end{tikzpicture}
+
+\medskip
+\begin{itemize}\small
+  \item Unit of mapping: the \textbf{page} (4 KiB on x86-64 and most Arm64 setups; ``large'' pages of 2 MiB exist).
+  \item Touching an unmapped or on-disk page traps to the OS: a \textbf{page fault}.
+\end{itemize}
+\end{frame}
+
+% ---------------------------------------------------------------
+\begin{frame}{Address translation on x86-64 (4-level paging)}
+\centering
+\begin{tikzpicture}[font=\scriptsize]
+  \foreach \x/\w/\l/\c in {0/1.9/{PML4 idx (9)}/accent!15,1.9/1.9/{PDPT idx (9)}/accent!15,3.8/1.9/{PD idx (9)}/accent!15,5.7/1.9/{PT idx (9)}/accent!15,7.6/2.4/{page offset (12)}/ok!15}
+    \node[draw,fill=\c,minimum width=\w cm,minimum height=0.55cm,anchor=west] at (\x,0) {\l};
+  \node[anchor=east] at (0,0) {48-bit VA:};
+  \draw[decorate,decoration={brace,mirror,amplitude=4pt}] (0,-0.4) -- (7.6,-0.4) node[midway,below=4pt] {virtual page number (36 bits) $\to$ 4 table lookups};
+  \draw[decorate,decoration={brace,mirror,amplitude=4pt}] (7.6,-0.4) -- (10,-0.4) node[midway,below=4pt] {copied unchanged};
+\end{tikzpicture}
+
+\medskip
+\begin{itemize}\small
+  \item Page size $2^{12}=4096$ B; each table holds $2^{9}=512$ entries of 8 B, i.e.\ one 4 KiB page.
+  \item A full walk is up to \textbf{4 dependent memory reads} before the data read itself.
+  \item CR3 points at the top table; switching process = switching CR3 (and losing TLB contents unless tagged).
+  \item Physical address $=$ physical page number from the last level $\Vert$ the 12-bit offset.
+\end{itemize}
+\keyidea{Translation is a pointer chase. Hardware hides it with a cache of translations: the TLB.}
+\end{frame}
+
+% ---------------------------------------------------------------
+\begin{frame}{The TLB and TLB reach}
+\begin{columns}[T]
+\begin{column}{0.5\textwidth}
+\centering
+\begin{tikzpicture}[font=\scriptsize,box/.style={draw,rounded corners,minimum width=1.7cm,minimum height=0.6cm}]
+  \node[box,fill=accent!10] (cpu) at (0,0) {CPU (VA)};
+  \node[box,fill=ok!15] (tlb) at (0,-1.3) {TLB};
+  \node[box] (walk) at (2.6,-1.3) {page walk};
+  \node[box,fill=gray!10] (mem) at (0,-2.6) {L1 / L2 / L3 / DRAM};
+  \draw[-{Stealth}] (cpu) -- (tlb);
+  \draw[-{Stealth}] (tlb) -- node[left] {hit: PA} (mem);
+  \draw[-{Stealth},warn] (tlb) -- node[above] {miss} (walk);
+  \draw[-{Stealth},warn] (walk) |- (mem);
+\end{tikzpicture}
+\end{column}
+\begin{column}{0.48\textwidth}
+\small
+\[
+  \text{TLB reach} = \text{entries} \times \text{page size}
+\]
+\begin{itemize}
+  \item Working set $>$ reach $\Rightarrow$ random accesses pay a walk (the walk itself may hit in cache).
+  \item Large pages raise reach by $512\times$ per entry ($2\,\text{MiB}/4\,\text{KiB}$).
+  \item Look up your core's TLB sizes (Fog, \emph{microarchitecture}); do not assume.
+\end{itemize}
+\end{column}
+\end{columns}
+\medskip
+\pitfall{Pointer-rich object graphs spread over a big heap scatter accesses across pages: cache misses \emph{and} TLB misses. Dense arrays of structs (Class 07) help both.}
+\end{frame}
+
+% ---------------------------------------------------------------
+\begin{frame}{Reserve, commit, resident: three different numbers}
+\begin{itemize}\small
+  \item \textbf{Reserve}: claim a range of addresses, no backing (Windows \cs{VirtualAlloc(MEM\_RESERVE)}; Linux \cs{mmap(PROT\_NONE)}).
+  \item \textbf{Commit}: promise backing store (RAM or page file) for part of the range (\cs{MEM\_COMMIT}; Linux overcommits).
+  \item \textbf{Resident}: physically in RAM now. Pages become resident on \emph{first touch}: fault $\to$ OS zero-fills a frame $\to$ maps it.
+  \item The .NET GC reserves a large virtual range up front and commits memory as the heap grows (regions since .NET 7; Kokosa ch.~5).
+\end{itemize}
+\begin{center}
+\begin{tikzpicture}[font=\scriptsize]
+  \draw[fill=ok!30] (0,0) rectangle (3.6,0.5); \node at (1.8,0.25) {committed + resident};
+  \draw[fill=accent!20] (3.6,0) rectangle (7.2,0.5); \node at (5.4,0.25) {committed, untouched};
+  \draw[fill=gray!10] (7.2,0) rectangle (12,0.5); \node at (9.6,0.25) {reserved only (addresses)};
+\end{tikzpicture}
+\end{center}
+\pitfall{``Virtual size'', ``private bytes / commit'' and ``working set'' answer different questions. A large virtual size from the GC's reservation is normal; watch committed and working set.}
+\end{frame}
+
+% ---------------------------------------------------------------
+\begin{frame}{How \texttt{malloc} works: free lists and fragmentation}
+\centering
+\begin{tikzpicture}[font=\scriptsize,blk/.style={draw,minimum height=0.6cm,inner sep=1pt}]
+  \foreach \x/\w/\t/\c in {0/0.4/h/gray!30, 0.4/1.8/{used 32}/accent!20, 2.2/0.4/h/gray!30, 2.6/1.6/{free 24}/white, 4.2/0.4/h/gray!30, 4.6/2.4/{used 48}/accent!20, 7.0/0.4/h/gray!30, 7.4/1.4/{free 16}/white, 8.8/0.4/h/gray!30, 9.2/1.8/{used 32}/accent!20}
+    \node[blk,minimum width=\w cm,fill=\c,anchor=west] at (\x,0) {\t};
+  \coordinate (f1) at (3.4,0.3); \coordinate (f2) at (8.1,0.3);
+  \draw[-{Stealth},warn,thick] (f1) to[bend left=25] node[above] {explicit free list} (f2);
+  \node[align=center] at (3.4,-0.9) {header (h): size + allocated bit\\(boundary tags allow coalescing)};
+\end{tikzpicture}
+
+\medskip
+\begin{itemize}\small
+  \item \textbf{Placement}: first fit, next fit, best fit; \textbf{segregated lists} by size class (CS:APP 9.9).
+  \item \textbf{Free}: mark block free, \textbf{coalesce} with free neighbours.
+  \item \textbf{Internal fragmentation}: padding inside a block. \textbf{External}: enough free bytes in total, no single block big enough.
+  \item A free-list search touches headers scattered across memory; a size-class lookup is better; a \textbf{bump} is best.
+\end{itemize}
+\end{frame}
+
+% ---------------------------------------------------------------
+\begin{frame}{The .NET allocation context: a bump allocator per thread}
+\centering
+\begin{tikzpicture}[font=\scriptsize]
+  \draw[fill=gray!15] (0,0) rectangle (12,0.7); \node at (11,0.35) {free};
+  \draw[fill=accent!25] (0,0) rectangle (3.5,0.7); \node at (1.75,0.35) {older objects};
+  \draw[fill=accent!40] (3.5,0) rectangle (4.8,0.7); \node at (4.15,0.35) {T1 new};
+  \draw[fill=ok!20] (4.8,0) rectangle (7.5,0.7); \node at (6.15,0.35) {T1: zeroed, unused};
+  \draw[fill=warn!15] (7.5,0) rectangle (10,0.7); \node at (8.75,0.35) {T2 context};
+  \draw[-{Stealth},thick] (4.8,1.3) node[above] {\cs{alloc\_ptr}} -- (4.8,0.7);
+  \draw[-{Stealth},thick] (7.5,1.3) node[above] {\cs{alloc\_limit}} -- (7.5,0.7);
+  \node[anchor=west] at (0,-0.4) {gen0 memory};
+\end{tikzpicture}
+
+\medskip
+\begin{columns}[T]
+\begin{column}{0.48\textwidth}\small
+\textbf{Fast path} (JIT helper):
+\[
+  p \gets \text{alloc\_ptr};\quad \text{alloc\_ptr} \gets p + \text{size}
+\]
+if $\text{alloc\_ptr} \le \text{alloc\_limit}$: write the method-table pointer, return $p$.
+\end{column}
+\begin{column}{0.48\textwidth}\small
+\textbf{Slow path}: the context is exhausted $\to$ grab a new chunk (the allocation quantum), possibly trigger a gen0 GC. Objects $\geq 85{,}000$ B go to the LOH instead (Class 09).
+\end{column}
+\end{columns}
+\keyidea{No search, no lock, memory pre-zeroed: \texttt{new} is cheap. The bill arrives later as GC work and as cache lines filled with short-lived garbage.}
+\end{frame}
+
+% ---------------------------------------------------------------
+\begin{frame}{The allocation-free toolbox}
+\small
+\begin{tabular}{@{}p{0.34\textwidth}p{0.30\textwidth}p{0.28\textwidth}@{}}
+\toprule
+Need & Tool & Memory lives \\
+\midrule
+View a slice, no copy & \cs{Span<T>}, \cs{ReadOnlySpan<T>} & wherever the source is \\
+Small temporary buffer & \cs{stackalloc} into \cs{Span<T>} & current stack frame \\
+Large temporary buffer & \cs{ArrayPool<T>.Shared} & pooled managed arrays \\
+Buffer that crosses \cs{await} & \cs{Memory<T>}, \cs{MemoryPool<T>} & heap (pooled) \\
+Reusable heavy objects & \cs{ObjectPool<T>} & heap (pooled) \\
+Build a string exactly once & \cs{string.Create}, \cs{TryFormat} & the final string only \\
+Constant byte sequences & UTF-8 literals \cs{"GET"u8} & static data, no allocation \\
+Find any of a set & \cs{SearchValues<T>} & built once, static \\
+\bottomrule
+\end{tabular}
+\medskip
+
+Rule of thumb: \emph{stack for small and short, pool for large or long, heap only for what outlives the call.}
+\end{frame}
+
+% ---------------------------------------------------------------
+\begin{frame}[fragile]{\texttt{Span<T>}: a (reference, length) pair}
+\begin{columns}[T]
+\begin{column}{0.53\textwidth}
+\begin{lstlisting}
+int[] data = GetData();
+// a view of data[10..110], no copy
+Span<int> middle = data.AsSpan(10, 100);
+middle.Fill(0);       // writes into data
+
+ReadOnlySpan<char> line = "id=42;name=ada";
+int eq = line.IndexOf('=');
+int semi = line.IndexOf(';');
+// parse the digits in place, no substring
+int id = int.Parse(line[(eq + 1)..semi]);
+
+Span<byte> tmp = stackalloc byte[64];
+\end{lstlisting}
+\end{column}
+\begin{column}{0.44\textwidth}\small
+\begin{itemize}
+  \item \cs{Span<T>} is a \cs{ref struct}: it may point into the stack, so the compiler keeps it \textbf{on the stack}.
+  \item It cannot be a field of a class, be boxed, be captured by a lambda, or live across \cs{await} / \cs{yield}.
+  \item Indexing is bounds-checked; the JIT removes the check in canonical loops (Class 04).
+  \item Need it on the heap or across \cs{await}? Use \cs{Memory<T>}.
+\end{itemize}
+\end{column}
+\end{columns}
+\end{frame}
+
+% ---------------------------------------------------------------
+\begin{frame}[fragile]{\texttt{stackalloc} with a pooled fallback}
+\begin{columns}[T]
+\begin{column}{0.6\textwidth}
+\begin{lstlisting}
+static string FormatKey(int id, ReadOnlySpan<char> name)
+{
+    int len = 11 + 1 + name.Length; // digits+':'+name
+    char[]? rented = null;
+    Span<char> buf = len <= 256
+        ? stackalloc char[256]
+        : (rented = ArrayPool<char>.Shared.Rent(len));
+    try {
+        id.TryFormat(buf, out int w);
+        buf[w++] = ':';
+        name.CopyTo(buf[w..]);
+        return new string(buf[..(w + name.Length)]);
+    }
+    finally {
+        if (rented != null)
+            ArrayPool<char>.Shared.Return(rented);
+    }
+}
+\end{lstlisting}
+\end{column}
+\begin{column}{0.38\textwidth}\small
+\begin{itemize}
+  \item Only allocation: the result string.
+  \item \cs{stackalloc} size is a \textbf{constant} small bound; stack overflow kills the process (it cannot be caught).
+  \item Never \cs{stackalloc} inside a loop: the frame grows each iteration.
+  \item The rented array may be \emph{longer} than asked: always slice.
+\end{itemize}
+\end{column}
+\end{columns}
+\end{frame}
+
+% ---------------------------------------------------------------
+\begin{frame}[fragile]{\texttt{ArrayPool<T>}: rent, slice, return}
+\begin{columns}[T]
+\begin{column}{0.55\textwidth}
+\begin{lstlisting}
+var pool = ArrayPool<byte>.Shared;
+byte[] buf = pool.Rent(64 * 1024); // maybe longer
+try
+{
+    int n = stream.Read(buf, 0, buf.Length);
+    Process(buf.AsSpan(0, n));   // valid part only
+}
+finally
+{
+    pool.Return(buf, clearArray: false);
+    // buf must not be used after this line
+}
+\end{lstlisting}
+\end{column}
+\begin{column}{0.42\textwidth}\small
+\begin{itemize}
+  \item \cs{Shared} keeps per-core / per-thread buckets by power-of-two size: rent and return are cheap and do not lock globally.
+  \item The array is \textbf{not zeroed}: it may hold a previous renter's data. Pass \cs{clearArray: true} if it held secrets.
+  \item Forgetting \cs{Return} is not a leak --- the GC collects it --- but you lose the benefit.
+\end{itemize}
+\end{column}
+\end{columns}
+\pitfall{Use after return: another renter now owns that array. This bug corrupts data silently and only under load. Keep rent/return in one method with \texttt{try/finally}.}
+\end{frame}
+
+% ---------------------------------------------------------------
+\begin{frame}[fragile]{Across \texttt{await}: \texttt{Memory<T>} and \texttt{MemoryPool<T>}}
+\begin{lstlisting}
+static async Task<long> CountLinesAsync(Stream stream)
+{
+    using IMemoryOwner<byte> owner = MemoryPool<byte>.Shared.Rent(64 * 1024);
+    Memory<byte> buf = owner.Memory;              // a heap-safe handle
+    long lines = 0;
+    int n;
+    while ((n = await stream.ReadAsync(buf)) > 0)
+        lines += buf.Span[..n].Count((byte)'\n'); // Span only between awaits
+    return lines;
+}
+\end{lstlisting}
+\begin{itemize}\small
+  \item \cs{Memory<T>} can be stored in fields and survive \cs{await}; get a \cs{.Span} for the synchronous work in between.
+  \item \cs{IMemoryOwner<T>} makes ownership explicit: whoever disposes it returns the buffer.
+  \item Heavy reusable objects (e.g.\ \cs{StringBuilder}): \cs{Microsoft.Extensions.ObjectPool} --- \cs{pool.Get()} / \cs{pool.Return(obj)}.
+\end{itemize}
+\end{frame}
+
+% ---------------------------------------------------------------
+\begin{frame}[fragile]{Worked example: a log-line parser (baseline)}
+Input lines like \cs{2026-12-11T10:15:02Z,GET,/api/items,200,1532}. Task: total bytes (field 4) of responses with status 200.
+\begin{lstlisting}
+static long TotalBytesBaseline(string[] lines)
+{
+    long total = 0;
+    foreach (string line in lines)
+    {
+        string[] f = line.Split(',');   // 1 array + 5 strings per line
+        if (int.Parse(f[3]) == 200)
+            total += long.Parse(f[4]);
+    }
+    return total;
+}
+\end{lstlisting}
+\begin{itemize}\small
+  \item Per line: one \cs{string[]} plus one string per field, all dead a few instructions later.
+  \item Predict the bytes per line from the field lengths (string header + 2 B per char), then check with \cs{[MemoryDiagnoser]}.
+\end{itemize}
+\end{frame}
+
+% ---------------------------------------------------------------
+\begin{frame}[fragile]{Worked example: the span version}
+\begin{columns}[T]
+\begin{column}{0.56\textwidth}
+\begin{lstlisting}
+static long TotalBytesSpan(string[] lines)
+{
+    long total = 0;
+    Span<Range> parts = stackalloc Range[6];
+    foreach (string line in lines)
+    {
+        ReadOnlySpan<char> s = line;
+        if (s.Split(parts, ',') < 5) continue;
+        if (int.Parse(s[parts[3]]) == 200)
+            total += long.Parse(s[parts[4]]);
+    }
+    return total;
+}
+\end{lstlisting}
+\end{column}
+\begin{column}{0.41\textwidth}\footnotesize
+\begin{itemize}
+  \item \cs{MemoryExtensions.Split} (.NET 8) writes field \emph{ranges}; the fields are never copied.
+  \item Span overloads of \cs{int.Parse} parse in place.
+  \item Expected: 0 B per line in the loop. The input strings still exist --- the lab removes them too by parsing UTF-8 bytes from a pooled buffer.
+  \item .NET 9+ also has an enumerator: \cs{foreach (Range r in s.Split(','))}.
+\end{itemize}
+\end{column}
+\end{columns}
+\medskip
+\small Same algorithm, same branches: only the memory traffic changed, so the speedup you measure is the cost of allocation and GC.
+\end{frame}
+
+% ---------------------------------------------------------------
+\begin{frame}[fragile]{Strings and bytes without garbage}
+\begin{lstlisting}
+// 1. Build a string in place: one allocation, exact length.
+string hex = string.Create(data.Length * 2, data, static (dst, src) =>
+{
+    for (int i = 0; i < src.Length; i++)
+        src[i].TryFormat(dst.Slice(i * 2, 2), out _, "x2");
+});
+
+// 2. UTF-8 literal: a ReadOnlySpan<byte> over static data.
+if (request.StartsWith("GET "u8)) HandleGet(request[4..]);
+
+// 3. Set search, vectorized by the runtime, built once.
+static readonly SearchValues<char> Separators = SearchValues.Create(",;|\t");
+int cut = line.AsSpan().IndexOfAny(Separators);
+\end{lstlisting}
+\small (The BCL already has \cs{Convert.ToHexString}; example 1 shows the pattern for your own formats.) Prefer \cs{static} lambdas: a capturing lambda allocates a closure.
+\end{frame}
+
+% ---------------------------------------------------------------
+\begin{frame}{Pitfalls}
+\begin{itemize}\small
+  \item \textbf{Hidden allocations}: closures, boxing (\cs{object}, non-generic interfaces), \cs{params} arrays, LINQ iterators, \cs{ToArray()}/\cs{ToList()}, string concatenation in loops, \cs{async} state machines that do not complete synchronously.
+  \item \textbf{Large \cs{stackalloc}} or one in a loop: stack overflow is fatal. Cap it and fall back to the pool.
+  \item \textbf{Use-after-return} of pooled arrays, or returning the same array twice.
+  \item \textbf{Assuming a rented array has the requested length}: it can be longer --- slice by the count you used.
+  \item \textbf{Pooling tiny, short-lived objects}: the pool bookkeeping can cost more than gen0 allocation. Measure before pooling.
+  \item \textbf{Reading the wrong memory number}: virtual size vs committed vs working set.
+\end{itemize}
+\pitfall{Zero bytes allocated is a means, not the goal. Keep a change only if the benchmark ratio (time and bytes) improves against the baseline on your machine.}
+\end{frame}
+
+% ---------------------------------------------------------------
+\begin{frame}{Lab brief}
+\labbox{\small \textbf{Folder:} \cs{Labs/lab-08-virtual-memory-allocation/}
+
+\textbf{Task:} log-line parser. Baseline: \cs{string.Split} + \cs{int.Parse(string)}. Improved: \cs{ReadOnlySpan<char>} + \cs{MemoryExtensions.Split} + pooled buffers (then UTF-8 bytes straight from a pooled read buffer).
+
+\textbf{Measure:} BenchmarkDotNet, Release, .NET 10, \cs{[MemoryDiagnoser]}; baseline method in the same run. Record the CPU model.
+
+\textbf{Target:} $\geq 90\%$ fewer bytes allocated per line and $\geq 2\times$ throughput vs.\ the baseline (ratios, not absolute times).}
+\medskip
+\begin{itemize}\small
+  \item Before running, write down your prediction of bytes per line for the baseline. Compare.
+  \item Optional: watch page faults / working set while parsing a large file (Task Manager, \cs{/usr/bin/time -v}) to see first-touch cost.
+\end{itemize}
+\end{frame}
+
+% ---------------------------------------------------------------
+\begin{frame}{Readings}
+\begin{itemize}\small
+  \reading{Bryant \& O'Hallaron, \emph{CS:APP} 3e, ch.~9 ``Virtual Memory''}{\S9.1--9.10}
+  \reading{Tanenbaum \& Bos, \emph{Modern Operating Systems} 4e, ch.~3 ``Memory Management''}{whole chapter}
+  \reading{Kokosa et al., \emph{Pro .NET Memory Management} 2e, ch.~2 ``Low-Level Memory Management''}{p.~37}
+  \reading{Kokosa et al., 2e, ch.~5 ``Memory Partitioning''; ch.~6 ``Memory Allocation''}{pp.~207, 267}
+  \reading{Kokosa et al., 2e, ch.~14 ``Advanced Techniques'' (Span, Memory, pooling)}{p.~653}
+  \reading{Watson, \emph{Writing High-Performance .NET Code} 2e, ch.~2 ``Memory Management''}{}
+  \reading{Alls, \emph{High-Performance Programming in C\# and .NET}, ch.~4 ``Memory Management''}{}
+  \reading{Albahari, \emph{C\# 5.0 in a Nutshell}, ch.~12 ``Disposal and Garbage Collection''}{}
+\end{itemize}
+\end{frame}
+
+% ---------------------------------------------------------------
+\begin{frame}{Self-check questions}
+\begin{enumerate}\small
+  \item How many memory reads can one load cost on a TLB miss with 4-level paging, before the data itself?
+  \item Your process shows a huge virtual size but a modest working set. Is that a leak? What would you look at?
+  \item Why is a bump allocator faster than a first-fit free list? What does it give up?
+  \item Why can a \cs{Span<T>} not be a field of a class, while a \cs{Memory<T>} can?
+  \item When should a buffer come from \cs{stackalloc}, from \cs{ArrayPool<T>}, and from \cs{new}?
+  \item Name four C\# constructs that allocate without the word \texttt{new} appearing in your code.
+  \item A pooled-array bug only appears under concurrency. What is the most likely cause?
+\end{enumerate}
+\end{frame}
+
+% ---------------------------------------------------------------
+\begin{frame}{Summary}
+\begin{itemize}
+  \item Virtual memory gives each process pages; the TLB caches translations, and its reach is entries $\times$ page size.
+  \item Reserve $\neq$ commit $\neq$ resident; fresh pages cost a fault on first touch.
+  \item Free-list allocators search; the .NET allocator bumps a pointer per thread --- cheap now, paid later by the GC.
+  \item Allocation-free C\#: \cs{Span<T>} views, \cs{stackalloc} for small buffers, pools for large ones, \cs{Memory<T>} across \cs{await}.
+  \item Prove every change with bytes/op and time ratios against a baseline, on your hardware.
+\end{itemize}
+\keyidea{Next class: what the GC does with the bytes you could not avoid allocating.}
+\end{frame}
+
+\end{document}

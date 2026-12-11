@@ -1,0 +1,13 @@
+Livros/
+NotebookLM/
+Leituras/
+graphify-out/
+__pycache__/
+.venv/
+*.pdf
+**/data/
+**/cache/
+**/figures/
+**/bin/
+**/obj/
+**/build/

@@ -1,0 +1,468 @@
+\documentclass[aspectratio=169,11pt]{beamer}
+\input{../_preamble.tex}
+\title{Class 11 --- Multicore, Coherence and the .NET Memory Model}
+\subtitle{High-Performance C\# through Computer Architecture}
+\author{Self-study course}
+\date{}
+\lstset{language=[Sharp]C,morekeywords={var,async,await,ref,readonly,stackalloc,nint,nuint,unmanaged,record,init,scoped,when,is,not}}
+\newcommand{\cs}[1]{\texttt{#1}}
+
+\begin{document}
+
+\frame{\titlepage}
+
+% ---------------------------------------------------------------
+\begin{frame}{Where this sits}
+\begin{itemize}
+  \item \textbf{Previous:} Class 10 --- SIMD: parallelism inside one core.
+  \item \textbf{This class:} parallelism across cores --- how caches stay coherent, what that costs, and which orderings another thread may observe.
+  \item \textbf{Next:} Class 12 --- lock-free synchronization and concurrent data structures.
+\end{itemize}
+\medskip
+\textbf{Model-course mapping}
+\begin{itemize}
+  \item CMU 15-213 L21 \emph{Concurrent Programming}, L22--23 \emph{Synchronization: Basic / Advanced}, L24 \emph{Thread-Level Parallelism}.
+  \item Cornell CS 3410 wk 13--14 (Threads; Atomicity \& Synchronization; Parallel Programming).
+  \item MIT 6.172 L6 \emph{Multicore Programming}, L7 \emph{Races and Parallelism}, L8 \emph{Analysis of Multithreaded Algorithms}; Harvard CS 61 synchronization unit.
+\end{itemize}
+\end{frame}
+
+% ---------------------------------------------------------------
+\begin{frame}{Learning goals}
+By the end of this class you can:
+\begin{enumerate}
+  \item Draw a multicore cache hierarchy and explain why coherence works per cache line.
+  \item Trace MESI states through a sequence of reads and writes on two cores.
+  \item Recognise false sharing and remove it with padding or per-thread accumulation.
+  \item State which reorderings x86 (TSO) and Arm allow, and why the JIT matters too.
+  \item Use \cs{Volatile}, \cs{Interlocked} and locks for what each guarantees --- no more, no less.
+  \item Compute speedup and parallel efficiency from measurements and relate them to Amdahl's law.
+\end{enumerate}
+\end{frame}
+
+% ---------------------------------------------------------------
+\begin{frame}{A multicore chip}
+\begin{columns}[T]
+\begin{column}{0.55\textwidth}
+\centering
+\begin{tikzpicture}[font=\scriptsize,c/.style={draw,fill=accent!15,minimum width=1.3cm,minimum height=0.5cm},l/.style={draw,fill=ok!15,minimum width=1.3cm,minimum height=0.45cm}]
+  \foreach \i in {0,...,3} {
+    \node[c] (c\i) at (\i*1.55,2.4) {core \i};
+    \node[l] (l1\i) at (\i*1.55,1.75) {L1d/L1i};
+    \node[l] (l2\i) at (\i*1.55,1.15) {L2};
+    \draw (c\i) -- (l1\i) -- (l2\i);
+  }
+  \node[draw,fill=ok!30,minimum width=6.0cm,minimum height=0.5cm] (l3) at (2.325,0.3) {shared L3 + coherence (snoop filter / directory)};
+  \foreach \i in {0,...,3} \draw (l2\i) -- (l2\i |- l3.north);
+  \node[draw,fill=gray!15,minimum width=3cm,minimum height=0.5cm] (mem) at (2.325,-0.65) {memory controller $\to$ DRAM};
+  \draw (l3) -- (mem);
+\end{tikzpicture}
+\end{column}
+\begin{column}{0.43\textwidth}\small
+\begin{itemize}
+  \item Private L1/L2 per core: the same address can be cached in several places.
+  \item \textbf{Coherence} keeps those copies consistent, at the granularity of a \textbf{cache line} (64 B on typical x64; 128 B on some Arm64 cores).
+  \item SMT: two hardware threads share one core's L1/L2.
+  \item Multi-socket machines add \textbf{NUMA}: memory attached to the other socket is slower to reach.
+\end{itemize}
+\end{column}
+\end{columns}
+\keyidea{Cores communicate through cache lines. Every time two cores write the same line, the line has to travel.}
+\end{frame}
+
+% ---------------------------------------------------------------
+\begin{frame}{MESI: four states per line, per cache}
+\small
+\begin{tabular}{@{}clp{0.55\textwidth}@{}}
+\toprule
+State & Name & Meaning \\
+\midrule
+M & Modified & only copy, dirty (memory is stale); may read and write \\
+E & Exclusive & only copy, clean; a write upgrades to M without any message \\
+S & Shared & clean, other caches may hold copies; a write must first invalidate them \\
+I & Invalid & not usable; a read or write misses \\
+\bottomrule
+\end{tabular}
+
+\medskip
+\begin{itemize}\small
+  \item Invariant: \textbf{single writer or many readers} per line at any moment.
+  \item A write to a line in S or I sends a \emph{read-for-ownership} / invalidate: other copies go to I.
+  \item A read of a line that another core holds in M forces that core to supply the data and downgrade (to S).
+  \item Real CPUs use extensions (MESIF, MOESI) and directories, but the cost model is the same: \textbf{writes to shared lines cause traffic}.
+\end{itemize}
+\end{frame}
+
+% ---------------------------------------------------------------
+\begin{frame}{MESI walk-through: two cores, one line}
+\centering
+\small
+\begin{tabular}{@{}clccl@{}}
+\toprule
+Step & Action & Core 0 & Core 1 & What travels \\
+\midrule
+1 & core 0 reads \texttt{x} & E & I & line from L3/memory \\
+2 & core 1 reads \texttt{x} & S & S & line copied to core 1 \\
+3 & core 0 writes \texttt{x} & M & I & invalidate to core 1 \\
+4 & core 1 reads \texttt{x} & S & S & core 0 supplies the dirty line \\
+5 & core 1 writes \texttt{x} & I & M & invalidate to core 0 \\
+6 & core 0 writes \texttt{x} & M & I & line moves back, invalidate to core 1 \\
+\bottomrule
+\end{tabular}
+
+\medskip
+\begin{tikzpicture}[font=\scriptsize]
+  \node[draw,fill=accent!15,minimum width=2cm] (a) at (0,0) {core 0 cache};
+  \node[draw,fill=accent!15,minimum width=2cm] (b) at (5,0) {core 1 cache};
+  \draw[{Stealth}-{Stealth},warn,thick] (a) -- node[below=2pt] {line ping-pong on alternating writes} (b);
+\end{tikzpicture}
+
+\medskip
+\small Steps 3--6 repeated in a loop are the signature of contention: each write waits for a cross-core transfer instead of hitting L1.
+\end{frame}
+
+% ---------------------------------------------------------------
+\begin{frame}[fragile]{False sharing: different variables, same line}
+\begin{columns}[T]
+\begin{column}{0.5\textwidth}
+\centering
+\begin{tikzpicture}[font=\scriptsize,x=0.62cm]
+  \foreach \i/\l/\c in {0/{s[0]}/accent!30,1/{s[1]}/warn!30,2/{s[2]}/ok!30,3/{s[3]}/gray!20,4/{s[4]}/white,5/{s[5]}/white,6/{s[6]}/white,7/{s[7]}/white}
+    \node[draw,fill=\c,minimum width=0.62cm,minimum height=0.55cm] at (\i,0) {\l};
+  \draw[decorate,decoration={brace,amplitude=4pt}] (-0.5,0.35) -- (7.5,0.35) node[midway,above=4pt] {one 64-byte line = 8 \cs{long}s};
+  \node at (0,-0.8) {T0}; \node at (1,-0.8) {T1}; \node at (2,-0.8) {T2}; \node at (3,-0.8) {T3};
+\end{tikzpicture}
+\begin{lstlisting}
+long[] slots = new long[threads];
+// worker t, in a hot loop:
+slots[t]++;      // no data race, yet slow
+\end{lstlisting}
+\end{column}
+\begin{column}{0.47\textwidth}\small
+\begin{itemize}
+  \item Each thread writes only its own slot: logically independent.
+  \item The hardware tracks ownership per \emph{line}: every increment invalidates the other cores' copy.
+  \item Result: the MESI ping-pong of the previous slide, with no shared variable in the source.
+  \item Common in: per-thread counters, arrays of small structs written by different threads, adjacent fields of one object (e.g.\ queue head and tail).
+\end{itemize}
+\end{column}
+\end{columns}
+\end{frame}
+
+% ---------------------------------------------------------------
+\begin{frame}[fragile]{Fixing it: padding, or not sharing at all}
+\begin{columns}[T]
+\begin{column}{0.52\textwidth}
+\begin{lstlisting}
+// 128 bytes per element, value in the middle:
+// neighbours are >= 64 B away on both sides.
+[StructLayout(LayoutKind.Explicit, Size = 128)]
+struct PaddedLong
+{
+    [FieldOffset(64)] public long Value;
+}
+
+PaddedLong[] slots = new PaddedLong[threads];
+// worker t:
+slots[t].Value++;
+\end{lstlisting}
+\end{column}
+\begin{column}{0.45\textwidth}\small
+\begin{itemize}
+  \item 64 B of separation puts each value on its own line.
+  \item 128 B also covers CPUs whose prefetcher fetches lines in pairs, and Arm64 cores with 128-byte lines. The BCL's concurrent collections pad the same way.
+  \item Cost: memory. Pad the few hot, write-shared fields only.
+  \item Better still: \textbf{do not share} --- accumulate in a local variable (a register) and merge once at the end.
+\end{itemize}
+\end{column}
+\end{columns}
+\end{frame}
+
+% ---------------------------------------------------------------
+\begin{frame}[fragile]{Four ways to count from $N$ threads}
+\begin{lstlisting}
+// (a) one shared atomic counter: every increment needs the line in M state
+Parallel.For(0, n, _ => Interlocked.Increment(ref total));
+
+// (b) adjacent slots: no atomics, but false sharing
+//     worker t: slots[t]++;            (long[] slots)
+
+// (c) padded slots: one private line per worker
+//     worker t: padded[t].Value++;     (PaddedLong[] padded)
+
+// (d) local accumulation, one merge per worker
+Parallel.For(0, n,
+    localInit: () => 0L,
+    body: (i, state, local) => local + 1,
+    localFinally: local => Interlocked.Add(ref total, local));
+\end{lstlisting}
+\small Predict the order of (a)--(d) before the lab. Use a dedicated thread per worker for (b) and (c) so that \cs{t} is stable, and check the disassembly: the store to the slot must happen inside the loop.
+\end{frame}
+
+% ---------------------------------------------------------------
+\begin{frame}{Memory consistency: what can another core see?}
+\begin{columns}[T]
+\begin{column}{0.5\textwidth}
+\centering
+\begin{tikzpicture}[font=\scriptsize]
+  \node[draw,fill=accent!15,minimum width=1.6cm] (c0) at (0,2) {core 0};
+  \node[draw,fill=accent!15,minimum width=1.6cm] (c1) at (3.2,2) {core 1};
+  \node[draw,fill=warn!15,minimum width=1.6cm,align=center] (sb0) at (0,0.9) {store buffer\\\texttt{x = 1}};
+  \node[draw,fill=warn!15,minimum width=1.6cm,align=center] (sb1) at (3.2,0.9) {store buffer\\\texttt{y = 1}};
+  \node[draw,fill=ok!15,minimum width=4.8cm] (cache) at (1.6,-0.3) {coherent caches: \texttt{x = 0, y = 0}};
+  \draw[-{Stealth}] (c0) -- (sb0); \draw[-{Stealth}] (c1) -- (sb1);
+  \draw[-{Stealth}] (sb0) -- (sb0 |- cache.north); \draw[-{Stealth}] (sb1) -- (sb1 |- cache.north);
+  \draw[-{Stealth},dashed,warn] (c0.east) -- (1.6,0.0);
+  \node[warn,font=\tiny,fill=white,inner sep=1pt] at (1.6,1.45) {core 0 reads \texttt{y} = 0};
+\end{tikzpicture}
+\end{column}
+\begin{column}{0.47\textwidth}\small
+Store-buffering litmus test, \texttt{x = y = 0}:
+\begin{center}
+\begin{tabular}{@{}ll@{}}
+Thread 1 & Thread 2 \\
+\texttt{x = 1;} & \texttt{y = 1;} \\
+\texttt{r1 = y;} & \texttt{r2 = x;} \\
+\end{tabular}
+\end{center}
+Can \texttt{r1 == 0 \&\& r2 == 0}? \textbf{Yes, even on x86}: each store waits in its core's store buffer while the following load reads the cache.
+\end{column}
+\end{columns}
+\medskip
+\keyidea{Coherence makes all cores agree on each \emph{line}. Consistency is about the \emph{order} in which writes to different lines become visible. They are different guarantees.}
+\end{frame}
+
+% ---------------------------------------------------------------
+\begin{frame}{Hardware orderings: x86 TSO vs Arm}
+\centering
+\small
+\begin{tabular}{@{}lcc@{}}
+\toprule
+May the hardware reorder\ldots & x86-64 (TSO) & Arm64 \\
+\midrule
+load $\to$ later load & no & yes \\
+load $\to$ later store & no & yes \\
+store $\to$ later store & no & yes \\
+store $\to$ later load (different address) & \textbf{yes} & yes \\
+\bottomrule
+\end{tabular}
+
+\medskip
+\begin{itemize}\small
+  \item Arm64 orders only what you ask for: barriers, acquire loads (\texttt{ldar}), release stores (\texttt{stlr}), or dependencies.
+  \item Code that ``works'' on an x86 laptop can fail on an Arm64 server or Apple silicon.
+  \item The \textbf{JIT} may also reorder, merge, or hoist ordinary loads and stores --- on every CPU. Hardware is only half the story.
+\end{itemize}
+\pitfall{Testing on x86 proves little about a racy algorithm. Write to the .NET memory model, not to your current CPU.}
+\end{frame}
+
+% ---------------------------------------------------------------
+\begin{frame}[fragile]{The .NET memory model in practice: acquire and release}
+\begin{columns}[T]
+\begin{column}{0.56\textwidth}
+\begin{lstlisting}
+sealed class Mailbox
+{
+    private int[]? _data;
+    private bool _ready;
+
+    public void Publish(int[] d)       // producer
+    {
+        _data = d;
+        Volatile.Write(ref _ready, true); // release
+    }
+
+    public int[]? TryTake()           // consumer
+    {
+        if (!Volatile.Read(ref _ready)) // acquire
+            return null;
+        return _data;                   // sees d
+    }
+}
+\end{lstlisting}
+\end{column}
+\begin{column}{0.42\textwidth}\small
+\begin{itemize}
+  \item \textbf{Release} write: earlier reads and writes cannot move after it.
+  \item \textbf{Acquire} read: later reads and writes cannot move before it.
+  \item Pair them on the same variable: everything before the release is visible after the acquire.
+  \item The \cs{volatile} field modifier makes every access acquire/release; \cs{Volatile.Read/Write} make it explicit per access.
+  \item Neither makes \cs{x++} atomic.
+\end{itemize}
+\end{column}
+\end{columns}
+\end{frame}
+
+% ---------------------------------------------------------------
+\begin{frame}[fragile]{A JIT reordering you can hit on x86}
+\begin{lstlisting}
+private bool _stop;                       // set by another thread
+
+void Worker()
+{
+    while (!_stop) { DoWork(); }          // JIT may read _stop once, if DoWork is inlined
+}                                         // and does not touch _stop -> loop never ends
+
+void WorkerFixed()
+{
+    while (!Volatile.Read(ref _stop)) { DoWork(); }
+}
+\end{lstlisting}
+\begin{itemize}\small
+  \item Ordinary reads of the same field may be combined or hoisted out of a loop: the compiler is allowed to assume single-threaded behaviour.
+  \item Aligned reads and writes of primitives up to pointer size are atomic (no torn values); \cs{long} on a 32-bit process is not.
+  \item Interlocked operations are full fences: no reordering across them in either direction. \cs{Thread.MemoryBarrier()} is a stand-alone full fence.
+\end{itemize}
+\end{frame}
+
+% ---------------------------------------------------------------
+\begin{frame}{Atomics and what they cost}
+\begin{columns}[T]
+\begin{column}{0.5\textwidth}\small
+\begin{itemize}
+  \item \cs{Interlocked.Increment}, \cs{Add}, \cs{Exchange}, \cs{CompareExchange}, \cs{And}, \cs{Or}: read-modify-write as one indivisible step.
+  \item On x64 they are \texttt{lock}-prefixed instructions; on Arm64, LSE atomics or load-exclusive / store-exclusive loops.
+  \item The core must own the line in M state: \textbf{uncontended} they stay in L1; \textbf{contended} they serialize on line transfers.
+\end{itemize}
+\end{column}
+\begin{column}{0.47\textwidth}
+\centering
+\begin{tikzpicture}[font=\scriptsize,y=0.55cm]
+  \foreach \i in {0,...,3} \node[draw,fill=accent!15,minimum width=1.2cm] (c\i) at (\i*1.4,2.2) {core \i};
+  \node[draw,fill=warn!25,minimum width=2.2cm] (x) at (2.1,0) {line with \cs{total}};
+  \foreach \i in {0,...,3} \draw[-{Stealth},warn] (c\i.south) -- (x.north);
+  \node at (2.1,-1.1) {one owner at a time};
+\end{tikzpicture}
+\end{column}
+\end{columns}
+\keyidea{An atomic is cheap when only one core uses the line, and a serialization point when all of them do. Design so that the hot path touches private data and atomics run rarely (version (d)).}
+\end{frame}
+
+% ---------------------------------------------------------------
+\begin{frame}[fragile]{Locks: \texttt{lock}, \texttt{System.Threading.Lock}, \texttt{SpinLock}}
+\begin{columns}[T]
+\begin{column}{0.52\textwidth}
+\begin{lstlisting}
+// .NET 9+: a dedicated lock type
+private readonly Lock _gate = new();
+
+public void Add(Item item)
+{
+    lock (_gate)          // EnterScope / Dispose
+    {
+        _items.Add(item);
+    }
+}
+\end{lstlisting}
+\end{column}
+\begin{column}{0.45\textwidth}\small
+\begin{itemize}
+  \item Uncontended acquire is one atomic CAS on the lock word.
+  \item Contended: spin briefly, then block in the kernel (context switch, Class 13).
+  \item \cs{lock} on a \cs{Lock} instance uses its own fast path; on any other object it uses \cs{Monitor}.
+  \item \cs{SpinLock} is a \cs{struct}: never copy it, keep it in a field, hold it for a few instructions only.
+\end{itemize}
+\end{column}
+\end{columns}
+\medskip
+\pitfall{The lock word and the data it protects often share a line with other hot fields, and every waiting core pulls that line. Shrink critical sections, split locks (striping), or remove sharing.}
+\end{frame}
+
+% ---------------------------------------------------------------
+\begin{frame}{Speedup, efficiency, Amdahl}
+\begin{columns}[T]
+\begin{column}{0.5\textwidth}\small
+\[
+  S(n) = \frac{T_1}{T_n}, \qquad E(n) = \frac{S(n)}{n}
+\]
+\[
+  S(n) \le \frac{1}{(1-p) + p/n}
+\]
+$p$: parallel fraction of the work; $n$: cores.
+\end{column}
+\begin{column}{0.47\textwidth}\small
+\begin{itemize}
+  \item Measure $T_1$ with the \emph{same} code on one thread, not with a different serial program.
+  \item Use physical cores for $n$; SMT siblings share execution units.
+  \item Turbo frequency drops as more cores are active: part of the ``lost'' efficiency is the clock, not your code.
+\end{itemize}
+\end{column}
+\end{columns}
+\medskip
+\begin{itemize}\small
+  \item Partition coarsely: \cs{Parallel.For} with \cs{Partitioner.Create(0, n, chunk)} gives each worker a contiguous range (good locality, few handoffs).
+  \item Per-worker state: \cs{localInit}/\cs{localFinally}, \cs{ThreadLocal<T>}, or an array of padded slots.
+\end{itemize}
+\end{frame}
+
+% ---------------------------------------------------------------
+\begin{frame}{Pitfalls}
+\begin{itemize}\small
+  \item Small per-thread structs in one array, each written by a different thread: false sharing.
+  \item A \cs{bool} stop flag read without \cs{Volatile.Read}: loop hoisting.
+  \item ``It passed on x86'': Arm64 allows more reorderings.
+  \item Believing \cs{volatile} makes \cs{count++} atomic.
+  \item Hot shared counters updated with \cs{Interlocked} on every item.
+  \item Copying a \cs{SpinLock} (struct) or holding it across blocking calls.
+  \item Measuring parallel speedup with SMT threads counted as cores, or with a $T_1$ from a different program.
+\end{itemize}
+\keyidea{Tools: \texttt{[ThreadingDiagnoser]} (lock contentions, completed work items), PerfView or \texttt{perf c2c} on Linux to find contended lines.}
+\end{frame}
+
+% ---------------------------------------------------------------
+\begin{frame}{Lab brief}
+\labbox{\small \textbf{Folder:} \cs{Labs/lab-11-multicore-memory-model/}
+
+\textbf{Task:} count events from $N$ threads four ways: shared \cs{Interlocked.Increment}; adjacent \cs{long[]} slot per thread (false sharing); padded slots; local accumulate then merge. Sweep $N = 1 \ldots$ physical cores.
+
+\textbf{Target:} demonstrate a $\geq 3\times$ false-sharing penalty (adjacent vs padded); padded and local versions reach $\geq 70\%$ parallel efficiency $E(n)$ at all physical cores.
+
+\textbf{Record:} CPU model, physical/logical core counts, cache-line size, OS power plan.}
+\medskip
+\begin{itemize}\small
+  \item Plot $S(n)$ for all four versions on one chart; explain each curve with MESI.
+  \item Extra: write the store-buffering litmus test and count how often \texttt{r1 == r2 == 0} appears; then add \cs{Interlocked.MemoryBarrier()} and count again.
+\end{itemize}
+\end{frame}
+
+% ---------------------------------------------------------------
+\begin{frame}{Readings}
+\begin{itemize}\footnotesize
+  \reading{Bryant \& O'Hallaron, \emph{CS:APP} 3e, ch.~12 ``Concurrent Programming''}{\S12.3--12.7}
+  \reading{Hennessy \& Patterson, \emph{Computer Architecture} 6e, ch.~5 ``Thread-Level Parallelism''}{}
+  \reading{Stallings, \emph{COA} 8e, ch.~17 ``Parallel Processing''; ch.~18 ``Multicore Computers''}{}
+  \reading{Tanenbaum \& Bos, \emph{MOS} 4e, ch.~2 ``Processes and Threads''; ch.~8 ``Multiple Processor Systems''}{}
+  \reading{Richter, \emph{CLR via C\#} 4e, chs.~26, 27, 29, 30 (threads, compute-bound async, sync constructs)}{}
+  \reading{Albahari, \emph{C\# 5.0 in a Nutshell}, ch.~14; ch.~22 ``Advanced Threading''; ch.~23 ``Parallel Programming''}{}
+  \reading{Wagner, \emph{More Effective C\#} 2e, items 35--42; Watson 2e, ch.~4 ``Asynchronous Programming''}{}
+  \reading{Alls, ch.~14 ``Multi-Threaded Programming''; ch.~15 ``Parallel Programming''}{}
+  \reading{Book of the Runtime: \cs{threading.md}}{github.com}
+\end{itemize}
+\end{frame}
+
+% ---------------------------------------------------------------
+\begin{frame}{Self-check questions}
+\begin{enumerate}\small
+  \item In MESI, what must happen before a core can write a line that is in state S?
+  \item Why does false sharing slow a program that has no data race?
+  \item Why is the padded struct 128 bytes with the value at offset 64, rather than 8 bytes?
+  \item Give the store-buffering outcome x86 allows, and explain it with a store buffer.
+  \item What does a release write guarantee, and to whom?
+  \item Why can \cs{while (!\_stop)} loop forever on x86, where the hardware never reorders loads?
+  \item You measure $S(8) = 5$. What is $E(8)$, and what $p$ does Amdahl's law imply as an upper bound?
+\end{enumerate}
+\end{frame}
+
+% ---------------------------------------------------------------
+\begin{frame}{Summary}
+\begin{itemize}
+  \item Coherence (MESI) works per cache line: single writer or many readers.
+  \item Writes to shared lines --- real or false sharing --- turn L1 hits into cross-core transfers.
+  \item Pad hot write-shared data to separate lines; better, keep per-thread data private and merge once.
+  \item Consistency is separate: x86 reorders store$\to$load, Arm64 more, the JIT everywhere. Use acquire/release (\cs{Volatile}), full fences (\cs{Interlocked}) or locks.
+  \item Report speedup and efficiency against the same code on one thread.
+\end{itemize}
+\keyidea{Next class: building data structures on CAS instead of locks.}
+\end{frame}
+
+\end{document}

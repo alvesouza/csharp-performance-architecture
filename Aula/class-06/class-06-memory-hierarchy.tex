@@ -1,0 +1,488 @@
+\documentclass[aspectratio=169,11pt]{beamer}
+\input{../_preamble.tex}
+\title{Class 06 --- The Memory Hierarchy and Cache-Friendly Code}
+\subtitle{High-Performance C\# through Computer Architecture}
+\author{Self-study course}
+\date{}
+
+\lstset{language=[Sharp]C}
+
+\begin{document}
+
+\begin{frame}
+  \titlepage
+\end{frame}
+
+\begin{frame}{Where this sits}
+  \begin{columns}[T]
+    \begin{column}{0.55\textwidth}
+      \begin{itemize}
+        \item \textbf{Previous:} Class 05 --- branch prediction; Class 04 --- the core's compute bounds.
+        \item \textbf{This class:} the other half of performance --- feeding the core. Caches, lines, sets, prefetching, TLBs,
+              and how C\# array shapes and loop orders map onto them.
+        \item \textbf{Next:} Class 07 --- designing data layouts (value types, AoS vs.\ SoA) for the cache.
+      \end{itemize}
+    \end{column}
+    \begin{column}{0.42\textwidth}
+      \small
+      \textbf{Model-course lectures}
+      \begin{itemize}
+        \item CMU 15-213 L9 \emph{The Memory Hierarchy}, L10 \emph{Cache Memories} (CS:APP 6.1--6.7); cachelab
+        \item Cornell CS 3410 (FA25) wk 9--10: Caches 1--3; Cache Simulator assignment
+        \item MIT 6.172 (F18) L14 \emph{Caching and Cache-Efficient Algorithms}, L15 \emph{Cache-Oblivious Algorithms}
+      \end{itemize}
+    \end{column}
+  \end{columns}
+\end{frame}
+
+\begin{frame}{Learning goals}
+  \begin{enumerate}
+    \item Describe the hierarchy (registers, L1, L2, L3, DRAM) and why it works: locality.
+    \item Split an address into tag, set index and block offset for a given $(S, E, B)$ cache.
+    \item Classify misses as compulsory, capacity or conflict, and spot power-of-two stride conflicts.
+    \item Explain hardware prefetching and TLB reach, and why pointer chasing defeats both.
+    \item Choose between \texttt{T[]}, \texttt{T[,]} and \texttt{T[][]}, and order loops for stride-1 access.
+    \item Analyse matrix-multiply loop orders (CS:APP Fig.~6.45) and apply loop tiling.
+  \end{enumerate}
+\end{frame}
+
+\begin{frame}{Motivation: the core is fast, memory is far}
+  \begin{itemize}
+    \item Classes 04--05 assumed operands were ready. In practice a load can take from a few cycles to hundreds.
+    \item CS:APP 3e (Fig.~6.39, Intel Core i7 Haswell): L1 d-cache 4 cycles, L2 10 cycles, L3 40--75 cycles; a miss
+          served from main memory costs on the order of 200 cycles.
+    \item During one DRAM access the core could have issued hundreds of instructions: an out-of-order window
+          cannot hide that if every load misses.
+    \item Same $O(n)$ algorithm, same instruction count: the run time can differ by large factors purely
+          through the access pattern (CS:APP 6.6, the memory mountain).
+  \end{itemize}
+  \keyidea{Performance = compute bound (Class 04) \emph{or} memory bound. Know which one your loop hits
+  before optimising.}
+\end{frame}
+
+\begin{frame}{The hierarchy (numbers: CS:APP Fig.~6.39, Haswell)}
+  \centering
+  \begin{tikzpicture}[lv/.style={draw,minimum height=0.62cm,align=center,font=\scriptsize}]
+    \node[lv,fill=accent!35,minimum width=2.0cm] at (0,3.1) {registers};
+    \node[lv,fill=accent!25,minimum width=3.4cm] at (0,2.45) {L1 d-cache: 32 KB, 8-way, 4 cyc};
+    \node[lv,fill=accent!18,minimum width=5.0cm] at (0,1.8) {L2 unified: 256 KB, 8-way, 10 cyc};
+    \node[lv,fill=accent!10,minimum width=6.6cm] at (0,1.15) {L3 shared: 8 MB, 16-way, 40--75 cyc};
+    \node[lv,fill=gray!15,minimum width=8.2cm] at (0,0.5) {DRAM: miss penalty $\sim$200 cyc (order of magnitude)};
+    \node[lv,fill=gray!8,minimum width=9.8cm] at (0,-0.15) {SSD / disk};
+    \draw[-{Stealth},thick] (5.6,3.1) -- (5.6,-0.15) node[right,font=\scriptsize,align=left,pos=0.5] {larger,\\slower,\\cheaper/byte};
+  \end{tikzpicture}
+  \begin{itemize}\small
+    \item Each level caches blocks of the level below; the unit between caches is a \textbf{64-byte line}.
+    \item L1 and L2 are per core; L3 is shared by all cores. Your CPU's sizes differ: check its spec sheet.
+  \end{itemize}
+\end{frame}
+
+\begin{frame}[fragile]{Locality}
+  \begin{columns}[T]
+    \begin{column}{0.5\textwidth}
+      \begin{itemize}\small
+        \item \textbf{Temporal}: data used now is likely to be used again soon (accumulators, small tables, the current tile).
+        \item \textbf{Spatial}: data near a used address is likely to be used soon (the rest of the 64-byte line).
+        \item \textbf{Stride-$k$} pattern: touching every $k$-th element. Stride 1 uses every byte of each line;
+              stride $\geq$ line size uses one element per line (CS:APP 6.2).
+      \end{itemize}
+    \end{column}
+    \begin{column}{0.47\textwidth}
+\begin{lstlisting}
+// stride 1: 16 ints per line used
+for (int i = 0; i < a.Length; i++) s += a[i];
+
+// stride 16: one int per line used
+for (int i = 0; i < a.Length; i += 16) s += a[i];
+\end{lstlisting}
+      \small
+      The second loop does $1/16$ of the work but can take a similar time once \texttt{a} is larger than the cache:
+      it still loads every line.
+    \end{column}
+  \end{columns}
+\end{frame}
+
+\begin{frame}{Cache organisation: $(S, E, B)$ and the address split}
+  \begin{columns}[c]
+    \begin{column}{0.5\textwidth}
+      \begin{itemize}\small
+        \item $S = 2^s$ sets, $E$ lines per set (ways), $B = 2^b$ bytes per line.
+        \item Capacity $C = S \cdot E \cdot B$.
+        \item $E = 1$: direct-mapped; $S = 1$: fully associative.
+        \item Middle bits choose the set, so consecutive lines land in consecutive sets.
+      \end{itemize}
+    \end{column}
+    \begin{column}{0.47\textwidth}
+      \centering
+      \begin{tikzpicture}[f/.style={draw,minimum height=0.6cm,font=\scriptsize}]
+        \node[f,fill=warn!15,minimum width=2.6cm] (t) at (0,0) {tag ($t$ bits)};
+        \node[f,fill=accent!20,minimum width=1.6cm,anchor=west] (s) at (t.east) {set ($s$)};
+        \node[f,fill=ok!20,minimum width=1.6cm,anchor=west] (o) at (s.east) {offset ($b$)};
+        \node[font=\tiny,above] at (t.north west) {bit $m{-}1$};
+        \node[font=\tiny,above] at (o.north east) {0};
+      \end{tikzpicture}
+      \[ t = m - s - b \]
+    \end{column}
+  \end{columns}
+  \medskip
+  \textbf{Worked example} (the L1 above): $C = 32\,\text{KB}$, $E=8$, $B = 64\,\text{B}$
+  \[
+    S = \frac{32768}{8 \cdot 64} = 64 \;\Rightarrow\; s = 6,\quad b = 6
+  \]
+  Address bits 0--5 pick the byte in the line, bits 6--11 pick the set, the rest is the tag.
+\end{frame}
+
+\begin{frame}{Set-associative lookup}
+  \centering
+  \begin{tikzpicture}[f/.style={draw,minimum height=0.5cm,font=\scriptsize},
+      ln/.style={draw,minimum height=0.36cm,font=\tiny,inner sep=1pt},arr/.style={-{Stealth},thick}]
+    \node[f,fill=warn!15,minimum width=2.0cm] (t) at (0,2.7) {tag};
+    \node[f,fill=accent!20,minimum width=1.2cm,anchor=west] (s) at (t.east) {set $i$};
+    \node[f,fill=ok!20,minimum width=1.2cm,anchor=west] (o) at (s.east) {offset};
+    \foreach \y/\lab/\hl in {1.8/set 0/0,0.6/set $i$/1} {
+      \node[font=\tiny,left] (L\hl) at (3.1,\y) {\lab};
+      \foreach \w in {0,1,2} {
+        \node[ln,fill=gray!10,minimum width=0.4cm] at ({3.4+2.4*\w},\y) {v};
+        \node[ln,fill={\ifnum\hl=1 warn!15\else gray!5\fi},minimum width=0.7cm] (tg\hl\w) at ({3.95+2.4*\w},\y) {tag};
+        \node[ln,fill={\ifnum\hl=1 ok!15\else gray!5\fi},minimum width=1.0cm] at ({4.8+2.4*\w},\y) {64 B};
+      }
+    }
+    \node[font=\scriptsize] at (6.2,1.25) {$\vdots$};
+    \draw[arr] (s.south) |- (L1.west);
+    \node[draw,circle,fill=accent!15,font=\tiny,inner sep=1pt] (cmp) at (6.35,-0.5) {$=$?};
+    \draw[arr] (t.south) |- (cmp.west);
+    \foreach \w in {0,1,2} \draw[arr] (tg1\w.south) -- (cmp);
+    \node[font=\scriptsize,right,align=left] at (6.8,-0.5) {match and valid: \textbf{hit} (offset selects the bytes);\\no match: \textbf{miss}, evict one way of set $i$};
+  \end{tikzpicture}
+  \begin{itemize}\small
+    \item Only the $E$ ways of one set are searched (in parallel): fast like direct-mapped, fewer conflicts.
+    \item A line can live only in its set: $E+1$ hot lines mapping to one set evict each other even when the cache is mostly empty.
+  \end{itemize}
+\end{frame}
+
+\begin{frame}{Misses and writes}
+  \begin{columns}[T]
+    \begin{column}{0.5\textwidth}
+      \textbf{The three Cs}
+      \begin{itemize}\small
+        \item \textbf{Compulsory} (cold): first touch of a line. Reduce by touching fewer lines (smaller data).
+        \item \textbf{Capacity}: working set larger than the cache. Reduce by blocking/tiling.
+        \item \textbf{Conflict}: too many hot lines map to one set. Reduce by changing strides or padding.
+      \end{itemize}
+    \end{column}
+    \begin{column}{0.47\textwidth}
+      \textbf{Writes} (CS:APP 6.4.5)
+      \begin{itemize}\small
+        \item Typical: \textbf{write-back} (dirty line written to the next level only on eviction) and
+              \textbf{write-allocate} (a store miss first loads the line).
+        \item So writing an array costs a read \emph{and} a later write of each line.
+        \item Stores go through a store buffer; the core rarely waits for them, unless the buffer fills.
+      \end{itemize}
+    \end{column}
+  \end{columns}
+\end{frame}
+
+\begin{frame}[fragile]{Worked example: a power-of-two stride conflict}
+\begin{lstlisting}
+const int N = 1024;
+float[] m = new float[N * N];                 // one row = 1024 * 4 B = 4096 B
+float s = 0;
+for (int j = 0; j < N; j++)                   // column-major walk over a row-major array
+    for (int i = 0; i < N; i++)
+        s += m[i * N + j];                    // consecutive accesses are 4096 B apart
+\end{lstlisting}
+  \begin{itemize}\small
+    \item In the 32 KB, 8-way L1 the set index is address bits 6--11. Adding 4096 $= 2^{12}$ does not change bits 0--11:
+          \textbf{every element of a column maps to the same set}.
+    \item That set holds 8 lines. Walking down a column, line 9 evicts line 1 --- so when \texttt{j+1} needs line 1 again
+          (same line, next float), it is gone. Almost every access misses L1, though the cache is nearly empty.
+    \item Fixes: traverse row-wise (best); or pad rows (\texttt{N+16} floats per row) so rows start in different sets.
+  \end{itemize}
+\end{frame}
+
+\begin{frame}{Hardware prefetching and the TLB}
+  \begin{columns}[T]
+    \begin{column}{0.5\textwidth}
+      \textbf{Prefetchers}
+      \begin{itemize}\small
+        \item Detect sequential and constant-stride streams and fetch lines \emph{before} they are requested.
+        \item Turn a latency problem into a bandwidth problem: streaming arrays run near memory bandwidth.
+        \item Cannot predict the next address of a linked list or a tree: each node is a dependent load
+              (pointer chasing).
+        \item Typically do not cross page boundaries freely.
+      \end{itemize}
+    \end{column}
+    \begin{column}{0.47\textwidth}
+      \textbf{TLB} (translation lookaside buffer)
+      \begin{itemize}\small
+        \item Caches virtual $\to$ physical page translations; a miss triggers a page walk.
+        \item \textbf{Reach} $=$ entries $\times$ page size. With 4 KB pages a large random-access working set misses the TLB as well as the caches.
+        \item Large strides (one access per page) pay a TLB miss on top of a cache miss.
+        \item Pages and allocation are Class 08's subject.
+      \end{itemize}
+    \end{column}
+  \end{columns}
+\end{frame}
+
+\begin{frame}[fragile]{The memory mountain (CS:APP 6.6.1) in C\#}
+  \begin{columns}[c]
+    \begin{column}{0.5\textwidth}
+\begin{lstlisting}
+// read `elems` longs with stride `stride`, two
+// accumulators so the core is never the limit
+static long Test(long[] data, int elems, int stride)
+{
+    long a0 = 0, a1 = 0;
+    int i = 0, limit = elems - stride;
+    for (; i < limit; i += 2 * stride)
+    { a0 += data[i]; a1 += data[i + stride]; }
+    for (; i < elems; i += stride) a0 += data[i];
+    return a0 + a1;
+}
+// sweep size (16 KB..128 MB) x stride (1..12)
+// throughput = bytes read / time
+\end{lstlisting}
+    \end{column}
+    \begin{column}{0.47\textwidth}
+      \begin{tikzpicture}[x=0.75cm,y=0.9cm]
+        \draw[->] (0,0) -- (6,0) node[below left,font=\tiny] {working set (log)};
+        \draw[->] (0,0) -- (0,3.2) node[above,font=\tiny] {read throughput};
+        \draw[accent,very thick] (0.2,2.9) -- (1.4,2.9) to[out=0,in=180] (1.9,2.1) -- (2.9,2.1)
+             to[out=0,in=180] (3.4,1.4) -- (4.3,1.4) to[out=0,in=180] (4.8,0.6) -- (5.8,0.6);
+        \node[font=\tiny] at (0.8,3.1) {L1};
+        \node[font=\tiny] at (2.4,2.3) {L2};
+        \node[font=\tiny] at (3.85,1.6) {L3};
+        \node[font=\tiny] at (5.3,0.8) {DRAM};
+        \draw[ok,thick,dashed] (0.2,2.6) -- (1.4,2.6) to[out=0,in=180] (1.9,1.4) -- (2.9,1.3)
+             to[out=0,in=180] (3.4,0.8) -- (4.3,0.7) to[out=0,in=180] (4.8,0.25) -- (5.8,0.2);
+        \node[font=\tiny,ok,right] at (5.8,0.2) {larger stride};
+      \end{tikzpicture}
+
+      {\scriptsize Schematic slice, not data. Ridges = temporal locality; slopes along stride = spatial locality.}
+    \end{column}
+  \end{columns}
+\end{frame}
+
+\begin{frame}{C\# array shapes}
+  \centering
+  \begin{tikzpicture}[c/.style={draw,minimum width=0.42cm,minimum height=0.36cm,font=\tiny,inner sep=0},arr/.style={-{Stealth}}]
+    \node[font=\scriptsize,anchor=west] at (-0.3,1.6) {\texttt{double[] a = new double[R*C]} \quad and \quad \texttt{double[,] a = new double[R,C]}};
+    \node[c,fill=gray!20,minimum width=0.9cm] at (0.2,1.0) {hdr};
+    \foreach \i in {0,...,11} \node[c,fill={\ifnum\i<4 accent!15\else\ifnum\i<8 ok!15\else warn!15\fi\fi}] at ({0.86+0.42*\i},1.0) {};
+    \node[font=\tiny,right] at (6.0,1.0) {one block, row-major: \texttt{[i,j]} at \texttt{i*C+j}};
+    \node[font=\scriptsize,anchor=west] at (-0.3,0.3) {\texttt{double[][] a} (jagged)};
+    \node[c,fill=gray!20,minimum width=0.9cm] at (0.2,-0.4) {hdr};
+    \foreach \i in {0,1,2} \node[c,fill=gray!10] (p\i) at ({0.86+0.42*\i},-0.4) {$\ast$};
+    \foreach \i/\x/\col in {0/2.6/accent!15,1/5.0/ok!15,2/7.4/warn!15} {
+      \node[c,fill=gray!20,minimum width=0.9cm] (h\i) at (\x,-1.3) {hdr};
+      \foreach \k in {0,...,3} \node[c,fill=\col] at ({\x+0.66+0.42*\k},-1.3) {};
+      \draw[arr] (p\i.south) to[out=-90,in=90] (h\i.north);
+    }
+    \node[font=\tiny,right] at (6.0,-0.4) {array of references to separate row arrays};
+  \end{tikzpicture}
+  \begin{itemize}\small
+    \item \texttt{T[]} flattened: one object, contiguous, simplest bounds-check elimination. The default for hot numeric code.
+    \item \texttt{T[,]}: also contiguous row-major, but each access checks both dimensions; the JIT removes those checks less often than for \texttt{T[]}.
+    \item \texttt{T[][]}: one extra dependent load per row and rows can be anywhere in the heap; fine when rows have different lengths.
+  \end{itemize}
+\end{frame}
+
+\begin{frame}[fragile]{Loop order: follow the layout}
+  \begin{columns}[T]
+    \begin{column}{0.55\textwidth}
+\begin{lstlisting}
+// row-major array, row-wise walk: stride 1
+for (int i = 0; i < R; i++)
+{
+    int row = i * C;
+    for (int j = 0; j < C; j++) s += a[row + j];
+}
+
+// same array, column-wise walk: stride C
+for (int j = 0; j < C; j++)
+    for (int i = 0; i < R; i++) s += a[i * C + j];
+
+// span per row: checks hoisted
+for (int i = 0; i < R; i++)
+    foreach (double x in a.AsSpan(i*C, C)) s += x;
+\end{lstlisting}
+    \end{column}
+    \begin{column}{0.42\textwidth}
+      \centering
+      \begin{tikzpicture}[x=0.38cm,y=0.38cm]
+        \foreach \i in {0,...,5} \foreach \j in {0,...,5} \draw[gray!50] (\j,-\i) rectangle ++(1,1);
+        \foreach \i in {0,...,5} \draw[-{Stealth},accent,thick] (0.1,{-\i+0.5}) -- (5.9,{-\i+0.5});
+        \node[font=\tiny,accent] at (3,1.6) {row-wise: stride 1};
+      \end{tikzpicture}
+      \hspace{0.3cm}
+      \begin{tikzpicture}[x=0.38cm,y=0.38cm]
+        \foreach \i in {0,...,5} \foreach \j in {0,...,5} \draw[gray!50] (\j,-\i) rectangle ++(1,1);
+        \foreach \j in {0,...,5} \draw[-{Stealth},warn,thick] ({\j+0.5},0.9) -- ({\j+0.5},-4.9);
+        \node[font=\tiny,warn] at (3,1.6) {column-wise: stride $C$};
+      \end{tikzpicture}
+      \small
+      \begin{itemize}
+        \item Rule: the innermost loop runs over the last (contiguous) index.
+      \end{itemize}
+    \end{column}
+  \end{columns}
+\end{frame}
+
+\begin{frame}[fragile]{Matrix multiply: loop order (CS:APP 6.6.2)}
+  \begin{columns}[T]
+    \begin{column}{0.5\textwidth}
+\begin{lstlisting}
+// ijk: inner loop walks B down a column
+for (int i = 0; i < n; i++)
+  for (int j = 0; j < n; j++) {
+    double sum = 0;
+    for (int k = 0; k < n; k++)
+      sum += A[i*n + k] * B[k*n + j];
+    C[i*n + j] += sum;
+  }
+// ikj: inner loop walks B and C along rows
+for (int i = 0; i < n; i++)
+  for (int k = 0; k < n; k++) {
+    double r = A[i*n + k];
+    for (int j = 0; j < n; j++)
+      C[i*n + j] += r * B[k*n + j];
+  }
+\end{lstlisting}
+    \end{column}
+    \begin{column}{0.47\textwidth}
+      \centering\scriptsize
+      \begin{tabular}{lccc}
+        \toprule
+        class & loads/st. & misses/iter & total \\
+        \midrule
+        ijk, jik & 2 / 0 & A .25, B 1, C 0 & 1.25 \\
+        jki, kji & 2 / 1 & A 1, B 0, C 1 & 2.00 \\
+        kij, ikj & 2 / 1 & A 0, B .25, C .25 & \textbf{0.50} \\
+        \bottomrule
+      \end{tabular}
+
+      \smallskip
+      \raggedright
+      CS:APP Fig.~6.45, inner loop, large $n$, cache blocks holding four 8-byte \texttt{double}s (hence 0.25 per stride-1 stream).
+      With 64-byte lines a stride-1 stream misses $1/8$ per element; the ranking is the same.
+    \end{column}
+  \end{columns}
+\end{frame}
+
+\begin{frame}[fragile]{Loop tiling (blocking)}
+  \begin{columns}[T]
+    \begin{column}{0.58\textwidth}
+\begin{lstlisting}
+const int T = 32;            // tile edge: tune it
+for (int ii = 0; ii < n; ii += T)
+ for (int kk = 0; kk < n; kk += T)
+  for (int jj = 0; jj < n; jj += T)
+   for (int i = ii; i < Math.Min(ii + T, n); i++)
+    for (int k = kk; k < Math.Min(kk + T, n); k++)
+    {
+        double r = A[i*n + k];
+        int ci = i*n, bk = k*n;
+        for (int j = jj; j < Math.Min(jj + T, n); j++)
+            C[ci + j] += r * B[bk + j];
+    }
+\end{lstlisting}
+    \end{column}
+    \begin{column}{0.39\textwidth}
+      \centering
+      \begin{tikzpicture}[x=0.32cm,y=0.32cm]
+        \draw (0,0) rectangle (8,-8); \node[font=\tiny] at (4,0.7) {B};
+        \fill[ok!30] (4,-2) rectangle (6,-4);
+        \draw[step=2,gray!40] (0,0) grid (8,-8);
+        \node[font=\tiny,align=center] at (4,-9.3) {a $T\times T$ tile is reused\\while it is in cache};
+      \end{tikzpicture}
+      \begin{itemize}\scriptsize
+        \item Pick $T$ so the three active tiles fit the target cache: $3\,T^2 \cdot 8\,\text{B} \leq$ size.
+        \item For 32 KB: $T \leq 36$; for L2, larger.
+      \end{itemize}
+    \end{column}
+  \end{columns}
+  \small Tiling converts capacity misses into hits by reusing each loaded tile $T$ times. MIT 6.172 L15 goes further: recursive, cache-oblivious versions.
+\end{frame}
+
+\begin{frame}{Pointer chasing: objects all over the heap}
+  \begin{columns}[c]
+    \begin{column}{0.5\textwidth}
+      \begin{tikzpicture}[o/.style={draw,fill=accent!15,minimum width=0.9cm,minimum height=0.45cm,font=\tiny},arr/.style={-{Stealth}}]
+        \node[o] (a) at (0,0) {node};
+        \node[o] (b) at (2.6,-0.9) {node};
+        \node[o] (c) at (0.6,-1.8) {node};
+        \node[o] (d) at (3.4,-2.5) {node};
+        \draw[arr,thick] (a) -- (b); \draw[arr,thick] (b) -- (c); \draw[arr,thick] (c) -- (d);
+        \node[font=\tiny,align=center] at (1.7,-3.3) {each \texttt{next} is a load whose address\\depends on the previous load};
+      \end{tikzpicture}
+    \end{column}
+    \begin{column}{0.47\textwidth}
+      \begin{itemize}\small
+        \item Linked lists, trees, \texttt{List<SomeClass>} and dictionaries of objects: every step is a
+              \textbf{dependent load}; the prefetcher cannot guess it, the out-of-order core cannot overlap it.
+        \item A cache-missing chain runs at one DRAM latency per element.
+        \item Bump allocation often places objects allocated together next to each other, but insertion order,
+              GC promotion and compaction change that.
+        \item Remedy: store the data itself contiguously --- arrays of structs or of fields (Class 07).
+      \end{itemize}
+    \end{column}
+  \end{columns}
+\end{frame}
+
+\begin{frame}{Pitfalls}
+  \begin{itemize}
+    \item Benchmarking with data left hot in cache by \texttt{[GlobalSetup]} when the real workload is cold --- or the reverse.
+    \item Power-of-two row lengths and strides (4096 B) causing conflict misses.
+    \item \texttt{T[,]} or jagged arrays in hot numeric loops without measuring against flattened \texttt{T[]}.
+    \item Column-wise walks over row-major data.
+    \item Optimising arithmetic in a loop that is memory-bound.
+    \item Tile size chosen for someone else's cache; not checking the tail when $n$ is not a multiple of $T$.
+  \end{itemize}
+\end{frame}
+
+\begin{frame}{Lab brief}
+  \labbox{\textbf{Labs/lab-06-memory-hierarchy/}\\[2pt]
+  (a) Reproduce the CS:APP memory mountain in C\# (sizes $\times$ strides, read throughput).\\
+  (b) Matrix multiply, $N = 1024$, flattened \texttt{double[]}: \texttt{ijk}, \texttt{ikj}, and tiled \texttt{ikj}.
+  \begin{itemize}\small
+    \item \textbf{Target}: \texttt{ikj} + tiling $\geq 5\times$ \texttt{ijk}; the mountain shows distinct L1/L2/L3 plateaus
+          that you match to your CPU's cache sizes.
+    \item Try $N = 1024$ and $N = 1040$ for \texttt{ijk}: explain any difference with set conflicts.
+    \item Report ratios vs.\ \texttt{ijk} and the tile sizes you tried.
+  \end{itemize}}
+  \small All numbers come from your machine; record CPU model and cache sizes.
+\end{frame}
+
+\begin{frame}{Readings}
+  \begin{itemize}\small
+    \reading{CS:APP 3e, 6.1--6.6 (storage, locality, hierarchy, cache memories, cache-friendly code, memory mountain, matrix multiply)}{core}
+    \reading{H\&P, CA:AQA 6e, ch.~2 \emph{Memory Hierarchy Design} + App.~B \emph{Review of Memory Hierarchy}}{architecture}
+    \reading{Stallings, COA 8e, ch.~4 \emph{Cache Memory}, ch.~5 \emph{Internal Memory}}{architecture}
+    \reading{Fog, \emph{optimizing\_cpp}: memory access chapter}{reference}
+    \reading{Drepper, \emph{What Every Programmer Should Know About Memory} (2007, free PDF)}{optional}
+  \end{itemize}
+\end{frame}
+
+\begin{frame}{Self-check questions}
+  \begin{enumerate}
+    \item For a 48 KB, 12-way cache with 64-byte lines: how many sets, and which address bits are the index?
+    \item Why does a column walk over a $1024\times1024$ \texttt{float} matrix thrash an 8-way L1 that is 32 KB?
+    \item Which miss type does tiling attack? Which does padding attack?
+    \item Using Fig.~6.45, why is \texttt{ikj} better than \texttt{ijk} although it does a store in the inner loop?
+    \item Why can the prefetcher help a stride-8 array walk but not a linked-list walk?
+    \item When is a jagged array the right choice?
+    \item Pick a tile size for a 1 MB L2 with \texttt{double}s using $3T^2\cdot 8 \le$ size.
+  \end{enumerate}
+\end{frame}
+
+\begin{frame}{Summary}
+  \begin{itemize}
+    \item Loads range from a few cycles (L1) to hundreds (DRAM); caches work because of locality.
+    \item Address = tag $|$ set $|$ offset; lines are 64 bytes; associativity bounds how many hot lines share a set.
+    \item Misses: compulsory, capacity (tile), conflict (avoid power-of-two strides, pad).
+    \item Prefetchers love streams and hate pointer chasing; TLB reach limits large random working sets.
+    \item In C\#: flattened \texttt{T[]}, stride-1 inner loops, loop orders like \texttt{ikj}, tiling --- and measure.
+  \end{itemize}
+\end{frame}
+
+\end{document}

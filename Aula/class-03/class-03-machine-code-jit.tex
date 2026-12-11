@@ -1,0 +1,416 @@
+\documentclass[aspectratio=169,11pt]{beamer}
+\input{../_preamble.tex}
+\title{Class 03 --- Machine Code, Calling Conventions and the JIT}
+\subtitle{High-Performance C\# through Computer Architecture}
+\author{Self-study course}
+\date{}
+
+\lstset{language=[Sharp]C}
+\lstdefinelanguage{asmx}{morekeywords={mov,add,inc,cmp,jg,jle,jne,test,xor,ret,call,jmp,push,pop,sub,lea},sensitive=false,morecomment=[l]{;}}
+
+\begin{document}
+
+\begin{frame}
+  \titlepage
+\end{frame}
+
+\begin{frame}{Where this sits}
+  \begin{columns}[T]
+    \begin{column}{0.55\textwidth}
+      \begin{itemize}
+        \item \textbf{Previous:} Class 02 --- bits, integer and FP representation.
+        \item \textbf{This class:} the path from C\# to machine code, how to read what the JIT emits,
+              and what makes calls cheap or expensive.
+        \item \textbf{Next:} Class 04 --- how the core executes that code (pipelines, ILP).
+      \end{itemize}
+    \end{column}
+    \begin{column}{0.42\textwidth}
+      \small
+      \textbf{Model-course lectures}
+      \begin{itemize}
+        \item CMU 15-213 L3--6 \emph{Machine-Level Programming I--IV} (CS:APP 3.1--3.11)
+        \item Cornell CS 3410 (FA25) wk 5--8: ISA, RISC-V, calling convention
+        \item MIT 6.172 (F18) L4 \emph{Assembly Language and Computer Architecture}, L5 \emph{C to Assembly}, L9 \emph{What Compilers Can and Cannot Do}
+      \end{itemize}
+    \end{column}
+  \end{columns}
+\end{frame}
+
+\begin{frame}{Learning goals}
+  \begin{enumerate}
+    \item Trace C\# $\to$ IL $\to$ JIT $\to$ x64/Arm64 machine code, and know when each step happens.
+    \item Read a short x64 listing: registers, addressing modes, loops, calls.
+    \item State the Windows x64, System V and Arm64 argument registers and what a stack frame holds.
+    \item Get the JIT's output with \texttt{DOTNET\_JitDisasm} and \texttt{[DisassemblyDiagnoser]}.
+    \item Explain inlining, virtual/interface dispatch, and (guarded) devirtualisation.
+    \item Use tiered compilation, OSR and Dynamic PGO knobs in experiments.
+  \end{enumerate}
+\end{frame}
+
+\begin{frame}{Motivation: what you write is not what runs}
+  \centering
+  \begin{tikzpicture}[node distance=0.4cm and 0.45cm,
+      box/.style={draw,rounded corners,fill=accent!10,align=center,font=\scriptsize,minimum height=0.9cm,minimum width=1.9cm},
+      arr/.style={-{Stealth},thick}]
+    \node[box] (cs) {C\# source};
+    \node[box,right=of cs] (ro) {Roslyn\\(\texttt{csc})};
+    \node[box,right=of ro] (il) {IL + metadata\\in \texttt{.dll}};
+    \node[box,right=of il,fill=ok!15] (jit) {RyuJIT\\at run time};
+    \node[box,right=of jit] (mc) {x64 / Arm64\\machine code};
+    \node[box,below=of jit,fill=gray!10] (aot) {ReadyToRun / Native AOT\\ahead of time (Class 14)};
+    \foreach \a/\b in {cs/ro,ro/il,il/jit,jit/mc} \draw[arr] (\a) -- (\b);
+    \draw[arr] (il) |- (aot);
+    \draw[arr] (aot) -| (mc);
+  \end{tikzpicture}
+  \begin{itemize}\small
+    \item Roslyn does almost no optimisation: the IL is close to your source.
+    \item The JIT does the real work (inlining, register allocation, bounds-check removal, devirtualisation) --- with
+          knowledge of the \emph{actual} CPU and, with PGO, of the actual run-time behaviour.
+    \item So the only reliable view of cost is the machine code. MIT 6.172 L9: know what compilers can and cannot do.
+  \end{itemize}
+\end{frame}
+
+\begin{frame}{x86-64 and Arm64 in one slide}
+  \centering\scriptsize
+  \begin{tabular}{lll}
+    \toprule
+    & x86-64 & Arm64 (AArch64) \\
+    \midrule
+    General registers & 16: \texttt{rax rbx rcx rdx rsi rdi rbp rsp r8--r15} & 31: \texttt{x0--x30} (\texttt{w} = low 32) \\
+    32-bit views & \texttt{eax}, \texttt{r8d}, \ldots{} (writes zero the top half) & \texttt{w0}, \ldots \\
+    Stack / link & \texttt{rsp}; return address pushed by \texttt{call} & \texttt{sp}; return address in \texttt{x30} (\texttt{lr}) \\
+    Flags & \texttt{rflags} set by most ALU ops & \texttt{nzcv} set only by \texttt{s}-suffixed ops \\
+    Vector / FP & \texttt{xmm0--15} (\texttt{ymm}, \texttt{zmm0--31} with AVX-512) & \texttt{v0--v31} (128-bit) \\
+    Memory operands & ALU ops can read memory & load/store architecture \\
+    \bottomrule
+  \end{tabular}
+  \begin{itemize}\small
+    \item x64 addressing: \texttt{[base + index*scale + disp]}, scale $\in\{1,2,4,8\}$ --- array indexing in one operand (CS:APP 3.4.1).
+    \item \texttt{lea} computes such an address without touching memory: often used for cheap arithmetic.
+  \end{itemize}
+\end{frame}
+
+\begin{frame}{Calling conventions}
+  \centering\footnotesize
+  \begin{tabular}{llll}
+    \toprule
+    & Windows x64 & System V x64 (Linux, macOS) & Arm64 \\
+    \midrule
+    Integer args & \texttt{rcx rdx r8 r9} & \texttt{rdi rsi rdx rcx r8 r9} & \texttt{x0--x7} \\
+    FP args & \texttt{xmm0--3} & \texttt{xmm0--7} & \texttt{v0--v7} \\
+    Return & \texttt{rax} / \texttt{xmm0} & \texttt{rax} / \texttt{xmm0} & \texttt{x0} / \texttt{v0} \\
+    Extra & 32-byte shadow space & red zone (native code) & \texttt{lr} holds return address \\
+    \bottomrule
+  \end{tabular}
+  \begin{itemize}\small
+    \item Managed code follows the platform ABI with CLR additions (BOTR \texttt{clr-abi.md}):
+          \texttt{this} is the first argument; large struct returns use a hidden return buffer;
+          shared generic code may receive a hidden generic-context argument.
+    \item Arguments beyond the registers go on the stack: many parameters or large structs passed by value cost memory traffic.
+    \item Callee-saved registers must be preserved: a call in a hot loop forces spills around it.
+  \end{itemize}
+\end{frame}
+
+\begin{frame}{The stack frame}
+  \begin{columns}[c]
+    \begin{column}{0.42\textwidth}
+      \centering
+      \begin{tikzpicture}[fr/.style={draw,minimum width=3.6cm,minimum height=0.5cm,font=\scriptsize}]
+        \node[fr,fill=gray!10] at (0,3.0) {caller's frame};
+        \node[fr,fill=accent!10] at (0,2.5) {stack args / shadow space};
+        \node[fr,fill=warn!15] at (0,2.0) {return address};
+        \node[fr,fill=accent!20] at (0,1.5) {saved \texttt{rbp} (if framed)};
+        \node[fr,fill=accent!20] at (0,1.0) {saved callee-saved regs};
+        \node[fr,fill=ok!15] at (0,0.5) {locals, spills};
+        \node[fr,fill=accent!10] at (0,0.0) {outgoing args area};
+        \draw[-{Stealth},thick] (2.4,-0.25) node[right,font=\scriptsize] {\texttt{rsp}} -- (1.85,-0.25);
+        \draw[-{Stealth}] (-2.3,3.1) -- (-2.3,-0.2) node[below,font=\tiny] {lower addresses};
+      \end{tikzpicture}
+    \end{column}
+    \begin{column}{0.55\textwidth}
+      \begin{itemize}\small
+        \item \texttt{call} pushes the return address and jumps; \texttt{ret} pops it (CS:APP 3.7).
+        \item The prologue saves registers and reserves space; the epilogue undoes it.
+        \item A \emph{leaf} method with few locals may need no frame at all.
+        \item The GC needs to find references in frames and registers: the JIT records where they live (GC info).
+        \item Cost of a call: the prologue/epilogue, argument shuffling, spills around it --- and the
+              optimisations it \emph{prevents}. Inlining removes all of that.
+      \end{itemize}
+    \end{column}
+  \end{columns}
+\end{frame}
+
+\begin{frame}[fragile]{Getting the JIT's output}
+\begin{lstlisting}[language=bash]
+# any Release build, .NET 7+ (no special runtime needed)
+DOTNET_JitDisasm="Sum"            dotnet run -c Release   # methods matching "Sum"
+DOTNET_JitDisasmSummary=1         dotnet run -c Release   # list every method jitted + tier
+DOTNET_JitStdOutFile=jit.txt      # send the listing to a file
+DOTNET_TieredCompilation=0        # skip Tier 0 (experiments only)
+\end{lstlisting}
+\begin{lstlisting}
+[DisassemblyDiagnoser(maxDepth: 2, printSource: true)]
+public class DispatchBench { /* ... */ }   // listing saved in BenchmarkDotNet.Artifacts
+\end{lstlisting}
+  \begin{itemize}\small
+    \item With tiering on, \texttt{JitDisasm} prints \emph{every} tier of a method: the header of each listing names the tier --- read the last optimised one.
+    \item \texttt{[DisassemblyDiagnoser]} shows the code that ran in the measured iterations. (PowerShell: \texttt{\$env:DOTNET\_JitDisasm="Sum"}.)
+  \end{itemize}
+\end{frame}
+
+\begin{frame}[fragile]{Worked example: summing an \texttt{int[]}}
+  \begin{columns}[T]
+    \begin{column}{0.4\textwidth}
+\begin{lstlisting}
+static int Sum(int[] a)
+{
+    int s = 0;
+    for (int i = 0; i < a.Length; i++)
+        s += a[i];
+    return s;
+}
+\end{lstlisting}
+      \footnotesize
+      \textbf{Array object (x64):}\\
+      \texttt{[a+0]} method-table pointer\\
+      \texttt{[a+8]} \texttt{Length} (4 bytes, padded)\\
+      \texttt{[a+16]} first element
+    \end{column}
+    \begin{column}{0.57\textwidth}
+\begin{lstlisting}[language=asmx]
+; Tier 1, Windows x64: a in rcx  (typical shape)
+       xor   eax, eax                   ; s = 0
+       xor   edx, edx                   ; i = 0
+       mov   r8d, dword ptr [rcx+0x08]  ; a.Length
+       test  r8d, r8d
+       jle   SHORT DONE
+LOOP:  add   eax, dword ptr [rcx+4*rdx+0x10] ; s += a[i]
+       inc   edx
+       cmp   r8d, edx
+       jg    SHORT LOOP
+DONE:  ret
+\end{lstlisting}
+      \footnotesize
+      \begin{itemize}
+        \item No bounds check in the loop: \texttt{i < a.Length} proves it (Class 04).
+        \item One load+add, one increment, one compare-and-branch per element.
+        \item Your listing may differ in registers and labels; the structure is what to look for.
+      \end{itemize}
+    \end{column}
+  \end{columns}
+\end{frame}
+
+\begin{frame}{Tiers, OSR and Dynamic PGO}
+  \centering
+  \begin{tikzpicture}[
+      box/.style={draw,rounded corners,fill=accent!10,align=center,font=\scriptsize,minimum height=0.95cm,minimum width=3.1cm},
+      arr/.style={-{Stealth},thick}]
+    \node[box] (t0) at (0,0) {Tier 0 (instrumented)\\counts calls, types, branches};
+    \node[box,fill=ok!15] (t1) at (6,0) {Tier 1\\optimised with profile};
+    \node[box] (osr) at (0,-1.6) {loop in Tier-0 method\\hits OSR patchpoint};
+    \node[box,fill=ok!15] (osrc) at (6,-1.6) {OSR method\\continues the loop optimised};
+    \draw[arr] (t0) -- node[above,font=\tiny]{called enough times; rejit in background} (t1);
+    \draw[arr] (osr) -- node[above,font=\tiny]{iteration count reached} (osrc);
+  \end{tikzpicture}
+  \begin{itemize}\small
+    \item Dynamic PGO (default since .NET 8): Tier 0 records which concrete types reach a virtual/interface call
+          and which way branches go; Tier 1 uses it to devirtualise, inline and lay out hot paths.
+    \item OSR (on-stack replacement) means a long-running loop in \texttt{Main} does not stay in Tier-0 code forever.
+    \item Consequence for measurement: a benchmark's steady state includes PGO's decisions. Compare with
+          \texttt{DOTNET\_TieredPGO=0} to see what PGO bought you.
+  \end{itemize}
+\end{frame}
+
+\begin{frame}[fragile]{Inlining}
+  \begin{columns}[T]
+    \begin{column}{0.5\textwidth}
+\begin{lstlisting}
+[MethodImpl(MethodImplOptions.AggressiveInlining)]
+static int Clamp(int v, int lo, int hi)
+    => v < lo ? lo : (v > hi ? hi : v);
+
+static int Get(int[] a, int i)
+{
+    if ((uint)i >= (uint)a.Length)
+        ThrowOutOfRange();          // cold path
+    return a[i];
+}
+[DoesNotReturn, MethodImpl(MethodImplOptions.NoInlining)]
+static void ThrowOutOfRange() => throw new ArgumentOutOfRangeException();
+\end{lstlisting}
+    \end{column}
+    \begin{column}{0.47\textwidth}
+      \begin{itemize}\small
+        \item Inlining removes the call and, more importantly, exposes the callee to the caller's optimisations
+              (constant propagation, bounds-check removal, register allocation).
+        \item The JIT decides by heuristics on IL size and benefit; \texttt{AggressiveInlining} is a strong hint, not a guarantee.
+        \item The \textbf{throw-helper} pattern keeps the throw (big, cold) out of a small hot method so it stays inlinable.
+        \item Virtual and interface calls cannot be inlined until they are devirtualised.
+      \end{itemize}
+    \end{column}
+  \end{columns}
+\end{frame}
+
+\begin{frame}{Virtual and interface dispatch}
+  \centering
+  \begin{tikzpicture}[
+      cell/.style={draw,minimum width=2.2cm,minimum height=0.45cm,font=\scriptsize},
+      arr/.style={-{Stealth},thick}]
+    \node[cell,fill=accent!10] (obj) at (0,0) {MT pointer};
+    \node[cell] at (0,-0.45) {fields\ldots};
+    \node[font=\scriptsize,above] at (0,0.25) {object};
+    \node[cell,fill=accent!20] (mt) at (4,0.45) {type info};
+    \node[cell,fill=accent!20] at (4,0) {\ldots};
+    \node[cell,fill=warn!15] (slot) at (4,-0.45) {vtable slot \emph{k}};
+    \node[font=\scriptsize,above] at (4,0.7) {method table};
+    \node[cell,fill=ok!15] (code) at (8,-0.45) {\texttt{Circle.Area} code};
+    \draw[arr] (obj.east) -- (mt.west);
+    \draw[arr] (slot.east) -- (code.west);
+  \end{tikzpicture}
+  \begin{itemize}\small
+    \item \textbf{Virtual call}: load MT pointer from the object, load the slot, \texttt{call} through it --- two dependent loads and an \emph{indirect} branch.
+    \item \textbf{Interface call}: goes through a runtime dispatch stub/cell that maps (type, interface method) to code.
+    \item Costs: the loads, an indirect branch the predictor must guess (Class 05), and above all \textbf{no inlining}.
+  \end{itemize}
+\end{frame}
+
+\begin{frame}[fragile]{Devirtualisation: static and guarded}
+  \begin{columns}[T]
+    \begin{column}{0.48\textwidth}
+      \textbf{Static} (JIT proves the exact type)
+      \begin{itemize}\small
+        \item \texttt{sealed} class or \texttt{sealed override}.
+        \item Exact type known: \texttt{var c = new Circle(); c.Area();}
+        \item Struct receivers and generic \texttt{T : struct} instantiations.
+      \end{itemize}
+      \textbf{Guarded} (Dynamic PGO)
+      \begin{itemize}\small
+        \item Profile says ``almost always \texttt{Circle}'': emit a type test, inline the likely target, keep the indirect call as fallback.
+      \end{itemize}
+    \end{column}
+    \begin{column}{0.5\textwidth}
+\begin{lstlisting}
+// what guarded devirtualisation conceptually emits
+foreach (IShape s in shapes)
+{
+    if (s.GetType() == typeof(Circle))      // cmp [obj], MT(Circle)
+        total += /* inlined Circle.Area body */;
+    else
+        total += s.Area();                  // interface call
+}
+\end{lstlisting}
+      \small In the listing look for a compare of the MT pointer against a constant, followed by the inlined body.
+    \end{column}
+  \end{columns}
+\end{frame}
+
+\begin{frame}[fragile]{Lab sketch: interface call in a hot loop}
+\begin{lstlisting}
+public interface IShape { double Area(); }
+public class Circle : IShape { public double R; public double Area() => Math.PI*R*R; }
+public sealed class SCircle : IShape { public double R; public double Area() => Math.PI*R*R; }
+
+[DisassemblyDiagnoser(maxDepth: 2)]
+public class DispatchBench
+{
+    private IShape[] _open = default!, _sealed = default!; // [GlobalSetup] fills
+    [Benchmark(Baseline = true)]
+    public double Open() { double t = 0; foreach (var s in _open) t += s.Area(); return t; }
+    [Benchmark]
+    public double Sealed() { double t = 0; foreach (var s in _sealed) t += s.Area();return t;}
+}   // jobs: default vs. DOTNET_TieredPGO=0 (Class 01 config pattern)
+\end{lstlisting}
+  \begin{itemize}\small
+    \item Note: the array's static type is \texttt{IShape}, so \texttt{sealed} alone does not tell the JIT which class is there: PGO's type profile does.
+    \item Vary the mix (one type vs.\ several types) and watch the guard become less useful.
+  \end{itemize}
+\end{frame}
+
+\begin{frame}[fragile]{Generics: shared vs.\ specialised code}
+\begin{lstlisting}
+static double TotalArea<T>(T[] shapes) where T : IShape
+{
+    double t = 0;
+    foreach (var s in shapes) t += s.Area();   // T = struct: direct call, inlinable
+    return t;                                   // T = class:  shared code, interface call
+}
+\end{lstlisting}
+  \begin{itemize}\small
+    \item For each \textbf{value-type} \texttt{T} the JIT compiles a separate, specialised copy: the call target is known, so it can inline.
+    \item All \textbf{reference-type} instantiations share one copy (canonical form), so the call stays an interface call unless PGO guards it.
+    \item This is why \texttt{where T : struct, IFoo} patterns and \texttt{static abstract} interface members (generic maths) can be as fast as hand-written code.
+    \item Trade-off: one copy per value type = more machine code (I-cache, startup; Class 14).
+  \end{itemize}
+\end{frame}
+
+\begin{frame}{What the JIT keeps improving (.NET 10 / .NET 11)}
+  \begin{itemize}
+    \item Stephen Toub's yearly posts (\emph{Performance Improvements in .NET 10}, \ldots{} \emph{in .NET 11})
+          have long JIT sections: deabstraction (devirtualisation, escape analysis / stack allocation),
+          bounds-check removal, inlining, loop optimisations.
+    \item Treat every such claim as a hypothesis for \emph{your} code: reproduce it with
+          \texttt{[DisassemblyDiagnoser]} and a ratio benchmark.
+    \item Prefer writing code the JIT can understand (sealed types, concrete types on hot paths, small methods,
+          simple loops) to fighting it with tricks that the next release may make unnecessary.
+  \end{itemize}
+  \keyidea{The question is never ``is C\# fast?'' but ``what did the JIT emit for \emph{this} loop, and why?''}
+\end{frame}
+
+\begin{frame}{Pitfalls}
+  \begin{itemize}
+    \item Reading Tier-0 code (unoptimised) and concluding the JIT is bad.
+    \item Assuming \texttt{AggressiveInlining} always inlines; not checking the listing.
+    \item Expecting \texttt{sealed} to help when the call site only sees an interface type.
+    \item Turning off tiering in production because it ``helped the benchmark''.
+    \item Benchmarks with a single receiver type: PGO makes them look better than a real, polymorphic workload.
+    \item Copying asm from a blog: different CPU, runtime and tier give different code.
+  \end{itemize}
+\end{frame}
+
+\begin{frame}{Lab brief}
+  \labbox{\textbf{Labs/lab-03-machine-code-jit/}\\[2pt]
+  A hot loop calls \texttt{Area()} through an interface. Compare three configurations: not sealed with PGO off
+  (\texttt{DOTNET\_TieredPGO=0}), sealed, and PGO on --- as BenchmarkDotNet jobs, with \texttt{[DisassemblyDiagnoser]}.
+  \begin{itemize}\small
+    \item \textbf{Target}: show guarded devirtualisation plus inlining in the disassembly, and $\geq 2\times$ speedup over the PGO-off baseline.
+    \item Annotate the listing: where is the type check, where is the inlined body, where is the fallback call?
+    \item Extension: 1, 2 and 4 concrete types in the array.
+  \end{itemize}}
+  \small Measure on your machine; record CPU model and .NET version.
+\end{frame}
+
+\begin{frame}{Readings}
+  \begin{itemize}\small
+    \reading{CS:APP 3e, 3.1--3.8 (machine-level representation: data movement, control, procedures, arrays)}{core}
+    \reading{Kusswurm, \emph{Modern X86 Assembly Language Programming} 2e, ch.~1--3}{x86-64}
+    \reading{Fog, \emph{optimizing\_assembly}: calling conventions; function calls}{reference}
+    \reading{Richter, \emph{CLR via C\#} 4e, ch.~1 \emph{The CLR's Execution Model}}{.NET}
+    \reading{Watson, \emph{Writing High-Performance .NET Code} 2e, ch.~3 \emph{JIT Compilation}}{.NET}
+    \reading{Book of the Runtime: \texttt{clr-abi.md} (github.com/dotnet/runtime, docs/design/coreclr/botr)}{runtime}
+    \reading{Toub, \emph{Performance Improvements in .NET 10} / \emph{in .NET 11}: JIT sections (devblogs.microsoft.com)}{current}
+  \end{itemize}
+\end{frame}
+
+\begin{frame}{Self-check questions}
+  \begin{enumerate}
+    \item In which registers do the first two integer arguments of a static method arrive on Windows x64? On Linux x64?
+    \item In the \texttt{Sum} listing, what does \texttt{[rcx+4*rdx+0x10]} address, and why \texttt{0x10}?
+    \item Why can an interface call not be inlined, and what does guarded devirtualisation do about it?
+    \item When does \texttt{sealed} help devirtualisation and when does it not?
+    \item Why does a generic method over a struct \texttt{T} often run faster than the same method over a class?
+    \item How would you check that the listing you are reading is Tier-1 code?
+    \item What is OSR for?
+  \end{enumerate}
+\end{frame}
+
+\begin{frame}{Summary}
+  \begin{itemize}
+    \item C\# becomes IL at build time and machine code at run time; the JIT is where optimisation happens.
+    \item Read listings with \texttt{DOTNET\_JitDisasm} or \texttt{[DisassemblyDiagnoser]}, and always know which tier you are reading.
+    \item Calls follow the platform ABI; their cost is mostly the optimisations they block.
+    \item Inlining is the key enabling optimisation; virtual/interface calls block it until devirtualised.
+    \item \texttt{sealed}, exact types, struct generics and Dynamic PGO are the routes to devirtualisation.
+  \end{itemize}
+\end{frame}
+
+\end{document}

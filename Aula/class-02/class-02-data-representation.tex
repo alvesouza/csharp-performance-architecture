@@ -1,0 +1,413 @@
+\documentclass[aspectratio=169,11pt]{beamer}
+\input{../_preamble.tex}
+\title{Class 02 --- Data Representation and Bit-Level Tricks}
+\subtitle{High-Performance C\# through Computer Architecture}
+\author{Self-study course}
+\date{}
+
+\lstset{language=[Sharp]C}
+\lstdefinelanguage{asmx}{morekeywords={mov,add,shr,sar,jo,call,popcnt,lzcnt,tzcnt,ret,cmp,jae},sensitive=false,morecomment=[l]{;}}
+
+\begin{document}
+
+\begin{frame}
+  \titlepage
+\end{frame}
+
+\begin{frame}{Where this sits}
+  \begin{columns}[T]
+    \begin{column}{0.55\textwidth}
+      \begin{itemize}
+        \item \textbf{Previous:} Class 01 --- measurement, BenchmarkDotNet, ratios vs.\ baseline.
+        \item \textbf{This class:} what the bits in an \texttt{int}, \texttt{float} or \texttt{decimal} mean, and which operations on them are cheap.
+        \item \textbf{Next:} Class 03 --- the machine code the JIT emits for those operations.
+      \end{itemize}
+    \end{column}
+    \begin{column}{0.42\textwidth}
+      \small
+      \textbf{Model-course lectures}
+      \begin{itemize}
+        \item CMU 15-213 L2 \emph{Bits, Bytes, \& Integers} (CS:APP 2.1--2.3)
+        \item Cornell CS 3410 (FA25) wk 1--2: Numbers, Float; Minifloat assignment
+        \item MIT 6.172 (F18) L3 \emph{Bit Hacks}
+        \item Harvard CS 61: data representation unit
+      \end{itemize}
+    \end{column}
+  \end{columns}
+\end{frame}
+
+\begin{frame}{Learning goals}
+  \begin{enumerate}
+    \item Decode a bit pattern as unsigned, two's-complement and IEEE 754 values.
+    \item Predict C\# overflow behaviour in \texttt{unchecked} and \texttt{checked} contexts, and its cost.
+    \item Use shifts, masks and the unsigned-compare trick correctly (including C\#'s shift-count masking).
+    \item Explain why division by a constant and \texttt{uint} arithmetic can be cheaper than \texttt{int}.
+    \item Use \texttt{System.Numerics.BitOperations} and read the single instruction it compiles to.
+    \item Choose between \texttt{Half}, \texttt{float}, \texttt{double} and \texttt{decimal} on cost and correctness.
+  \end{enumerate}
+\end{frame}
+
+\begin{frame}{Motivation: bits + context = information}
+  \begin{columns}[c]
+    \begin{column}{0.5\textwidth}
+      \centering\footnotesize
+      \begin{tabular}{lrl}
+        \toprule
+        C\# type & bytes & hardware view \\
+        \midrule
+        \texttt{byte}/\texttt{sbyte} & 1 & integer register (low 8 bits) \\
+        \texttt{short}/\texttt{ushort} & 2 & integer register \\
+        \texttt{int}/\texttt{uint} & 4 & 32-bit integer ops \\
+        \texttt{long}/\texttt{ulong} & 8 & 64-bit integer ops \\
+        \texttt{nint}/\texttt{nuint} & 4/8 & pointer-sized \\
+        \texttt{Half} & 2 & storage; maths via \texttt{float} \\
+        \texttt{float}/\texttt{double} & 4/8 & SSE/AVX scalar FP \\
+        \texttt{decimal} & 16 & \textbf{software} arithmetic \\
+        \bottomrule
+      \end{tabular}
+    \end{column}
+    \begin{column}{0.47\textwidth}
+      \begin{itemize}\small
+        \item The CPU has no idea what a byte ``means''; the \emph{instruction} decides.
+        \item C\# picks the instruction from the static type: \texttt{int} division emits \texttt{idiv}, \texttt{uint} emits \texttt{div}.
+        \item Width matters twice: for range/precision, and for how many values fit in a cache line or SIMD register.
+      \end{itemize}
+    \end{column}
+  \end{columns}
+\end{frame}
+
+\begin{frame}{Two's complement}
+  \[
+    \mathrm{B2T}_w(\vec x) \;=\; -x_{w-1}\,2^{w-1} + \sum_{i=0}^{w-2} x_i\,2^i
+    \qquad
+    \mathrm{B2U}_w(\vec x) \;=\; \sum_{i=0}^{w-1} x_i\,2^i
+  \]
+  \centering
+  \begin{tikzpicture}[b/.style={draw,minimum width=0.85cm,minimum height=0.6cm,font=\small}]
+    \foreach \v [count=\i from 0] in {1,1,1,1,1,0,1,1} {
+      \node[b,fill={\ifnum\i=0 warn!20\else accent!10\fi}] at (\i*0.85,0) {\v};
+    }
+    \foreach \w [count=\i from 0] in {$-2^7$,$2^6$,$2^5$,$2^4$,$2^3$,$2^2$,$2^1$,$2^0$} {
+      \node[font=\scriptsize] at (\i*0.85,-0.6) {\w};
+    }
+  \end{tikzpicture}
+
+  \small
+  $-128+64+32+16+8+0+2+1 = -5$ as \texttt{sbyte}; the same bits are $251$ as \texttt{byte}.
+  \begin{itemize}\small
+    \item Range: $[-2^{w-1},\, 2^{w-1}-1]$, asymmetric: \texttt{int.MinValue} has no positive counterpart.
+    \item Negation: $-x = \sim x + 1$. Addition and subtraction use the \emph{same} hardware for signed and unsigned.
+  \end{itemize}
+\end{frame}
+
+\begin{frame}[fragile]{Overflow in C\#: \texttt{unchecked} by default}
+\begin{lstlisting}
+int big = int.MaxValue;
+int a = big + 1;                 // unchecked (default): wraps to int.MinValue
+int b = checked(big + 1);        // throws OverflowException
+int c = Math.Abs(int.MinValue);  // throws OverflowException (no positive counterpart)
+int min = int.MinValue;
+int d = min / -1;                // throws OverflowException at run time
+\end{lstlisting}
+  \begin{columns}[T]
+    \begin{column}{0.5\textwidth}
+\begin{lstlisting}[language=asmx]
+; checked add, typical x64 shape
+add   eax, edx
+jo    OVERFLOW        ; rarely taken
+...
+OVERFLOW:
+call  CORINFO_HELP_OVERFLOW
+\end{lstlisting}
+    \end{column}
+    \begin{column}{0.47\textwidth}
+      \small
+      \begin{itemize}
+        \item \texttt{checked} adds one predictable branch per operation and can block some optimisations.
+        \item Project-wide switch: \texttt{<CheckForOverflowUnderflow>}.
+        \item Constant expressions are checked at compile time.
+      \end{itemize}
+    \end{column}
+  \end{columns}
+\end{frame}
+
+\begin{frame}[fragile]{Signed vs.\ unsigned: the one-compare range check}
+\begin{lstlisting}
+// two compares, two branches
+if (i >= 0 && i < length) ...
+// one compare: a negative i becomes a huge uint, so it fails the test too
+if ((uint)i < (uint)length) ...
+// same idea for character classes
+static bool IsLowerAscii(char c) => (uint)(c - 'a') <= 'z' - 'a';
+\end{lstlisting}
+  \begin{itemize}\small
+    \item This is exactly how the JIT implements array bounds checks: \texttt{cmp index, length} then \texttt{jae} (unsigned) to the throw helper.
+    \item Unsigned division and modulo by powers of two are a single shift/mask; signed ones need a fix-up for negative values (next frame).
+    \item Mixing signed and unsigned in comparisons is the classic source of bugs (CS:APP 2.2.5): C\# forces explicit casts for most mixes, use that.
+  \end{itemize}
+\end{frame}
+
+\begin{frame}[fragile]{Shifts, masks and multiplication by constants}
+  \begin{columns}[T]
+    \begin{column}{0.52\textwidth}
+\begin{lstlisting}
+int s1 = 1 << 32;      // == 1 ! count is masked: 32 & 31 == 0
+long s2 = 1L << 32;    // 4294967296 (count & 63)
+int  n  = -8 >> 1;     // -4   arithmetic shift
+int  u  = -8 >>> 1;    // C# 11: logical shift
+uint r  = x & (x - 1); // clear lowest set bit
+uint l  = x & (0u - x); // isolate lowest set bit
+bool p2 = x != 0 && (x & (x - 1)) == 0;
+\end{lstlisting}
+    \end{column}
+    \begin{column}{0.45\textwidth}
+\begin{lstlisting}[language=asmx]
+; int x / 2  (typical x64)
+mov   eax, ecx
+shr   eax, 31       ; 1 if x < 0
+add   eax, ecx      ; bias negatives
+sar   eax, 1
+; uint x / 2
+mov   eax, ecx
+shr   eax, 1
+\end{lstlisting}
+    \end{column}
+  \end{columns}
+  \begin{itemize}\small
+    \item Signed division must round toward zero, so negative values need a bias before the arithmetic shift (CS:APP 2.3.7).
+    \item Multiplication by constants becomes shifts/\texttt{lea}; division by a non-power-of-two constant becomes a multiply by a ``magic'' reciprocal --- no \texttt{div}.
+  \end{itemize}
+\end{frame}
+
+\begin{frame}{\texttt{System.Numerics.BitOperations}}
+  \centering\footnotesize
+  \begin{tabular}{lll}
+    \toprule
+    API & x64 instruction (if supported) & meaning \\
+    \midrule
+    \texttt{PopCount(x)} & \texttt{popcnt} & number of 1 bits \\
+    \texttt{LeadingZeroCount(x)} & \texttt{lzcnt} & zeros above the highest 1 \\
+    \texttt{TrailingZeroCount(x)} & \texttt{tzcnt} & zeros below the lowest 1 \\
+    \texttt{Log2(x)} & \texttt{lzcnt} + arithmetic & $\lfloor\log_2 x\rfloor$ \\
+    \texttt{RotateLeft/Right(x, k)} & \texttt{rol}/\texttt{ror} & rotation \\
+    \texttt{IsPow2}, \texttt{RoundUpToPowerOf2} & bit arithmetic & \\
+    \bottomrule
+  \end{tabular}
+  \begin{itemize}\small
+    \item The JIT treats these as \textbf{intrinsics}: on hardware with the instruction they compile to it; otherwise a software fallback runs.
+    \item Arm64 has equivalents (\texttt{clz}, \texttt{rbit}, SIMD popcount); same C\#, different code.
+    \item Prefer them to hand-written loops: correct on edge cases (\texttt{x == 0}) and usually one instruction.
+  \end{itemize}
+\end{frame}
+
+\begin{frame}[fragile]{Worked example: four ways to count bits}
+\begin{lstlisting}
+static int Naive(ulong x)     { int c = 0; for (int i = 0; i < 64; i++) c += (int)((x >> i) & 1); return c; }
+static int Kernighan(ulong x) { int c = 0; while (x != 0) { x &= x - 1; c++; } return c; }
+
+static int Swar(ulong x)
+{
+    x -= (x >> 1) & 0x5555555555555555UL;                               // 2-bit counts
+    x  = (x & 0x3333333333333333UL) + ((x >> 2) & 0x3333333333333333UL); // 4-bit counts
+    x  = (x + (x >> 4)) & 0x0F0F0F0F0F0F0F0FUL;                          // byte counts
+    return (int)((x * 0x0101010101010101UL) >> 56);                       // sum of bytes
+}
+
+static int Hardware(ulong x) => BitOperations.PopCount(x);
+\end{lstlisting}
+  \begin{itemize}\small
+    \item Naive: 64 iterations always. Kernighan: one iteration per set bit --- data-dependent (and its loop branch depends on the data: see Class 05).
+    \item SWAR (``SIMD within a register''): a fixed 12-ish instructions, no branches.
+  \end{itemize}
+\end{frame}
+
+\begin{frame}{How SWAR adds 64 numbers at once}
+  \centering
+  \begin{tikzpicture}[x=0.16cm,y=0.75cm,
+      lvl/.style={draw,minimum height=0.45cm,inner sep=0pt,font=\tiny}]
+    % level 0: 64 bits shown as 16 groups of 4
+    \foreach \i in {0,...,31} \node[lvl,minimum width=0.32cm,fill=accent!8] at ({2*\i+1},3) {};
+    \node[left,font=\scriptsize] at (0,3) {32 fields $\times$ 2 bits};
+    \foreach \i in {0,...,15} \node[lvl,minimum width=0.64cm,fill=accent!16] at ({4*\i+2},2) {};
+    \node[left,font=\scriptsize] at (0,2) {16 fields $\times$ 4 bits};
+    \foreach \i in {0,...,7} \node[lvl,minimum width=1.28cm,fill=accent!28] at ({8*\i+4},1) {0..8};
+    \node[left,font=\scriptsize] at (0,1) {8 bytes, each a count};
+    \node[lvl,minimum width=10.24cm,fill=ok!25] at (32,0) {$\times$\,\texttt{0x0101...01}: top byte = sum of all 8 bytes $\Rightarrow$ \texttt{>> 56}};
+    \node[left,font=\scriptsize] at (0,0) {multiply};
+  \end{tikzpicture}
+  \begin{itemize}\small
+    \item Each step adds adjacent fields in parallel using masks so carries never cross field boundaries.
+    \item The final multiply is a ``horizontal add'' of the 8 bytes into the top byte.
+    \item Same principle as SIMD (Class 10), but inside one 64-bit integer register.
+  \end{itemize}
+\end{frame}
+
+\begin{frame}[fragile]{Read the machine code}
+  \begin{columns}[T]
+    \begin{column}{0.48\textwidth}
+\begin{lstlisting}
+[DisassemblyDiagnoser(maxDepth: 1)]
+[MemoryDiagnoser]
+public class PopBench
+{
+    private ulong[] _v = default!;
+    [GlobalSetup] public void Setup() { /* 1M random ulongs */ }
+
+    [Benchmark(Baseline = true)]
+    public long Naive()
+    { long s = 0; foreach (var x in _v) s += Naive(x); return s; }
+
+    [Benchmark]
+    public long Hw()
+    { long s = 0; foreach (var x in _v) s += BitOperations.PopCount(x); return s; }
+}
+\end{lstlisting}
+    \end{column}
+    \begin{column}{0.48\textwidth}
+\begin{lstlisting}[language=asmx]
+; core of Hw() on x64 with POPCNT
+popcnt   rdx, qword ptr [...]
+add      rax, rdx
+\end{lstlisting}
+      \small
+      \begin{itemize}
+        \item The diagnoser writes the code of each benchmark (and callees up to \texttt{maxDepth}) to the artifacts folder.
+        \item Look for the \texttt{popcnt}. If you see a call instead, check the hardware and the runtime's ISA settings.
+        \item Exact registers and addressing vary: read \emph{your} output.
+      \end{itemize}
+    \end{column}
+  \end{columns}
+\end{frame}
+
+\begin{frame}{IEEE 754 floating point}
+  \centering
+  \begin{tikzpicture}[f/.style={draw,minimum height=0.55cm,font=\scriptsize}]
+    \node[f,fill=warn!20,minimum width=0.5cm] (s) at (0,0) {s};
+    \node[f,fill=accent!15,minimum width=2.4cm,anchor=west] (e) at (s.east) {exponent (8)};
+    \node[f,fill=ok!15,minimum width=6.9cm,anchor=west] (m) at (e.east) {fraction (23)};
+    \node[left,font=\scriptsize] at (s.west) {\texttt{float}};
+    \node[f,fill=warn!20,minimum width=0.5cm] (s2) at (0,-0.8) {s};
+    \node[f,fill=accent!15,minimum width=3.3cm,anchor=west] (e2) at (s2.east) {exponent (11)};
+    \node[f,fill=ok!15,minimum width=6.0cm,anchor=west] (m2) at (e2.east) {fraction (52)};
+    \node[left,font=\scriptsize] at (s2.west) {\texttt{double}};
+  \end{tikzpicture}
+  \[
+    v = (-1)^s \times 1.f \times 2^{\,e-\text{bias}}, \qquad \text{bias} = 127\ (\texttt{float}),\ 1023\ (\texttt{double})
+  \]
+  \begin{itemize}\small
+    \item $e = 0$: zero and \textbf{subnormals} $0.f\times 2^{1-\text{bias}}$ (gradual underflow).
+    \item $e$ all ones: $\pm\infty$ ($f=0$) and NaN ($f\neq0$). \texttt{Half}: 1 + 5 + 10 bits.
+    \item Only values $m\cdot 2^k$ are exact: $0.1$ is not representable in binary.
+  \end{itemize}
+\end{frame}
+
+\begin{frame}{Floating-point consequences for performance}
+  \begin{itemize}
+    \item \textbf{Not associative}: $(a+b)+c \neq a+(b+c)$ in general. The JIT therefore does \emph{not}
+          reorder your FP sums --- multiple accumulators (Class 04) and SIMD (Class 10) are your decision,
+          and they change the last bits of the result.
+    \item \texttt{0.1 + 0.2 != 0.3}; compare with a tolerance; \texttt{NaN != NaN}.
+    \item \textbf{Subnormals} can be much slower on x86 cores (handled by microcode assists; see Fog,
+          \emph{microarchitecture}, for your core). Watch for them in long-decaying iterations.
+    \item \texttt{float} vs.\ \texttt{double}: scalar instructions cost about the same on x64, but \texttt{float}
+          halves the bytes per element (cache, bandwidth) and doubles the SIMD lanes.
+  \end{itemize}
+\end{frame}
+
+\begin{frame}{\texttt{decimal} and \texttt{Half}: what they really cost}
+  \begin{columns}[T]
+    \begin{column}{0.5\textwidth}
+      \textbf{\texttt{decimal}} (16 bytes)
+      \begin{itemize}\small
+        \item 96-bit integer coefficient, sign and a power-of-ten scale $0..28$.
+        \item No hardware support: every \texttt{+}, \texttt{*} is a software routine with scaling and normalisation.
+        \item Exact for base-10 fractions: right for money, wrong for hot numeric kernels.
+      \end{itemize}
+    \end{column}
+    \begin{column}{0.47\textwidth}
+      \textbf{\texttt{Half}} (2 bytes)
+      \begin{itemize}\small
+        \item 11 significant bits, range up to 65504.
+        \item In .NET, arithmetic converts to \texttt{float} and back: a storage format to save bytes, not a faster maths type.
+        \item Use it for large arrays read in bulk (ML weights, textures).
+      \end{itemize}
+    \end{column}
+  \end{columns}
+  \keyidea{Pick the type for correctness first, then measure. In the lab, put \texttt{decimal},
+  \texttt{double} and \texttt{float} sums in one benchmark class and report the ratios.}
+\end{frame}
+
+\begin{frame}[fragile]{Branch-free bit hacks}
+\begin{lstlisting}
+static int Abs(int x)  { int m = x >> 31; return (x ^ m) - m; }   // m = 0 or -1
+static int Min(int x, int y)                                      // valid if x - y does not overflow
+{ int d = x - y; return y + (d & (d >> 31)); }
+static int Select(bool c, int a, int b) => c ? a : b;             // JIT may emit cmov
+static int Sign(int x) => (x >> 31) | (int)((uint)-x >> 31);        // -1, 0, +1
+\end{lstlisting}
+  \begin{itemize}\small
+    \item \texttt{x >> 31} on an \texttt{int} is an arithmetic shift: all ones if negative, else zero --- a mask without a branch.
+    \item Every hack has a domain: \texttt{Min} breaks when \texttt{x - y} overflows; \texttt{Abs(int.MinValue)} returns \texttt{int.MinValue}.
+    \item \texttt{Math.Min}, \texttt{Math.Abs}, and ternaries are often compiled branch-free already: check the disassembly before hand-rolling.
+    \item Why branch-free matters is the subject of Class 05.
+  \end{itemize}
+\end{frame}
+
+\begin{frame}{Pitfalls}
+  \begin{itemize}
+    \item \texttt{1 << 32 == 1} in C\#: shift counts are masked, not saturated.
+    \item Assuming \texttt{unchecked} arithmetic will throw on overflow (it silently wraps).
+    \item \texttt{Math.Abs(int.MinValue)} and \texttt{int.MinValue / -1} throw.
+    \item Comparing floats with \texttt{==}; summing in a different order and expecting identical bits.
+    \item Using \texttt{decimal} in a numeric hot loop ``for precision''.
+    \item Bit hacks copied without their preconditions; a hand-written popcount where \texttt{BitOperations} gives one instruction.
+  \end{itemize}
+\end{frame}
+
+\begin{frame}{Lab brief}
+  \labbox{\textbf{Labs/lab-02-data-representation/}\\[2pt]
+  Implement naive popcount, the Kernighan loop, the SWAR bit hack and \texttt{BitOperations.PopCount}
+  over a 1M-element \texttt{ulong[]} (fixed seed). BenchmarkDotNet with \texttt{[MemoryDiagnoser]}
+  and \texttt{[DisassemblyDiagnoser]}.
+  \begin{itemize}\small
+    \item \textbf{Target}: SWAR $\geq 4\times$ the naive loop (as a ratio in one run).
+    \item Show the \texttt{popcnt} instruction in the disassembly and explain from it why \texttt{BitOperations} wins.
+    \item Extension: Kernighan on sparse vs.\ dense bit patterns --- explain the difference.
+  \end{itemize}}
+  \small Record the CPU model: the result depends on whether it has \texttt{popcnt}.
+\end{frame}
+
+\begin{frame}{Readings}
+  \begin{itemize}\small
+    \reading{CS:APP 3e, ch.~2 \emph{Representing and Manipulating Information}, 2.1--2.4}{core}
+    \reading{Stallings, COA 8e, ch.~9 \emph{Computer Arithmetic}}{architecture}
+    \reading{Richter, \emph{CLR via C\#} 4e, ch.~5 \emph{Primitive, Reference, and Value Types} (checked/unchecked)}{.NET}
+    \reading{Hejlsberg et al., \emph{The C\# Programming Language} 4e, ch.~4 \emph{Types}}{language}
+    \reading{MIT 6.172 L3 \emph{Bit Hacks} slides (OCW)}{model course}
+    \reading{.NET API docs: \texttt{System.Numerics.BitOperations}}{API}
+  \end{itemize}
+\end{frame}
+
+\begin{frame}{Self-check questions}
+  \begin{enumerate}
+    \item Which bit patterns of an 8-bit value mean $-1$ as \texttt{sbyte} and what do they mean as \texttt{byte}?
+    \item Why does \texttt{(uint)i < (uint)n} reject negative \texttt{i}?
+    \item What is the value of \texttt{1 << 33} for an \texttt{int}, and why?
+    \item Why does signed \texttt{x / 4} need more instructions than unsigned \texttt{x / 4}?
+    \item Trace the SWAR popcount on \texttt{0xFF}. What is in each byte after step 3?
+    \item Why can't the JIT turn one FP accumulator into two for you?
+    \item When is \texttt{decimal} the right choice despite its cost?
+  \end{enumerate}
+\end{frame}
+
+\begin{frame}{Summary}
+  \begin{itemize}
+    \item The type picks the instruction; bits alone mean nothing.
+    \item Two's complement: one adder for signed and unsigned; asymmetric range; C\# wraps unless \texttt{checked}.
+    \item Unsigned tricks (one-compare range check, shifts for division) are what the JIT itself uses.
+    \item \texttt{BitOperations} maps to single instructions; SWAR shows how to compute in parallel inside a register.
+    \item FP is not associative: reordering is your call, not the JIT's. \texttt{decimal} is software; \texttt{Half} is storage.
+  \end{itemize}
+\end{frame}
+
+\end{document}

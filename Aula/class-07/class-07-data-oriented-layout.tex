@@ -1,0 +1,421 @@
+\documentclass[aspectratio=169,11pt]{beamer}
+\input{../_preamble.tex}
+\title{Class 07 --- Data-Oriented Layout and Value Types}
+\subtitle{High-Performance C\# through Computer Architecture}
+\author{Self-study course}
+\date{}
+
+\lstset{language=[Sharp]C}
+
+\begin{document}
+
+\begin{frame}
+  \titlepage
+\end{frame}
+
+\begin{frame}{Where this sits}
+  \begin{columns}[T]
+    \begin{column}{0.55\textwidth}
+      \begin{itemize}
+        \item \textbf{Previous:} Class 06 --- caches, lines, strides, pointer chasing.
+        \item \textbf{This class:} choose the \emph{shape} of your data so that every loaded cache line is mostly useful:
+              objects vs.\ structs, padding, boxing, AoS vs.\ SoA.
+        \item \textbf{Next:} Class 08 --- virtual memory, allocators and allocation-free C\#.
+      \end{itemize}
+    \end{column}
+    \begin{column}{0.42\textwidth}
+      \small
+      \textbf{Model-course anchors}
+      \begin{itemize}
+        \item No backbone course has a dedicated lecture. Closest: CMU 15-213 Machine-Level Programming lectures
+              (L3--6) covering CS:APP 3.9 (structures, alignment).
+        \item Main text: Fabian, \emph{Data-Oriented Design}.
+      \end{itemize}
+    \end{column}
+  \end{columns}
+\end{frame}
+
+\begin{frame}{Learning goals}
+  \begin{enumerate}
+    \item Draw the memory layout of a .NET object, a struct, and arrays of each (x64).
+    \item Compute struct sizes with alignment and padding; use \texttt{[StructLayout]} deliberately.
+    \item Decide between \texttt{class} and \texttt{struct}; use \texttt{readonly struct}, \texttt{in} and \texttt{ref} to avoid copies.
+    \item Find and remove boxing on hot paths (generic constraints instead of interfaces/\texttt{object}).
+    \item Compute the useful-bytes ratio of a loop for AoS and SoA layouts, and convert between them.
+    \item Apply hot/cold splitting and the existential-processing idea from data-oriented design.
+  \end{enumerate}
+\end{frame}
+
+\begin{frame}{Motivation: how much of each line do you use?}
+  \begin{itemize}
+    \item A cache miss brings 64 bytes. If your loop uses 8 of them, 7/8 of the memory bandwidth is wasted.
+    \item Object-oriented modelling groups data by \emph{entity} (a particle, an order).
+          Loops process data by \emph{operation} (update all positions).
+    \item Data-oriented design (Fabian ch.~1): lay data out for the operations that run most, not for the nouns in the domain.
+  \end{itemize}
+  \[
+    \text{useful-bytes ratio} \;=\; \frac{\text{bytes the loop reads or writes per element}}{\text{bytes brought into cache per element}}
+  \]
+  \keyidea{When a loop is memory-bound (Class 06), its speed is roughly bandwidth $\times$ useful-bytes ratio.
+  Layout is the lever.}
+\end{frame}
+
+\begin{frame}{A reference-type object on x64}
+  \centering
+  \begin{tikzpicture}[c/.style={draw,minimum height=0.55cm,font=\scriptsize},arr/.style={-{Stealth},thick}]
+    \node[c,fill=gray!20,minimum width=2.0cm] (h) at (0,0) {object header};
+    \node[c,fill=accent!20,minimum width=2.0cm,anchor=west] (m) at (h.east) {MT pointer};
+    \node[c,fill=ok!15,minimum width=3.6cm,anchor=west] (f) at (m.east) {fields (runtime-ordered)};
+    \node[font=\tiny,below] at (h.south) {8 B, at offset $-8$};
+    \node[font=\tiny,below] at (m.south) {8 B, offset 0};
+    \node[font=\tiny,below] at (f.south) {offset 8 \ldots};
+    \node[draw,fill=accent!10,font=\scriptsize] (ref) at (-2.6,1.2) {reference};
+    \draw[arr] (ref.east) -| (m.north);
+  \end{tikzpicture}
+  \begin{itemize}\small
+    \item Every object pays 16 bytes of overhead (header + method-table pointer); the minimum object size on 64-bit is 24 bytes.
+    \item A reference points at the MT pointer; the header (hash code, lock state) sits just before it.
+    \item Class fields use \textbf{auto layout}: the runtime reorders them to reduce padding. You do not control the order.
+    \item Arrays: MT pointer, length, then the elements (Class 03: first element at offset 16).
+    \item Every object is separately allocated and tracked by the GC (Classes 08--09).
+  \end{itemize}
+\end{frame}
+
+\begin{frame}{Value types live inline}
+  \centering
+  \begin{tikzpicture}[c/.style={draw,minimum height=0.45cm,font=\tiny,inner sep=1pt},arr/.style={-{Stealth}}]
+    \node[font=\scriptsize,anchor=west] at (-0.6,-0.2) {\texttt{ParticleClass[]}: an array of references};
+    \node[c,fill=gray!20,minimum width=0.8cm] at (0,0.4) {hdr};
+    \foreach \i in {0,...,3} \node[c,fill=gray!10,minimum width=0.6cm] (r\i) at ({0.75+0.6*\i},0.4) {ref};
+    \foreach \i/\x/\y in {0/7.2/2.0,1/3.4/2.0,2/9.1/2.0,3/5.3/2.0} {
+      \node[c,fill=accent!15,minimum width=1.5cm] (o\i) at (\x,\y) {hdr|MT|fields};
+    }
+    \foreach \i in {0,...,3} \draw[arr] (r\i.north) -- (o\i.south);
+    \node[font=\scriptsize,anchor=west] at (-0.6,-1.1) {\texttt{ParticleStruct[]}: the values themselves, back to back};
+    \node[c,fill=gray!20,minimum width=0.8cm] at (0,-1.7) {hdr};
+    \foreach \i in {0,...,5} \node[c,fill=ok!20,minimum width=1.5cm] at ({1.15+1.5*\i},-1.7) {fields};
+  \end{tikzpicture}
+  \begin{itemize}\small
+    \item A struct is stored where it is declared: in a local, a field, or an array element. No header, no MT pointer.
+    \item \texttt{struct[]}: one allocation, contiguous, prefetcher-friendly. \texttt{class[]}: $n+1$ allocations and a dependent load per element.
+    \item The price: assignment and parameter passing \textbf{copy} the whole value.
+  \end{itemize}
+\end{frame}
+
+\begin{frame}[fragile]{Alignment and padding (CS:APP 3.9.3)}
+  \begin{columns}[T]
+    \begin{column}{0.5\textwidth}
+\begin{lstlisting}
+struct Bad  { byte A; long B; byte C; }
+struct Good { long B; byte A; byte C; }
+
+Unsafe.SizeOf<Bad>();    // 24
+Unsafe.SizeOf<Good>();   // 16
+\end{lstlisting}
+      \small
+      \begin{itemize}
+        \item Each field is aligned to its size; the struct size is a multiple of its largest alignment.
+        \item C\# structs default to \texttt{LayoutKind.Sequential}: declaration order is kept, so order fields largest first.
+      \end{itemize}
+    \end{column}
+    \begin{column}{0.47\textwidth}
+      \centering
+      \begin{tikzpicture}[x=0.22cm,y=0.5cm,b/.style={draw,minimum height=0.45cm,inner sep=0,font=\tiny}]
+        \node[font=\scriptsize,anchor=east] at (-0.3,0) {Bad};
+        \node[b,fill=accent!25,minimum width=0.22cm,anchor=west] at (0,0) {};
+        \node[b,fill=gray!10,minimum width=1.54cm,anchor=west] at (1,0) {pad};
+        \node[b,fill=ok!25,minimum width=1.76cm,anchor=west] at (8,0) {B};
+        \node[b,fill=warn!25,minimum width=0.22cm,anchor=west] at (16,0) {};
+        \node[b,fill=gray!10,minimum width=1.54cm,anchor=west] at (17,0) {pad};
+        \node[font=\scriptsize,anchor=east] at (-0.3,-1.2) {Good};
+        \node[b,fill=ok!25,minimum width=1.76cm,anchor=west] at (0,-1.2) {B};
+        \node[b,fill=accent!25,minimum width=0.22cm,anchor=west] at (8,-1.2) {};
+        \node[b,fill=warn!25,minimum width=0.22cm,anchor=west] at (9,-1.2) {};
+        \node[b,fill=gray!10,minimum width=1.32cm,anchor=west] at (10,-1.2) {pad};
+        \foreach \x in {0,8,16,24} \node[font=\tiny] at (\x,-2.0) {\x};
+      \end{tikzpicture}
+
+      \scriptsize A = blue, C = red. Bad wastes 14 of 24 bytes; an array of 1M \texttt{Bad} is 8 MB larger than one of \texttt{Good}.
+    \end{column}
+  \end{columns}
+\end{frame}
+
+\begin{frame}[fragile]{\texttt{[StructLayout]} and friends}
+\begin{lstlisting}
+[StructLayout(LayoutKind.Auto)]              // let the runtime reorder fields
+struct Packed { public byte A; public long B; public byte C; }
+
+[StructLayout(LayoutKind.Sequential, Pack = 1)] // 10 bytes, B misaligned: slower access
+struct Wire { public byte A; public long B; public byte C; }
+
+[StructLayout(LayoutKind.Explicit)]          // a union: same 8 bytes seen two ways
+struct DoubleBits { [FieldOffset(0)] public double D; [FieldOffset(0)] public ulong U; }
+
+[StructLayout(LayoutKind.Sequential, Size = 64)] // pad to a cache line (Class 11)
+struct PaddedCounter { public long Value; }
+\end{lstlisting}
+  \begin{itemize}\small
+    \item \texttt{Pack} and \texttt{Explicit} exist mainly for interop and binary formats; \texttt{Size} for padding.
+    \item Overlapping a reference with another field in \texttt{Explicit} layout is rejected at type load.
+    \item For structs that contain references the runtime may not honour \texttt{Sequential} for the managed layout:
+          measure with \texttt{Unsafe.SizeOf}, do not assume.
+  \end{itemize}
+\end{frame}
+
+\begin{frame}{\texttt{struct} or \texttt{class}?}
+  \begin{columns}[T]
+    \begin{column}{0.5\textwidth}
+      \textbf{Struct} when
+      \begin{itemize}\small
+        \item it is a small value (the .NET design guidelines suggest under 16 bytes as a rule of thumb) or is stored in large arrays;
+        \item it has value semantics (no identity), ideally immutable (Wagner item~3);
+        \item it is rarely boxed;
+        \item \texttt{default} (all zeros) is a valid value (Wagner item~5).
+      \end{itemize}
+    \end{column}
+    \begin{column}{0.47\textwidth}
+      \textbf{Class} when
+      \begin{itemize}\small
+        \item it has identity or is shared and mutated through several references;
+        \item it is large and passed around a lot (copies would dominate);
+        \item it participates in polymorphism through virtual methods;
+        \item its lifetime is long and independent.
+      \end{itemize}
+    \end{column}
+  \end{columns}
+  \medskip
+  \small Large structs are fine \emph{in arrays} when you access them by \texttt{ref}; the cost is copying, not storing (Wagner item~4, Kokosa ch.~4).
+\end{frame}
+
+\begin{frame}[fragile]{Avoiding copies: \texttt{readonly}, \texttt{in}, \texttt{ref}}
+\begin{lstlisting}
+struct Vec3 { public double X, Y, Z; public double Len() => Math.Sqrt(X*X + Y*Y + Z*Z); }
+readonly struct RVec3 { public readonly double X, Y, Z; public double Len() => Math.Sqrt(X*X + Y*Y + Z*Z); }
+
+static double A(in Vec3 v)  => v.Len();   // defensive COPY: Len() might mutate a readonly ref
+static double B(in RVec3 v) => v.Len();   // no copy: readonly struct cannot mutate
+
+ref Particle p = ref particles[i];          // ref local: no copy, writes go to the array
+p.X += p.VX * dt;
+\end{lstlisting}
+  \begin{itemize}\small
+    \item \texttt{in} passes a read-only reference; calling a non-readonly member on it forces a hidden copy (Kokosa ch.~13, \emph{Readonly Ref and in Parameters}).
+    \item Fix with \texttt{readonly struct} or \texttt{readonly} members (\texttt{public readonly double Len()}).
+    \item \texttt{foreach} over a \texttt{struct[]} copies each element into the loop variable; use \texttt{ref} iteration (later frame) for large structs.
+  \end{itemize}
+\end{frame}
+
+\begin{frame}[fragile]{Boxing: the hidden allocation}
+\begin{lstlisting}
+int n = 42;
+object o = n;                              // box: heap allocation + copy
+IComparable<int> c = n;                    // box: struct seen through an interface
+var list = new List<IShape> { new CircleS(1) };  // CircleS is a struct: boxed
+
+static int CmpBoxed(IComparable<int> a, int b) => a.CompareTo(b);     // caller boxes
+static int CmpGeneric<T>(T a, T b) where T : IComparable<T> => a.CompareTo(b); // no box
+\end{lstlisting}
+  \begin{itemize}\small
+    \item A boxed struct is a full object (header + MT + value): the allocation, the GC work and the pointer chase all return.
+    \item Generic methods constrained to an interface get a specialised copy per struct type: direct (inlinable) calls, no boxing (Class 03).
+    \item Find boxing with \texttt{[MemoryDiagnoser]} (\emph{Allocated} $> 0$) and in IL (\texttt{box} instructions).
+  \end{itemize}
+\end{frame}
+
+\begin{frame}[fragile]{Equality, hashing and \texttt{record struct}}
+\begin{lstlisting}
+// slow key: falls back to ValueType.Equals / GetHashCode (may use reflection)
+struct KeyA { public int X; public string Name; }
+
+// fast key: strongly typed equality, no boxing in Dictionary<KeyB, V>
+readonly struct KeyB : IEquatable<KeyB>
+{
+    public readonly int X; public readonly string Name;
+    public KeyB(int x, string name) { X = x; Name = name; }
+    public bool Equals(KeyB o) => X == o.X && Name == o.Name;
+    public override bool Equals(object? o) => o is KeyB k && Equals(k);
+    public override int GetHashCode() => HashCode.Combine(X, Name);
+}
+
+// or let the compiler generate all of it:
+readonly record struct KeyC(int X, string Name);
+\end{lstlisting}
+  \small Struct keys in hash tables need \texttt{IEquatable<T>}; \texttt{record struct} generates it.
+\end{frame}
+
+\begin{frame}[fragile]{Fixed-size buffers inside a struct: \texttt{[InlineArray]}}
+\begin{lstlisting}
+[System.Runtime.CompilerServices.InlineArray(8)]
+public struct Int8 { private int _e0; }       // 8 ints stored inline: 32 bytes
+
+public struct SmallPath
+{
+    public int Count;
+    public Int8 Nodes;                          // no separate int[] object, no pointer
+}
+
+var p = new SmallPath();
+p.Nodes[0] = 42;
+Span<int> s = p.Nodes;                          // indexable as a span
+\end{lstlisting}
+  \begin{itemize}\small
+    \item C\# 12 / .NET 8: a struct with one field and \texttt{[InlineArray(N)]} becomes $N$ consecutive elements.
+    \item Replaces small arrays inside value types: one fewer object, one fewer dependent load.
+    \item Older alternative: \texttt{fixed int buf[8]} in an \texttt{unsafe} struct (primitive types only; Hejlsberg ch.~18).
+  \end{itemize}
+\end{frame}
+
+\begin{frame}{AoS vs.\ SoA}
+  \centering
+  \begin{tikzpicture}[c/.style={draw,minimum height=0.42cm,minimum width=0.42cm,inner sep=0,font=\tiny}]
+    \node[font=\scriptsize,anchor=west] at (-0.2,1.0) {Array of Structs: \texttt{Particle[]} with X Y Z VX VY VZ M Id};
+    \foreach \p in {0,1} {
+      \foreach \f/\col [count=\k from 0] in {X/ok!35,Y/ok!35,Z/gray!10,VX/ok!35,VY/ok!35,VZ/gray!10,M/gray!10,Id/gray!10}
+        \node[c,fill=\col] at ({0.42*(8*\p+\k)+0.2},0.4) {\f};
+    }
+    \draw[decorate,decoration={brace,amplitude=4pt,mirror}] (0,0.1) -- (6.72,0.1) node[midway,below=4pt,font=\tiny] {one 64-byte line = 2 particles; the update uses 16 of each 32 bytes};
+    \node[font=\scriptsize,anchor=west] at (-0.2,-1.0) {Struct of Arrays: one array per field};
+    \foreach \f/\y/\col in {X/-1.6/ok!35,Y/-2.05/ok!35,VX/-2.5/ok!35,VY/-2.95/ok!35} {
+      \node[font=\tiny,anchor=east] at (0,\y) {\texttt{\f[]}};
+      \foreach \k in {0,...,15} \node[c,fill=\col] at ({0.42*\k+0.2},\y) {};
+    }
+    \node[font=\tiny,anchor=west] at (7.0,-2.3) {every byte loaded is used; unit stride; SIMD-ready (Class 10)};
+  \end{tikzpicture}
+  \begin{itemize}\small
+    \item AoS is right when an operation uses most fields of one entity; SoA when it uses few fields of many entities.
+    \item Hybrid (AoSoA) and hot/cold splitting sit in between.
+  \end{itemize}
+\end{frame}
+
+\begin{frame}[fragile]{Worked example: three particle layouts}
+\begin{lstlisting}
+class ParticleC  { public float X, Y, Z, VX, VY, VZ, Mass; public int Id; } // object
+struct ParticleS { public float X, Y, Z, VX, VY, VZ, Mass; public int Id; } // 32 B
+
+sealed class ParticlesSoA { public float[] X, Y, VX, VY; /* + Z, VZ, Mass, Id */ }
+
+static void StepClass(ParticleC[] ps, float dt)
+{ foreach (var p in ps) { p.X += p.VX * dt; p.Y += p.VY * dt; } }
+
+static void StepStruct(ParticleS[] ps, float dt)
+{ foreach (ref var p in ps.AsSpan()) { p.X += p.VX * dt; p.Y += p.VY * dt; } }
+
+static void StepSoA(ParticlesSoA s, float dt)
+{
+    Span<float> x = s.X, y = s.Y;
+    ReadOnlySpan<float> vx = s.VX, vy = s.VY;
+    for (int i = 0; i < x.Length; i++) { x[i] += vx[i] * dt; y[i] += vy[i] * dt; }
+}
+\end{lstlisting}
+\end{frame}
+
+\begin{frame}{Useful-bytes arithmetic for the step}
+  \centering\small
+  \begin{tabular}{lccc}
+    \toprule
+    Layout & bytes per particle in memory & bytes used & ratio \\
+    \midrule
+    \texttt{ParticleC[]} & $8$ (ref) $+ 16$ (hdr, MT) $+ 32 = 56$ & 16 & $\approx 0.29$ \\
+    \texttt{ParticleS[]} & $32$ & 16 & $0.5$ \\
+    SoA (4 arrays used) & $16$ & 16 & $1.0$ \\
+    \bottomrule
+  \end{tabular}
+  \begin{itemize}\small
+    \item Arithmetic is identical in all three. When memory-bound, the ratio predicts the ranking; the class version adds a dependent load per particle and objects that may be scattered.
+    \item The ratio is a prediction, not a result: the lab measures it. Expect the gap to be smaller when everything fits in L1.
+    \item SoA's \texttt{StepSoA} also has simple, unit-stride loops: easy bounds-check removal and the natural input for SIMD.
+  \end{itemize}
+\end{frame}
+
+\begin{frame}[fragile]{Updating structs in place}
+\begin{lstlisting}
+var list = new List<ParticleS>(n);
+// list[i].X += 1;              // error CS1612: the indexer returns a copy
+
+Span<ParticleS> span = CollectionsMarshal.AsSpan(list);   // view of the backing array
+foreach (ref ParticleS p in span)                          // ref iteration: no copies
+    p.X += p.VX * dt;
+// do not Add/Remove while holding `span`: the backing array may be replaced
+\end{lstlisting}
+  \begin{itemize}\small
+    \item With structs, \emph{where} you hold the value matters: a copy, a \texttt{ref} to the array element, or a span.
+    \item Prefer \texttt{T[]} or a \texttt{Span<T>} over the storage in hot loops; \texttt{List<T>} indexers return copies.
+    \item \texttt{ref} locals and \texttt{ref} returns let APIs hand out references into arrays without copying (Kokosa ch.~13).
+  \end{itemize}
+\end{frame}
+
+\begin{frame}[fragile]{Hot/cold splitting and existential processing}
+\begin{lstlisting}
+public struct Motion { public float X, Y, VX, VY; }        // hot: every frame
+public sealed class Info { public string Name = ""; public DateTime Spawned; } // cold: UI only
+
+Motion[] motion;   Info[] info;            // same index = same entity
+int[] burning;                             // indices of entities that ARE burning
+\end{lstlisting}
+  \begin{itemize}\small
+    \item \textbf{Hot/cold split}: keep rarely used fields out of the arrays the hot loop streams.
+    \item \textbf{Existential processing} (Fabian ch.~3): instead of a \texttt{bool IsBurning} tested in every iteration,
+          keep a list of the entities that are burning. No branch, no wasted bytes, and the loop length is the work.
+    \item \textbf{Component-based objects} (Fabian ch.~4, ECS): an entity is an index; each component type lives in its own dense array;
+          systems loop over the arrays they need.
+  \end{itemize}
+\end{frame}
+
+\begin{frame}{Pitfalls}
+  \begin{itemize}
+    \item Large mutable structs passed by value: copies dominate. Use \texttt{in}/\texttt{ref} and \texttt{readonly struct}.
+    \item Mutating a copy (\texttt{foreach} variable, \texttt{List<T>} indexer, \texttt{readonly} field) and losing the update.
+    \item Structs stored as \texttt{object} or interface: boxing brings back allocation and indirection.
+    \item Struct dictionary keys without \texttt{IEquatable<T>}.
+    \item Field order that wastes bytes to padding; \texttt{Pack = 1} ``to save memory'' with misaligned access.
+    \item SoA everywhere: operations on a whole entity become awkward and scattered across arrays. Lay out for the hot loops only.
+  \end{itemize}
+\end{frame}
+
+\begin{frame}{Lab brief}
+  \labbox{\textbf{Labs/lab-07-data-oriented-layout/}\\[2pt]
+  Particle update loop over 1M particles: \texttt{class} AoS $\to$ \texttt{struct} AoS $\to$ SoA (\texttt{float[] x, y, vx, vy}).
+  BenchmarkDotNet with \texttt{[MemoryDiagnoser]}.
+  \begin{itemize}\small
+    \item \textbf{Target}: SoA $\geq 3\times$ class-AoS throughput, and 0 B allocated per frame.
+    \item Compute the useful-bytes ratio of each layout and compare its prediction with the measured ratios.
+    \item Extension: shuffle the class objects' allocation order and measure again (pointer chasing, Class 06).
+  \end{itemize}}
+  \small Record CPU and cache sizes; repeat with a particle count that fits in L2.
+\end{frame}
+
+\begin{frame}{Readings}
+  \begin{itemize}\small
+    \reading{Fabian, \emph{Data-Oriented Design}, ch.~1 \emph{Data-Oriented Design}, ch.~4 \emph{Component Based Objects}, ch.~8 \emph{Optimisations}, ch.~9 \emph{Helping the compiler}}{core}
+    \reading{Kokosa et al., \emph{Pro .NET Memory Management} 2e, ch.~4 \emph{.NET Fundamentals} (type system, boxing, data locality), ch.~13 \emph{Miscellaneous Topics} (managed pointers, readonly/ref structs, inline arrays, layout)}{.NET}
+    \reading{Richter, \emph{CLR via C\#} 4e, ch.~5 \emph{Primitive, Reference, and Value Types}}{.NET}
+    \reading{Wagner, \emph{More Effective C\#} 2e, items 3--5 (value types)}{.NET}
+    \reading{Hejlsberg et al., \emph{The C\# Programming Language} 4e, ch.~11 \emph{Structs}}{language}
+    \reading{Alls, \emph{High-Performance Programming in C\# and .NET}, ch.~3 \emph{Predefined Data Types and Memory Allocations}}{.NET}
+    \reading{CS:APP 3e, 3.9 \emph{Heterogeneous Data Structures} (3.9.3 alignment)}{architecture}
+  \end{itemize}
+\end{frame}
+
+\begin{frame}{Self-check questions}
+  \begin{enumerate}
+    \item How many bytes does an object with one \texttt{int} field occupy on x64, and why?
+    \item Compute \texttt{Unsafe.SizeOf} for \texttt{struct \{ int a; long b; short c; \}} and for its best field order.
+    \item Why does calling a method on an \texttt{in} parameter sometimes copy the struct? Two ways to prevent it?
+    \item Where does boxing happen in \texttt{List<IShape>} holding a struct, and how does a generic constraint avoid it?
+    \item Compute the useful-bytes ratio of \texttt{StepStruct} if the update also reads \texttt{Mass}.
+    \item When is AoS the better layout?
+    \item What does ``existential processing'' replace, and what does it save?
+  \end{enumerate}
+\end{frame}
+
+\begin{frame}{Summary}
+  \begin{itemize}
+    \item Objects cost a header, an MT pointer, an allocation and a pointer per access; structs are stored inline.
+    \item Alignment adds padding: order fields largest first; \texttt{[StructLayout]} is for interop and padding on purpose.
+    \item Structs avoid allocation but copy on assignment: use \texttt{readonly}, \texttt{in}, \texttt{ref}, spans.
+    \item Boxing silently turns a struct back into an object: use generic constraints and \texttt{IEquatable<T>}.
+    \item Choose AoS or SoA by the useful-bytes ratio of your hot loops; split hot from cold; process only what exists.
+  \end{itemize}
+\end{frame}
+
+\end{document}
