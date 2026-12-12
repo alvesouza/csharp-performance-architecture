@@ -17,8 +17,8 @@ Always ask about, at minimum:
 2. **Degree of math complexity / difficulty** — easy / medium / hard (see calibration in Step 4). This is the axis of how INTERTWINED topics are and how COMPLEX the math is.
 3. **Math-intensive ratio** — confirm the 30–45% split; for non-math topics, whether to include math-intensive questions at all (see Step 3). Do **not** ask whether to use numbers: math questions are always symbolic (see "Symbolic, not numerical" in Step 4).
 4. **Generation mode** — file-content / file-subject / topic-focused (see Step 1).
-5. **Foundations — always ask whether to include them** (never assume): a dedicated
-   *foundations quiz*, an *opening foundations block*, or *none* (see "Foundations first" in
+5. **Foundations — always ask whether this quiz should be a foundations quiz** (never assume),
+   on every quiz request: a dedicated *foundations quiz*, an *opening foundations block*, or *none* (see "Foundations first" in
    Step 4). Recommend the dedicated quiz when the quizzes directory has no earlier quiz on this
    topic, otherwise the opening block. Foundations questions are always **medium** difficulty,
    whatever difficulty is chosen for the rest of the quiz.
