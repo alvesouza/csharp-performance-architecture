@@ -1,0 +1,5 @@
+#!/bin/sh
+# Copy new/changed quizzes into ../Quiz before the push (see .claude/hooks/sync_quizzes.py).
+# Never blocks the push.
+python "$(git rev-parse --show-toplevel)/.claude/hooks/sync_quizzes.py" </dev/null || true
+exit 0
