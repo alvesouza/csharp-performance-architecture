@@ -242,7 +242,9 @@ function parseQuiz(md) {
         i++;
       }
 
-      quiz.questions.push({ tag: currentTag, problem: currentProblem, text: qText, options, correct, explanation, ref, similar });
+      // `code` spans -> escaped <code>: KaTeX auto-render skips <code>, and escaping keeps vector<int> visible
+      const inl = s => s && s.replace(/`([^`]+)`/g, (_, c) => '<code>' + c.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;') + '</code>');
+      quiz.questions.push({ tag: currentTag, problem: inl(currentProblem), text: inl(qText), options: options.map(inl), correct, explanation: inl(explanation), ref: inl(ref), similar: inl(similar) });
       continue;
     }
     i++;
