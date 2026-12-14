@@ -2,238 +2,892 @@ Class 08. Virtual memory, allocators, and allocation-free C sharp. A narrated sc
 
 How to listen.
 
-This is the listening version of class 08 of the course on efficient C sharp and dot net through computer architecture. It carries the content of the slides and the unit rules file. Formulas are spoken in words. Code is never read aloud: you hear what each routine takes, what it does step by step, and the trap that breaks it.
+This is the listening version of class 08 of the course High-Performance C sharp through Computer Architecture. It follows the rebuilt slide deck frame by frame, together with the unit rules file for unit 08. Nothing is summarised away: every definition, proposition, proof, worked example and measured number on the slides is here.
 
-There are six teaching parts: the three costs of one allocation; virtual memory and translation; how malloc works; the dot net allocation context; the allocation-free toolbox; and the worked example with the lab. Then come pitfalls, a spoken formula sheet, the implementation patterns, the reading route, a self-test with pauses, a glossary, and the whole topic in five lines.
+Formulas are spoken in words, the way you would dictate them to someone writing on a board. Tables are read as enumerations: first the dimension, then each row. Code and assembly are never read aloud. Instead you hear the order of operations: what a routine takes, what it does step by step, and the one trap that breaks it.
 
-One course rule applies throughout: every claim about speed is proved with a BenchmarkDotNet measurement, on your machine, as a ratio against a baseline.
+Every measured number in this class comes from the course machine, an Intel Core i7-9750H laptop processor running Windows 11 and dot net 10, unless the narration names another source. When you hear a number, you also hear where it came from.
 
-Part one. Where this sits, and the three costs of one new.
+The class has eight teaching parts. Part one, motivation: the three costs of one new. Part two, the formal setup: pages, page tables, the translation lookaside buffer, reserve, commit and resident memory, and what an allocator must achieve. Part three, translation theory: multi-level tables, translation lookaside buffer reach, effective translation time, and page faults. Part four, allocator theory: free lists, placement, coalescing and fragmentation. Part five, the dot net allocator, read in the machine code. Part six, the allocation-free toolbox in C sharp. Part seven, eight worked examples. Part eight, the empirical side: how to measure all of this.
 
-Class 07 was data-oriented layout: what an object costs in bytes. This class asks where those bytes come from — pages, the translation lookaside buffer, allocators — and how to write hot paths that allocate nothing. Class 09 covers what the garbage collector does with the bytes you did allocate.
+Then come the support parts: pitfalls, the in-class exercises with pauses, a spoken formula sheet, the implementation routines, the lab brief, the reading route, a self-test, a glossary, and the whole topic in five lines.
 
-The model courses: Carnegie Mellon 15-213 lectures 11 and 12, Virtual Memory, Concepts and Details, and 13 and 14, Dynamic Memory Allocation, Basic and Advanced, with the malloc lab; Cornell CS 3410 week 3, Heap and Allocation, and week 12, Virtual Memory; MIT 6.172 lecture 11, Storage Allocation, and 12, Parallel Storage Allocation; and the Harvard CS 61 Malloc problem set.
+One course rule applies throughout. Every claim about speed is proved with a BenchmarkDotNet measurement, on your machine, reported as a ratio against a baseline. Bytes allocated per operation are measured first; time is confirmed after.
 
-By the end you can trace a virtual address through a four-level x86-64 page table; distinguish reserved, committed and resident memory and read them in Task Manager or dotnet-counters; explain free-list allocators and why a bump allocator is faster; account for the full cost of a managed allocation — the bump, the zeroing, and the collection work it causes later; pick the right allocation-free tool; and prove the result with the memory diagnoser, as bytes per operation against a baseline.
+A word on vocabulary before we start. The translation lookaside buffer is abbreviated T L B; after this paragraph the narration says "the T L B". The virtual page number is V P N, the virtual page offset is V P O, the physical page number is P P N, the physical page offset is P P O, and a page table entry is a P T E. The large object heap is the L O H, the small object heap is the S O H, and the garbage collector is the G C. The book Computer Systems, A Programmer's Perspective, by Bryant and O'Hallaron, is called CS APP. Modern Operating Systems, by Tanenbaum and Bos, is called MOS.
 
-One new has three costs. First, allocate: in dot net usually a pointer bump, cheap. Second, touch: fresh memory is not in cache, and new pages may not even be mapped yet, which means a page fault, a zero-fill, and a translation miss. Third, reclaim: every byte allocated brings the next collection closer, and survivors are copied. So allocation-free hot paths remove costs two and three from the loop, not just cost one. Measure bytes allocated per operation first. Time follows bytes far more often than the reverse — but confirm it on your CPU.
+Part one. Where this sits, and why it matters.
 
-Checklist for part one. Name the three costs in order. Say why removing an allocation removes more than the bump.
+Class 07 was data-oriented layout and value types: what an object costs in bytes. This class asks where those bytes come from, meaning pages, the T L B and allocators, and how to write hot paths that allocate nothing. The next class, class 09, covers garbage collector internals and tuning: what happens to the bytes you did allocate.
 
-Part two. Virtual memory and address translation. CS APP chapter 9, sections 9.1 to 9.6.
+The model courses behind this class are these. Carnegie Mellon 15-213, lectures 11 and 12, Virtual Memory, Concepts and Details, and lectures 13 and 14, Dynamic Memory Allocation, Basic and Advanced, together with the malloc lab. Cornell CS 3410, week 3, Heap and Allocation, and week 12, Virtual Memory one and two. MIT 6.172, lecture 11, Storage Allocation, and lecture 12, Parallel Storage Allocation. And the Harvard CS 61 Malloc problem set.
 
-Two point one. Every process sees its own address space.
+The learning goals. By the end of this class you can do seven things. One: translate a virtual address by hand, meaning find its V P N, its T L B index and tag, its page table entry, its physical page number, and its cache index and tag, and also trace it through a four-level x86-64 page table. Two: compute page table sizes, T L B reach and the effective translation time, and explain page faults and demand paging. Three: distinguish reserved, committed and resident memory, and read each number in a tool. Four: explain free-list allocators, meaning the block format, the fit policies, coalescing and fragmentation, and explain why a bump allocator is faster. Five: read the dot net allocation fast path in the JIT output and account for the full cost of an allocation. Six: pick the right allocation-free tool: Span of T, stackalloc, ArrayPool of T, Memory of T, string dot Create, UTF-8 literals, and SearchValues. Seven: prove the result with the memory diagnoser attribute and with counters, as ratios against a baseline.
 
-Picture three columns: the virtual pages of process A, numbered 0 to 4; the page table; and the physical pages in DRAM, numbered 0 to 3. Walk the table. Virtual page 0 is valid and maps to physical page 2. Virtual page 1 is not mapped. Virtual page 2 maps to physical page 0. Virtual page 3 is on disk, in swap or a file. Virtual page 4 maps to physical page 3. Virtual order has nothing to do with physical order.
+Motivation one. The three costs of one new.
 
-The unit of mapping is the page: 4 kibibytes on x86-64 and most Arm64 setups. Large pages of 2 mebibytes exist, and 1 gibibyte pages too. Touching an unmapped or on-disk page traps into the operating system: a page fault.
+When you write new in C sharp, you pay three costs, in this order.
 
-Two point two. Translation on x86-64 with four-level paging.
+First, allocate. In dot net this is usually a pointer bump, and it is cheap.
 
-A 48-bit virtual address has five fields. Four 9-bit indices — into the top table, called PML4, then the page directory pointer table, the page directory, and the page table — and a 12-bit page offset. The four indices, 36 bits, form the virtual page number and drive four table lookups. The offset is copied unchanged.
+Second, touch. Fresh memory is not in the cache. New pages may not even be mapped yet, which means a page fault, a zero-fill by the kernel, and a T L B miss.
 
-Why those widths. The page size is 2 to the 12, which is 4,096 bytes. Each table holds 2 to the 9, which is 512 entries, of 8 bytes each, and 512 times 8 is 4,096: each table is exactly one page.
+Third, reclaim. Every byte allocated brings the next garbage collection closer, and the objects that survive are copied. That is class 09.
 
-A full walk is up to four dependent memory reads before the data read itself. A control register, CR3, points at the top table; switching process means switching CR3, which loses the cached translations unless they are tagged. The physical address is the physical page number from the last level, concatenated with the 12-bit offset. Translation is a pointer chase, and the hardware hides it with a cache of translations: the translation lookaside buffer, from now on the TLB.
+So an allocation-free hot path removes costs two and three from the loop, not just cost one. The key idea on this slide: measure bytes allocated per operation first, with the memory diagnoser. Time follows bytes often, but confirm it on your CPU.
 
-Two point three. The TLB and its reach.
+Motivation two. Allocating one gibibyte costs almost nothing, until you touch it.
 
-The CPU looks up the virtual address in the TLB. On a hit, it gets the physical address and goes straight to the caches or DRAM. On a miss, the hardware walks the page table first.
+The experiment runs like this. Read the process working set, which is the amount of physical memory the process holds right now. Allocate a byte array of one gibibyte, that is two to the thirtieth bytes. Read the working set again. Then walk the array with a stride of 4096 bytes, writing the value 1 into one byte of every page. Read the working set a third time. Then walk the array again with the same stride, writing the value 2, and read the working set a fourth time.
 
-TLB reach equals the number of entries times the page size. When the working set is greater than the reach, random accesses pay a walk, though the walk itself may hit in the data cache. Large pages raise the reach of each entry 512 times, because 2 mebibytes divided by 4 kibibytes is 512. Look up your own core's TLB sizes, for example in Agner Fog's microarchitecture manual; do not assume them.
+The measured result, on dot net 10, Windows 11, on the i7-9750H, was the following. The change in working set after the new itself: 0 mebibytes. After the first pass, which touches 262,144 pages: plus 1028 mebibytes. After the second pass: 0 mebibytes.
 
-Worked case. A 1,536-entry second-level TLB with 4-kibibyte pages reaches 1,536 times 4 kibibytes, which is 6 mebibytes. With 2-mebibyte pages it reaches 3,072 mebibytes, which is 3 gibibytes.
+So the array is a valid, zero-filled, one-gibibyte object, living in generation 2 because it is on the large object heap, and yet it has no physical memory behind it. Physical pages arrive one fault at a time, on first touch. The second pass touches the same pages, which are already resident, and costs nothing extra in memory.
 
-The pitfall: pointer-rich object graphs spread over a big heap scatter accesses across pages, causing cache misses and TLB misses together. Dense arrays of structs, from class 07, help both.
+Motivation three. A parser that allocates more than it reads.
 
-Two point four. Reserve, commit, resident: three different numbers.
+The input is a web log line of five comma-separated fields: a timestamp, 2026-12-11, the letter T, 10 colon 15 colon 02, the letter Z; then the method GET; then the path slash api slash items, which the narration will just call the items path; then the status 200; then a byte count, 1532.
 
-Reserve claims a range of addresses with no backing: on Windows, virtual-alloc with the reserve flag; on Linux, mmap with protection none. Commit promises backing store, RAM or the page file, for part of the range, charged against the commit limit; Linux overcommits. Resident means physically in RAM now. A page becomes resident on first touch: the touch faults, the operating system zero-fills a frame, and maps it. A minor fault only maps a page already in memory; a major fault reads from disk.
+The baseline loop does this for each line: split the line on commas, which produces one array of strings plus five new strings; parse the fourth field as an integer; if it equals 200, parse the fifth field as a long integer and add it to the total.
 
-Picture a bar in three segments: committed and resident; committed but untouched; and the largest, reserved only, just addresses.
+Using the size rules taught later in this class, you can predict 272 bytes allocated per line: one string array of five elements, which is 64 bytes, plus five strings of 64, 32, 48, 32 and 32 bytes.
 
-The dot net garbage collector reserves a large virtual range up front and commits memory as the heap grows, in regions since dot net 7, as Kokosa chapter 5 describes. So virtual size is meaningless as a footprint. Virtual size, private bytes or commit, and working set answer different questions. Watch committed memory, working set, and GC heap size.
+Measured: 544 bytes per call for two such lines. The span version of the same loop: 0 bytes.
 
-Checklist for part two. Split a 48-bit address into four 9-bit indices and a 12-bit offset, and justify 9 bits. Say what a TLB miss costs. Compute TLB reach. Define reserve, commit and resident, and minor versus major faults.
+Every one of those 272 bytes is written, first zeroed and then filled, occupies cache lines, and becomes garbage a few instructions later. The key idea: by the end of the class you will predict the 272, remove it, and measure the time effect with BenchmarkDotNet.
 
-Part three. How malloc works. CS APP section 9.9.
+Checklist for part one. You should be able to name the three costs of a new in order. You should be able to say why removing an allocation removes more than the pointer bump. You should be able to explain why a one-gibibyte array adds nothing to the working set until it is touched.
 
-An allocator balances two goals: throughput, in operations per second, and peak utilization. Peak utilization after k requests, U sub k, equals the maximum over i up to k of the payload P sub i, divided by the heap size H sub k. In words: the most live payload you ever had, divided by how big the heap grew.
+Part two. The formal setup. Definitions one to five, from CS APP chapter 9, sections 9.1 to 9.3 and 9.9.
 
-Picture a row of blocks, each with a small header: used 32 bytes, free 24, used 48, free 16, used 32. An arrow links the two free blocks: an explicit free list. Each header holds the block size plus an allocated bit; boundary tags copy it at the block's end, which allows coalescing.
+Definition one. Virtual and physical addresses.
 
-Three designs. An implicit free list uses only headers and scans every block linearly. An explicit free list doubly links just the free blocks. Segregated lists keep one list per size class, near constant time. Placement is first fit, the first block large enough; next fit, resuming where the last search stopped; or best fit, the smallest block large enough. Freeing marks the block free and coalesces it with free neighbours, in constant time thanks to boundary tags.
+The virtual address space has N bytes, where N equals two to the power n. The physical address space has M bytes, where M equals two to the power m. Both are cut into pages of P bytes, where P equals two to the power p. The pages of the virtual space are virtual pages; the pages of physical memory are physical pages, also called page frames.
 
-Internal fragmentation is padding and headers inside a block. External fragmentation is enough free bytes in total but no single block big enough.
+A virtual address splits into two fields. The high n minus p bits are the virtual page number. The low p bits are the virtual page offset. A physical address splits the same way: the physical page number, of m minus p bits, and the physical page offset, of p bits.
 
-The architectural point: a free-list search touches headers scattered across memory. A size-class lookup is better. A bump is best.
+Translation keeps the offset. The physical page offset equals the virtual page offset. The diagram on this slide shows the virtual page number going through the page table or the T L B to become the physical page number, while the offset is simply copied across.
 
-Checklist for part three. State peak utilization. Describe the three list designs and the three fits. Define both fragmentations and one remedy for each: finer size classes for internal, coalescing or compaction for external.
+On x86-64 today, n is 48, which gives canonical 48-bit addresses, and p is 12, which gives 4-kibibyte pages. Large pages of 2 mebibytes and 1 gibibyte also exist.
 
-Part four. The dot net allocation context. Kokosa chapter 6.
+Definition two. Page table, page table entry, page hit, page fault.
 
-Picture gen0 memory as a bar: older objects, then thread one's new objects, then thread one's zeroed but unused space, then thread two's context, then free space. Thread one's context is bounded by two pointers: the allocation pointer and the allocation limit.
+A page table maps each virtual page number to a page table entry. The entry holds a valid bit, the physical page number if the entry is valid, and permission bits: read, write and execute, and user or supervisor.
 
-The fast path, a JIT helper: let p be the allocation pointer; move the pointer to p plus the object size; if it is still less than or equal to the limit, write the method-table pointer at p and return p. No search, no lock, memory already zeroed.
+A page hit means the entry is valid. The memory management unit forms the physical address by concatenating the physical page number with the virtual page offset.
 
-The slow path runs when the context is exhausted: the runtime hands out a new zeroed chunk, the allocation quantum, or triggers a gen0 collection. Objects of 85,000 bytes or more go to the large object heap instead, collected only with gen2.
+A page fault means the entry is invalid, because the page is not mapped yet or because it has been paged out. The CPU traps to the kernel. The kernel maps a page, reading it from disk if needed, updates the entry, and restarts the faulting instruction.
 
-So new is cheap now. The bill — zeroing, collection, promotion — arrives later, as GC time and as cache lines full of short-lived garbage, not at the line that says new.
+A permission violation is different: the kernel delivers an access violation, or on Linux a segmentation fault, instead.
 
-Object sizes: every reference-type instance has an object header and a method-table pointer, 16 bytes on 64-bit, before its fields. The minimum object is 24 bytes. Arrays add a length field.
+The slide's diagram shows four virtual pages. Virtual page 0 is valid and maps to physical page 2. Virtual page 1 is not mapped. Virtual page 2 is valid and maps to physical page 0. Virtual page 3 is on disk, in the swap area or a mapped file.
 
-Checklist for part four. Recite the fast path. Say what the slow path does. Explain why a managed allocation is cheaper than malloc at the call site and where the deferred cost appears. State 16, 24 and 85,000 bytes.
+Definition three. The T L B and its reach.
 
-Part five. The allocation-free toolbox.
+The T L B is a small set-associative cache of page table entries inside the memory management unit, indexed by the virtual page number. If it has T sets, with T equal to two to the power t, then the T L B index is the low t bits of the virtual page number, and the T L B tag is the remaining high bits.
 
-Eight needs, each with its tool and where the memory lives. To view a slice without copying: a span or read-only span, memory wherever the source is. A small temporary buffer: stack allocation into a span, in the current frame. A large temporary buffer: the shared array pool, pooled managed arrays. A buffer that crosses an await: memory, or the memory pool, on the heap. Reusable heavy objects: an object pool. Building a string exactly once: string create or try-format, only the final string allocated. Constant byte sequences: UTF-8 literals, static data. Finding any of a set: search values, built once. The rule of thumb: stack for small and short, pool for large or long, heap only for what outlives the call.
+On a T L B hit, translation needs no memory access. On a T L B miss, the memory management unit walks the page table: it reads page table entries, and those reads may themselves hit in the data caches.
 
-Five point one. Span, a reference and a length.
+T L B reach is defined as the number of entries times the page size.
 
-A span views an array, stack memory, native memory, or a string. Three uses. Make a span over 100 elements of an integer array from index 10 and fill it with zero: the writes land in the array, no copy. View a line such as id equals 42, semicolon, name equals ada, as a read-only span of characters; find the equals sign and the semicolon, slice between them, and parse the digits in place, with no substring. Stack-allocate 64 bytes into a span.
+The example from CS APP figure 9.21, a Core i7: the level-one data T L B has 64 entries, four-way, which gives a reach of 256 kibibytes. The level-two unified T L B has 512 entries, four-way, which gives 2 mebibytes with 4-kibibyte pages.
 
-A span is a ref struct: it may point into the stack, so the compiler keeps it on the stack. It cannot be a class field, cannot be boxed, cannot be captured by a lambda, and cannot live across an await or a yield. C sharp 13 allows ref struct locals in async methods only where they do not cross an await. Indexing is bounds-checked, and the JIT removes the check in canonical loops. On the heap or across an await, use memory instead.
+A working set larger than the reach pays translation misses even when its data sits in the level-two or level-three cache. Look up your own core's T L B sizes; do not assume them.
 
-Five point two. Stack allocation with a pooled fallback.
+Definition four. Reserve, commit, resident.
 
-The routine formats a key from an integer id and a name. Compute the length: 11 characters for the longest integer, plus one for a colon, plus the name. If that is at most 256, stack-allocate exactly 256 characters, a constant; otherwise rent the length from the shared array pool and remember the array. In a try block, format the id, write the colon, copy the name, and build the result from the used prefix only. In the finally block, return any rented array. The only allocation is the result string.
+Reserve means claiming a range of addresses with no backing. On Windows that is VirtualAlloc with the reserve flag; on Linux it is mmap with no access permissions.
 
-The rules. The stack size is a constant small bound, because a stack overflow kills the process and cannot be caught. Never stack-allocate inside a loop: the frame grows each iteration. The default main-thread stack on Windows is 1 megabyte, so never size a stack buffer from untrusted input. And the rented array may be longer than asked, so always slice.
+Commit means promising backing store, RAM or the page file, for part of the range. On Windows that is the commit flag of VirtualAlloc, and committed memory counts against the system's commit limit. Linux overcommits: it promises more than it can back.
 
-Five point three. The array pool: rent, slice, return.
+Resident means physically in RAM right now. Pages become resident on first touch: a fault happens, the kernel zero-fills a physical frame, and then maps it.
 
-Rent 64 kibibytes of bytes, knowing the array may be longer. In a try block, read from a stream, get the count n, and process only a span over the first n bytes. In the finally block, return the array without clearing it; after that, it must not be used.
+The dot net garbage collector reserves a large virtual range up front and commits it as the heap grows. Since dot net 7 it does this in regions; Kokosa chapter 5 describes it.
 
-The shared pool keeps per-core and per-thread buckets by power-of-two size, so rent and return are cheap and take no global lock. The array is not zeroed and may hold a previous renter's data; ask for clearing if it held secrets. Forgetting to return is not a leak — the collector takes the array — but you lose the benefit. The rules: rent of n gives at least n; slice to n; return exactly once; never use after return. The memory pool wraps this in a memory-owner object; the Microsoft Extensions object pool pools expensive objects.
+The slide's bar shows three bands from left to right: committed and resident, then committed but untouched, then reserved only, which is addresses and nothing else.
 
-The pitfall: use after return. Another renter owns that array now, and the data corrupts silently, only under load. Keep rent and return in one method with try and finally.
+The pitfall on this slide: virtual size, commit or private bytes, and working set answer different questions. A large virtual size from the garbage collector's reservation is normal.
 
-Five point four. Across an await: memory and the memory pool.
+Definition five. An allocator and its two goals. CS APP section 9.9.3.
 
-The routine counts lines in a stream. Rent a 64-kibibyte block from the shared memory pool as a memory-owner, inside a using statement. Keep its memory handle, which is safe on the heap. Loop: await a read into the memory, getting n; while n is greater than zero, count newline bytes in a span over the first n bytes. Return the count. The span lives only between awaits; the memory handle crosses them. Whoever disposes the owner returns the buffer. For heavy objects such as a string builder, the object pool offers get and return.
+An allocator receives a request sequence, R zero, R one, and so on, of malloc of some size and free of some pointer. It must answer each request immediately, it cannot move allocated blocks, and it must return aligned payloads.
 
-Five point five. Strings and bytes without garbage.
+It has two goals. The first is throughput: requests completed per unit time. The second is peak utilization. Let P sub i be the total live payload after request i, and let H sub k be the heap size after k requests. Then the peak utilization after k requests, U sub k, equals the maximum of P sub i over all i up to k, divided by H sub k.
 
-First, string create: pass the final length, a state value, and a callback that writes into a span over the new string's own characters. In the slide, the length is twice the number of input bytes, and the callback formats each byte as two lowercase hex digits into its two-character slice; the rules file does the same for a 64-bit value as sixteen uppercase hex digits. One allocation, exact length. The library already has convert to hex string; this is the pattern for your own formats.
+The two goals conflict: a smarter placement search raises the utilization and lowers the throughput.
 
-Second, a UTF-8 literal, a string literal with the u8 suffix, is a read-only span of bytes over data baked into the assembly. The slide checks whether a request starts with G, E, T, space, and handles the rest after four bytes.
+Two kinds of waste. Internal fragmentation: a block larger than its payload, because of the header, padding, or a minimum block size. External fragmentation: there are enough free bytes in total, but no single free block is large enough for the request.
 
-Third, search values, from dot net 8: a set built once into a static field — comma, semicolon, vertical bar, tab — then used with index-of-any, which the runtime vectorizes.
+Checklist for part two. You should be able to split an address into page number and offset given n and p. You should be able to state what a page table entry holds and what a page hit and a page fault each do. You should be able to define T L B reach. You should be able to distinguish reserve, commit and resident. You should be able to write down peak utilization and define both kinds of fragmentation.
 
-Prefer static lambdas: a capturing lambda allocates a closure. Span-based parsing completes the kit: integer parse over a span of characters, a UTF-8 parser for bytes, and the memory extensions split, which yields ranges instead of substrings.
+Part three. Translation theory.
 
-Checklist for part five. Match each need to its tool. State the four things a span cannot do. Describe the stack-with-fallback shape and its rules. State the four pool rules.
+Proposition one. The size of a single-level page table.
 
-Part six. The worked example and the lab.
+The statement: with n-bit virtual addresses, pages of P equals two to the p bytes, and page table entries of e bytes each, a single-level table has two to the power n minus p entries and occupies e times two to the power n minus p bytes per process, whatever the process actually uses.
 
-Input lines look like: a timestamp, 2026-12-11 T 10:15:02 Z; GET; the path api items; status 200; and 1532 bytes. The task: total field four, the bytes, over lines whose status, field three, is 200.
+The proof is one line: there is one page table entry per virtual page, and there are two to the n divided by two to the p pages.
 
-The baseline loops over an array of strings. Each line is split on commas, allocating one string array plus five strings. Field three is parsed; if it is 200, field four is parsed and added. All of that is dead a few instructions later. Before measuring, predict the bytes per line — a string header plus 2 bytes per character for each field, plus the array — and check with the memory diagnoser.
+CS APP practice problem 9.2, which is question 1 of list L08, applies this to four cases. With n equal to 12 and a page of 1 kilobyte, there are 4 entries. With n equal to 16 and 16-kilobyte pages, 4 entries. With n equal to 24 and 2-megabyte pages, 8 entries. With n equal to 36 and 1-gigabyte pages, 64 entries.
 
-The span version stack-allocates room for six ranges once, before the loop. Each line is viewed as a read-only span and split on commas into the range buffer; with fewer than five ranges, skip the line. Field three is parsed in place from its range; if 200, field four is parsed and added. The memory extensions split, dot net 8, writes ranges, so fields are never copied. Expected: zero bytes per line in the loop. The input strings still exist; the lab removes them too by parsing UTF-8 bytes from a pooled read buffer. Dot net 9 adds an enumerator form over the ranges.
+On x86-64, n is 48, p is 12 and e is 8. That gives two to the 36 entries, times 8 bytes, which is two to the 39 bytes, which is 512 gibibytes per process.
 
-Same algorithm, same branches; only memory traffic changed. So the speedup measures the cost of allocation and collection.
+The key idea: a flat table is impossible at 48 bits. The fix is a tree of tables, allocated only where the address space is actually used.
 
-The lab is lab 08 under Labs. Baseline: string split and integer parse on strings. Improved: spans, memory extensions split, pooled buffers, then UTF-8 bytes from a pooled read buffer. Measure with BenchmarkDotNet in Release, dot net 10, with the memory diagnoser and the baseline in the same run; record the CPU model. Target: at least 90 per cent fewer bytes per line and at least two times the throughput, as ratios. Write your prediction first. Optionally, watch page faults and working set on a large file, in Task Manager or with the time command in verbose mode, to see first-touch cost.
+Proposition two. Bits per level of a multi-level table.
 
-The memory diagnoser reports Allocated in bytes per operation, and Gen0, Gen1 and Gen2 collections per thousand operations. In a test, the collector's get-allocated-bytes-for-current-thread method gives the same number.
+The statement: if every table at every level fills exactly one page, then each level holds P divided by e entries and consumes log base two of P over e bits of the virtual page number. A table of k levels covers p plus k times log base two of P over e bits of virtual address.
 
-Checklist for part six. Name every allocation in the baseline. Explain why the comparison isolates allocation cost. State the targets as ratios.
+On x86-64: P is 4096 and e is 8, so a table has 512 entries, which is 9 bits per level. Twelve plus four times nine equals 48 bits, so x86-64 needs four levels. Their names are the page map level 4, the page directory pointer table, the page directory, and the page table.
 
-Pitfalls. The error, then the correction.
+MOS fourth edition, problem 3.17, which is question 2 of list L08: a 38-bit virtual address, 16-kilobyte pages, 4-byte entries, and two levels. The offset is 14 bits, because 16 kilobytes is two to the 14. The virtual page number is therefore 24 bits. One table per page holds two to the 14 divided by 4, which is two to the 12 entries, so each level takes 12 bits, and two levels of 12 bits cover the 24-bit page number.
 
-The error is hidden allocations: closures, boxing to object or non-generic interfaces, params arrays, LINQ iterators, to-array and to-list, string concatenation in loops, split, substring, to-string, and async methods that do not complete synchronously. The correction: check with the memory diagnoser, not by eye.
+The memory a multi-level table uses is the top table plus only those lower tables whose ranges contain mapped pages.
 
-The error is a large stack allocation or one inside a loop. The correction: cap it at a constant and fall back to the pool.
+Address translation on x86-64 with four-level paging.
 
-The error is use after return, a double return, or a span kept over a returned array. The correction: rent and return in one method with try and finally.
+The 48-bit virtual address is cut, from the top, into five fields: the page map level 4 index, 9 bits; the page directory pointer index, 9 bits; the page directory index, 9 bits; the page table index, 9 bits; and the page offset, 12 bits. The four 9-bit indices together form the 36-bit virtual page number, which drives four table lookups. The 12-bit offset is copied unchanged.
 
-The error is assuming the rented array has the requested length. The correction: slice by the count you asked for.
+Each table holds two to the 9, which is 512 entries of 8 bytes: exactly one 4-kibibyte page, as proposition two requires.
 
-The error is converting a span to an array to satisfy an API. The correction: use the span overload, present in most library APIs since dot net Core 2.1.
+A full walk is up to four dependent memory reads before the data read itself.
 
-The error is pooling tiny short-lived objects. The correction: measure, because gen0 bump allocation often beats a pool with synchronization.
+A control register called CR3 holds the physical address of the top table. A context switch loads a new CR3. T L B entries survive the switch only if they are tagged with an address-space identifier.
 
-The error is reading virtual size as memory use. The correction: watch committed, working set, and heap size.
+The physical address is the physical page number from the last level, concatenated with the 12-bit offset.
 
-The error is reading zero bytes allocated as no memory cost. Stack and pooled buffers still touch cache lines and pages. The correction: zero bytes is a means, not the goal; keep a change only if the time and bytes ratios improve against the baseline on your machine.
+The key idea: translation is a pointer chase. Hardware hides it with a cache of translations, the T L B.
 
-Spoken formula sheet. Pause after each name, say the formula, then hear it.
+The page walk as a chain of dependent loads.
 
-One, the address split. Pause. Four 9-bit indices, a 36-bit virtual page number, plus a 12-bit offset, in a 48-bit address.
+The slide draws it as a chain. CR3 points to the page map level 4 table. The first 9-bit index selects an entry there, which points to a page directory pointer table. The second index selects an entry there, which points to a page directory. The third index selects an entry there, which points to a page table. The fourth index selects an entry there, which points to the 4-kibibyte page. Finally the offset selects the byte.
 
-Two, table size. Pause. 512 entries times 8 bytes equals 4,096 bytes, one page.
+Three consequences. First, each arrow is a load whose address depends on the previous load, so the latencies add up and nothing overlaps. Second, page table entries are ordinary cacheable data: for a small working set the upper levels stay in level-one or level-two cache, and a walk costs a few cache hits. Third, large pages stop the walk early. A 2-mebibyte page ends at the page directory, with an offset of 12 plus 9, which is 21 bits. A 1-gibibyte page ends at the page directory pointer table, with an offset of 30 bits.
 
-Three, the physical address. Pause. The physical page number concatenated with the 12-bit offset.
+The T L B in the load path.
 
-Four, walk cost. Pause. Up to four dependent reads on a TLB miss, before the data.
+The diagram: the CPU issues a virtual address to the T L B. On a hit, the physical address goes straight to the cache hierarchy, level one through DRAM. On a miss, a page walk runs; it reads its entries through the same cache hierarchy. If the walk finds an invalid entry, control goes to the kernel as a fault.
 
-Five, TLB reach. Pause. Entries times page size.
+Four statements go with it. A T L B hit makes translation free, because it runs in parallel with the level-one lookup, which is explained two frames from here. A T L B miss with a valid entry costs a walk of up to four loads, then a refill of the T L B. An invalid entry is a page fault: microseconds for a minor fault, which maps a zeroed page, and milliseconds for a major fault, which goes to disk. And large pages raise the reach 512 times per entry, because 2 mebibytes divided by 4 kibibytes is 512.
 
-Six, the large-page factor. Pause. 2 mebibytes divided by 4 kibibytes equals 512.
+The pitfall: pointer-rich object graphs spread over a big heap scatter accesses across pages, which causes cache misses and T L B misses. Dense arrays of structs, from class 07, help both.
 
-Seven, peak utilization. Pause. U sub k equals the maximum over i up to k of P sub i, divided by H sub k.
+Proposition three. Effective translation time.
 
-Eight, the bump. Pause. p takes the pointer; the pointer becomes p plus size; if less than or equal to the limit, write the method table and return p; otherwise the slow path.
+The statement. Let a reference hit the T L B with probability h, fault with probability f, and walk a resident table otherwise. Let the lookup times be t T L B, t walk and t fault, and let every reference pay the T L B lookup first. Then the average translation time, t bar, equals t T L B, plus one minus h times t walk, plus f times t fault.
 
-Nine, object overhead. Pause. 16 bytes per object on 64-bit, 24 bytes minimum, 2 bytes per string character.
+The derivation is the law of total expectation over three disjoint cases: a hit; a miss whose page is resident; and a fault. A fault also performs the walk that discovers the invalid entry, which is why the walk term is multiplied by one minus h, all the misses, and not only by the resident misses.
 
-Ten, the large object threshold. Pause. 85,000 bytes.
+Because t fault divided by t T L B is around ten to the six to ten to the seven for a disk fault, the fault probability f dominates long before the hit rate h does. Worked example 4 shows it with numbers.
 
-Implementation. The rules-file patterns as orders of operations.
+Why the level-one cache does not wait for the T L B. CS APP section 9.7.
 
-Routine one formats a span of integers into a span of characters. It sets a stack limit of 256 characters, because the longest integer, minus two billion one hundred forty-seven million four hundred eighty-three thousand six hundred forty-eight, is 11 characters, and a separator makes 12 per value. If the count times 12 fits, it stack-allocates; otherwise it rents. For each value it try-formats into the remaining space and writes a comma, then copies the prefix to the destination and returns the count; the finally block returns the rented array. The trap: sizing the stack buffer from input.
+On the Core i7 of CS APP figure 9.21, the level-one data cache is 32 kibibytes, eight-way, with 64-byte lines. That gives 32,768 divided by 8 times 64, which is 64 sets.
 
-Routine two sums the fields of a line: for each range from splitting the span on commas, slice, trim, parse, and add to a long. The trap: the string split overload, which allocates per field.
+The cache index is therefore 6 bits, and the block offset is 6 bits. Six plus six is 12 bits, which is exactly the page offset, and translation does not change the page offset.
 
-Routine three formats a 64-bit value as hex with string create and a static callback. The trap: a capturing lambda.
+So the level-one set can be selected from the virtual address while the T L B is translating the virtual page number in parallel; the tag compare then uses the physical tag. This is called virtually indexed, physically tagged.
 
-Routine four is a static property returning a UTF-8 literal for an HTTP health-check request line. No allocation.
+The diagram: the 36-bit virtual page number goes to the T L B; the 12-bit offset splits into a 6-bit cache index and a 6-bit cache offset that go straight to the level-one cache, which selects the set and then compares against the physical page number coming out of the T L B.
 
-Routine five is a static search-values field of space, tab, comma, semicolon and vertical bar, used by an index-of-any helper. The trap: building the set inside the hot method.
+The key idea: this is one reason level-one sizes stay at the number of ways times 4 kibibytes. More sets would need address bits that are not known until translation finishes.
 
-Routine six counts newlines across awaits with the memory pool, as in five point four. The trap: holding a span across an await, which the compiler rejects.
+Page faults and demand paging.
 
-Reading route. Addresses only.
+The slide shows seven steps in order. One, a load of a virtual address. Two, the page table entry is invalid. Three, a trap to the kernel. Four, the kernel finds a frame and zeroes it. Five, for a major fault only, it reads the page from disk. Six, it writes the page table entry. Seven, the load is restarted.
 
-Bryant and O'Hallaron, Computer Systems: A Programmer's Perspective, third edition, chapter 9, Virtual Memory, sections 9.1 to 9.10. Tanenbaum and Bos, Modern Operating Systems, fourth edition, chapter 3, Memory Management, the whole chapter. Kokosa, Nasarre and Gosse, Pro dot net Memory Management, second edition: chapter 2, Low-Level Memory Management, printed page 37; chapter 5, Memory Partitioning, page 207; chapter 6, Memory Allocation, page 267; chapter 14, Advanced Techniques, page 653. Watson, Writing High-Performance dot net Code, second edition, chapter 2. Alls, chapter 4, Memory Management. Albahari, C sharp 5.0 in a Nutshell, chapter 12, Disposal and Garbage Collection. Online: Microsoft Learn, Memory and spans, and the array pool API page. Practice: the Carnegie Mellon malloc lab, the Harvard Malloc problem set, and lab 08.
+Demand paging means nothing is resident until it is touched. A fresh heap page costs a minor fault and the kernel's zero-fill on first touch.
 
-Self-test. Stop the audio at each pause and answer aloud.
+A minor fault means the page's content is already available in RAM, or is all zeros; only a mapping is created. A major fault means the page must be read from the page file or from a mapped file.
 
-Question one. How many memory reads can one load cost on a TLB miss with four-level paging, before the data? Pause. Up to four, one per level, some possibly hitting in cache.
+Back to the one-gibibyte experiment: 262,144 first touches produced a working set increase of 1028 mebibytes, and the second pass touched the same pages and faulted on none of them.
 
-Question two. A loop streams over a 4-gibibyte array with 4-kibibyte pages and a 1,536-entry second-level TLB. What is the reach, and what changes with 2-mebibyte pages? Pause. 6 mebibytes, so the stream needs a new translation every 4 kibibytes. With large pages the reach is 3 gibibytes and each translation covers 512 times more.
+Checklist for part three. You should be able to prove the size of a flat page table and compute the 512 gibibytes for x86-64. You should be able to derive the four levels of x86-64 from 4096-byte pages and 8-byte entries. You should be able to describe the walk as four dependent loads and say why it is usually cheaper. You should be able to write the effective translation time and derive it from total expectation. You should be able to explain virtually indexed, physically tagged caches from the 12 bits of offset. You should be able to distinguish a minor from a major fault.
 
-Question three. A huge virtual size but a modest working set: a leak? Pause. Not by itself; the collector reserves by design. Look at committed bytes, working set, and heap size over time.
+Part four. Allocator theory.
 
-Question four. Why is a bump allocator faster than first fit, and what does it give up? Pause. No search, no scattered headers, no lock, pre-zeroed memory. It gives up reusing individual holes, so it needs a compacting or copying collector.
+The implicit free list: the block format. CS APP section 9.9.6, figure 9.35.
 
-Question five. Why can a span not be a class field while memory can? Pause. A span may point into the stack, so it is confined there; memory refers only to heap or native memory.
+Each block starts with a header of one 32-bit word. The header holds the block size, two zero bits, and an allocated flag a in the lowest bit. After the header comes the payload, which exists only when the block is allocated; malloc returns the address of the payload. After the payload comes optional padding. The block size is the header plus the payload plus the padding, and it is a multiple of 8.
 
-Question six. When should a buffer come from the stack, the pool, or new? Pause. Stack for small and constant-bounded; pool for large or longer-lived temporaries; new only for what outlives the call.
+With double-word, meaning 8-byte, alignment the three low bits of the size are always zero, so bit 0 can hold the allocated flag.
 
-Question seven. Renting 1,000 bytes returned 1,024. What goes wrong if you use the array's length? Pause. You process 24 bytes of a previous renter's stale data.
+The heap is a sequence of blocks. The list is implicit: the next block is at this block's address plus its size.
 
-Question eight. Name four constructs that allocate with no new in sight. Pause. Closures, boxing, params arrays, LINQ iterators, concatenation, split, to-string, async state machines.
+Finding a free block is a linear scan over all blocks, allocated or free. That is order of the number of blocks, touching a header in every block.
 
-Question nine. When is pooling slower than gen0 allocation? Pause. For small short-lived objects, where pool synchronization costs more than a bump.
+Placement and splitting.
 
-Question ten. A pooled-array bug appears only under concurrency. Likely cause? Pause. Use after return or a double return: two owners of one array.
+The slide shows a heap with five blocks, each with its header: used 32, free 24, used 48, free 16, used 32.
 
-Question eleven. Zero bytes allocated, but 30 per cent slower than the allocating version. Two architectural explanations? Pause. For example: oversized stack or pooled buffers touch more cache lines and pages; rent and return cost more than a bump at this size; or the new code lost a vectorized or bounds-check-free loop.
+There are three placement policies. First fit takes the first free block that fits, scanning from the start. It is fast to find, but small leftovers pile up at the front of the heap. Next fit resumes where the previous search stopped. It is faster, but CS APP reports worse utilization than first fit. Best fit takes the smallest block that fits. It gives the best utilization, but it is an exhaustive search unless the free blocks are organised by size.
+
+Splitting: if the chosen block is larger than needed, cut it and return the remainder as a new free block, provided the remainder can be a valid block.
+
+With the heap above, a request for 16 bytes of block: first fit takes the free 24 and splits it, leaving 8; best fit takes the free 16 exactly.
+
+Coalescing with boundary tags. CS APP sections 9.9.10 and 9.9.11.
+
+When a block is freed, there are four cases, depending on its neighbours. Case one: previous allocated, next allocated; no merge. Case two: previous allocated, next free; merge with the next block. Case three: previous free, next allocated; merge with the previous block. Case four: both free; merge all three.
+
+Freeing a block next to free neighbours must merge them, or the heap fills with small free blocks. This is called false fragmentation.
+
+The next block is found from the header's size. The previous block needs a footer, which is a copy of the header at the end of the block. The previous block's footer sits just before this block's header. With footers, all four cases take constant time.
+
+An optimisation: only free blocks need footers. An allocated block records "previous is allocated" in a spare header bit.
+
+Explicit and segregated free lists. CS APP sections 9.9.13 and 9.9.14.
+
+An explicit list stores predecessor and successor pointers inside free blocks, in their unused payload. Search time is then proportional to the number of free blocks, not all blocks. The price: the minimum block size grows, because every block must be able to hold a header, a predecessor, a successor and a footer when it is free.
+
+Segregated lists keep one free list per size class. The slide draws classes of 16, 32, 64 and 128 bytes: the 16 class has a chain of three free blocks, the 32 class one, the 64 class two, and the 128 class is empty. You search only one class. With power-of-two classes and no splitting, which is called simple segregated storage, allocate and free are constant time. First fit within a size class approximates best fit.
+
+The slide adds: ArrayPool of T dot Shared is exactly this idea, for arrays: buckets by power-of-two length.
+
+Fragmentation, precisely.
+
+Internal fragmentation, per block, is the size minus the payload. Its sources are headers and footers, alignment padding and the minimum block size. It is easy to compute, because it depends only on past requests.
+
+External fragmentation depends on the future request pattern, so it is measured, not computed. Its sources are the placement policy, missing coalescing, and objects that cannot move.
+
+An example, CS APP homework problem 9.15, which is worked example 5: requests of 4, 7, 19 and 22 bytes get blocks of 8, 16, 24 and 32 bytes, so 28 of the 80 bytes are overhead.
+
+Why a compacting garbage collector changes the picture. A malloc heap cannot move blocks, so it must fight external fragmentation with placement and coalescing on every call. The dot net garbage collector compacts: it moves live objects together, as class 09 shows. So the free space it hands out is one contiguous run, and allocation becomes a bump. The large object heap is not compacted by default; it behaves more like a free-list heap.
+
+Checklist for part four. You should be able to draw the implicit-list block format and say why the allocated bit fits in the size. You should be able to compare first fit, next fit and best fit. You should be able to list the four coalescing cases and say why the footer makes them constant time. You should be able to say what explicit and segregated lists buy and cost. You should be able to separate internal from external fragmentation, and explain why compaction turns allocation into a bump.
+
+Part five. The dot net allocator, in machine code.
+
+The allocation context: a bump allocator per thread.
+
+The picture is a strip of generation-0 memory. From the left: older objects; then the objects thread one just allocated; then a stretch that thread one has already been given, zeroed and not yet used; then the allocation context of thread two; then free memory. Thread one's allocation pointer points at the start of its unused stretch, and its allocation limit points at the end of it.
+
+The fast path, run by a JIT helper, is this order of operations. Read the allocation pointer into p. Add the object size to the allocation pointer. If the new allocation pointer is still at or below the allocation limit, write the method table pointer at p, and return p.
+
+The slow path runs when the context is exhausted. The runtime gets a new zeroed chunk, called the allocation quantum, and may trigger a generation-0 collection. Objects of 85,000 bytes or more go to the large object heap instead, which is class 09.
+
+The key idea: no search, no lock, and the memory is already zeroed, so new is cheap. The bill arrives later, as zeroing, as cache lines filled with short-lived objects, and as garbage collector work.
+
+The rules file writes the same fast path slightly differently: it bumps the pointer and goes to the slow path if the pointer exceeds the limit. That is the same condition stated from the other side.
+
+The allocation in the machine code.
+
+The first method on the slide creates a small class instance, a Point with X set to 1 and Y set to 2. The JIT output, from dot net 10.0.1 on x64 with full optimisation, does this, in order. Reserve 40 bytes of stack for the call. Load the address of Point's method table into the first argument register. Call the helper named CORINFO help new S fast, which is the bump-pointer helper. Load a single 64-bit constant that holds Y equals 2 in its upper half and X equals 1 in its lower half. Store that constant, in one 8-byte store, at offset 8 of the returned object. Release the stack and return.
+
+The second method creates an integer array of length n. Its order of operations: reserve the stack space, sign-extend the 32-bit length into a 64-bit register as the second argument, load the method table address of the integer array type into the first argument, and call the array helper, CORINFO help new array 1 V C.
+
+Four facts follow. First, the JIT passes the method table pointer; the helper does the bump on the fast path or falls into the garbage collector on the slow path. Second, the returned memory is already zero, so the constructor writes only the non-zero fields, here both fields in a single 8-byte store at offset 8, because, as class 07 showed, fields start at offset 8. Third, arrays use a separate helper that also takes the length. Fourth, the same new S fast helper call appears whenever a value is boxed, as class 07 showed.
+
+Object sizes and the large object heap threshold, measured.
+
+The rules, for a 64-bit process. Every object starts with an 8-byte header and an 8-byte method table pointer. Arrays add an 8-byte length. A string stores a 4-byte length, its UTF-16 characters, and a 2-byte terminator. Everything is rounded up to a multiple of 8, with a minimum of 24 bytes.
+
+Define r8 of x as the maximum of 24 and 8 times the ceiling of x over 8. Then an array of n elements of e bytes each occupies r8 of 24 plus n times e. A string of n characters occupies r8 of 22 plus 2 n.
+
+The large object heap takes objects of 85,000 bytes or more. A byte array of length n stays on the small object heap if and only if n is at most 84,975. A long array stays there if and only if n is at most 10,621.
+
+The slide's table compares the rule with the measurement, on dot net 10.0.1, x64, from the list L08 checks. New object: rule 24, measured 24. A class with two long fields: rule 32, measured 32. New byte array of length 0: rule 24, measured 24; of length 1: rule 32, measured 32. New byte array of length 9: rule 40, measured 40. New integer array of length 10: rule 64, measured 64. New long array of length 10: rule 104, measured 104. A 10-character string: rule 48, measured 48. Every row agrees.
+
+And the generation right after allocation, from G C dot GetGeneration: 0 for a byte array of 84,975 and for a long array of 10,621; 2 for a byte array of 84,976 and for a long array of 10,622. One element across the threshold, and the object is born in generation 2, which is how the large object heap reports itself.
+
+The full cost of a managed allocation.
+
+The slide's table has three columns: the step, when it happens, and what it costs. Six rows.
+
+One: bump the allocation pointer. It happens at the new. It costs a few instructions, the helper call.
+
+Two: zero the memory. It happens when the allocation context is refilled. It costs the bytes written, which means memory bandwidth and cache pollution.
+
+Three: first touch of new pages. It happens when the garbage collector commits or reuses memory. It costs page faults and T L B misses.
+
+Four: initialise the fields. It happens at the new. It costs stores into lines just brought in.
+
+Five: generation-0 collection. It happens every generation-0 budget's worth of bytes. It costs marking the live objects and compacting the survivors.
+
+Six: promotion. It happens if the object survives. It costs copies, and later generation-1 and generation-2 work, which is class 09.
+
+Only the first row is visible at the call site. A profiler attributes the rest to the garbage collector, or to whatever code happens to run next.
+
+"Allocation is cheap" is true per call and false per byte. The cost scales with bytes allocated, which is why the memory diagnoser reports bytes.
+
+Checklist for part five. You should be able to state the bump-pointer fast path in order and say what the slow path does. You should be able to describe the JIT's allocation sequence without reading it: method table into the argument, helper call, non-zero fields stored. You should be able to compute the size of any array or string with the r8 rule, and say where the large object heap threshold falls for bytes and longs. You should be able to list the six rows of the full cost.
+
+Part six. The allocation-free toolbox in C sharp.
+
+The toolbox table has three columns: the need, the tool, and where the memory lives. Eight rows.
+
+To view a slice without copying, use Span of T or ReadOnlySpan of T; the memory lives wherever the source is.
+
+For a small temporary buffer, stackalloc into a Span of T; the memory lives in the current stack frame.
+
+For a large temporary buffer, ArrayPool of T dot Shared; the memory is pooled managed arrays.
+
+For a buffer that crosses an await, Memory of T and MemoryPool of T; the memory is on the heap, pooled.
+
+For reusable heavy objects, ObjectPool of T; on the heap, pooled.
+
+To build a string exactly once, string dot Create and TryFormat; only the final string is allocated.
+
+For constant byte sequences, UTF-8 literals, a quoted string followed by the suffix u8, for example the word GET with u8; this is static data, with no allocation.
+
+To find any of a set of values, SearchValues of T; built once, static.
+
+The rule of thumb: stack for small and short, pool for large or long, heap only for what outlives the call.
+
+Span of T: a reference and a length.
+
+The slide's example does three things. First, it takes an integer array and makes a span over 100 elements starting at index 10, with no copy, then fills that span with zeros, which writes into the original array. Second, it takes a read-only span of characters over the text "id equals 42 semicolon name equals ada", finds the index of the equals sign and of the semicolon, and parses the digits between them as an integer, in place, with no substring. Third, it stackallocs 64 bytes into a span of bytes.
+
+Four facts. One type covers arrays, strings, stackalloc memory and native memory: a managed pointer, a ref of T, plus a length. Slicing creates a new pair; nothing is copied or allocated. Indexing is bounds-checked, and the JIT removes the check in canonical loops, as classes 04 and 07 showed. And most base class library APIs since dot net Core 2.1 have span overloads: integer Parse, TryFormat, Stream Read, Encoding GetBytes.
+
+Why Span of T must stay on the stack: the ref struct rule.
+
+The picture: a stack frame contains a stackalloc buffer and a span that points into it. A heap object with a field that pointed to the same buffer would dangle as soon as the frame returns.
+
+So a span may point into the current stack frame, and if it could be stored in a heap object, it would outlive the frame. Hence span is a ref struct. It cannot be boxed, cannot be a field of a class, cannot be captured by a lambda, and cannot be used across an await or a yield.
+
+The garbage collector still updates the span's reference when it moves the array the span points into, because a managed pointer is reported to the garbage collector.
+
+The heap-storable counterpart is Memory of T, which is an object plus an index plus a length, converted to a span for synchronous work.
+
+The rules file adds one nuance: since C sharp 13, ref struct locals may appear in async methods, but only where they do not cross an await.
+
+Stackalloc with a pooled fallback.
+
+The routine on this slide is called FormatKey. It takes an integer id and a read-only span of characters called name, and returns the string "id colon name". The order of operations is this.
+
+Compute the needed length: 11 characters for the largest integer, plus 1 for the colon, plus the length of the name. If that length is at most 256, use a stackalloc buffer of 256 characters. Otherwise rent a character array of that length from the shared ArrayPool and remember it. Inside a try block: format the id into the buffer and note how many characters were written; write the colon after them; copy the name after the colon; and create the result string from exactly the used part of the buffer. In the finally block, if an array was rented, return it to the pool.
+
+Four notes. The only allocation is the result. Measured: FormatKey with 42 and "ada" allocates 40 bytes, which is the 6-character string: r8 of 22 plus 12. The stackalloc size is a constant small bound, because a stack overflow kills the process and cannot be caught. Never stackalloc inside a loop: the frame grows every iteration. And the rented array may be longer than asked, so always slice.
+
+Stackalloc in the machine code: zeroing and the stack guard.
+
+The method stackallocs 16 integers into a span, with default settings. The JIT output, again dot net 10.0.1, x64, full optimisation, does this in order. Load a random 64-bit constant and store it in the frame as a guard cookie, often called the G S cookie. Probe the stack by touching the current stack pointer, so a guard page is hit before the frame grows past it. Subtract 64 from the stack pointer, for 16 integers. Compute the buffer's address. Clear a 256-bit vector register, and store it twice, 32 bytes each time, to zero the buffer. Then the method's loops run. Before returning, compare the cookie in the frame with the expected value. If equal, return normally; if not, call the fail-fast helper, which terminates the process because the buffer was overrun.
+
+Four observations. C sharp guarantees that stackalloc memory starts zeroed, and here that is two 32-byte AVX stores. With the SkipLocalsInit attribute on the method, the clear and the two stores disappear, and in this probe the code size goes from 138 to 108 bytes; that is only safe if you write before you read. The cookie check catches a buffer overrun before the return, and the process is terminated by fail fast, not by an exception. And the allocation itself is a single subtraction from the stack pointer: the cheapest allocator there is.
+
+ArrayPool of T: rent, slice, return.
+
+The routine: take the shared byte pool. Rent a buffer of 64 kibibytes, which may come back longer. In a try block, read from a stream into the buffer, receiving the count of bytes actually read, and process only the span from 0 to that count, the valid part. In the finally block, return the buffer to the pool without clearing it, and from that point the buffer must not be used again.
+
+The facts. The pool keeps buckets by power-of-two length, which is a segregated free list. Measured: renting 1 gives an array of length 16; renting 1000 gives 1024; renting 65,536 gives 65,536; renting 100,000 gives 131,072. The array is not zeroed: it may hold a previous renter's data. Pass clear array true when returning it if it held secrets. And forgetting to return is not a leak, because the garbage collector collects the array, but you lose the benefit.
+
+The pitfall: use after return. Another renter now owns that array. This bug corrupts data silently and only under load. Keep rent and return in one method, with try and finally.
+
+Across await: Memory of T and MemoryPool of T.
+
+The routine is called CountLinesAsync. It takes a stream and returns the number of newline bytes. The order of operations: rent a 64-kibibyte memory owner from the shared MemoryPool of bytes, inside a using declaration so it is disposed at the end. Take its Memory, which is a heap-safe handle. Then loop: await a read from the stream into that memory, getting a count; while the count is above zero, take the Span of the memory, slice it to the count, count the newline bytes in it, and add them to the total. Return the total.
+
+The span is used only between awaits; the memory is what crosses each await. Memory of T can be stored in fields and survives await; you get its Span for the synchronous work in between. The memory owner interface makes ownership explicit: whoever disposes it returns the buffer. For heavy reusable objects such as a StringBuilder, use Microsoft dot Extensions dot ObjectPool: call Get to take one and Return to give it back.
+
+Strings and bytes without garbage.
+
+Three patterns on this slide.
+
+First, build a string in place: one allocation, exact length. Call string dot Create with the final length, twice the data length, and with the data as state, and a static lambda that, for each input byte, formats the byte as two lowercase hex digits directly into the matching two-character slice of the destination. The four bytes de, ad, be, ef become the string "deadbeef".
+
+Second, a UTF-8 literal is a read-only span of bytes over static data. The example checks whether a request starts with the bytes of "GET" and a space, and if so handles the rest of the request from position 4.
+
+Third, set search, vectorised by the runtime and built once. A static SearchValues of characters is created from comma, semicolon, vertical bar and tab, and the index of the first of any of them in a line is found with IndexOfAny.
+
+Two notes. The base class library already has Convert dot ToHexString; example one only shows the pattern for your own formats. And prefer static lambdas: a capturing lambda allocates a closure.
+
+Hidden allocations: a catalogue.
+
+The slide's table lists eight constructs and what each allocates.
+
+A lambda capturing a local or this allocates a closure object plus a delegate.
+
+A value type converted to object or to a non-generic interface allocates a box, as in class 07.
+
+A call to a params array method allocates the array; C sharp 13 overloads that take params ReadOnlySpan avoid it.
+
+LINQ over a collection allocates an enumerator, delegates, and result buffers.
+
+ToArray, ToList, Substring and Split allocate the copies.
+
+String concatenation in a loop allocates a new string per iteration.
+
+An async method that awaits an incomplete task allocates a state machine box, and the Task.
+
+A foreach over an interface, such as an IEnumerable of T, allocates a boxed struct enumerator.
+
+None of them contains the word new. Detect them with the allocation counter, never by eye.
+
+Checklist for part six. You should be able to pick the tool for each of the eight needs. You should be able to say what a span is, and list the four things a ref struct cannot do and why. You should be able to describe the stackalloc-with-pool-fallback routine and its three rules: constant bound, never in a loop, always slice. You should be able to say what the JIT emits for stackalloc and what SkipLocalsInit removes. You should be able to list the pool bugs. You should be able to name the eight hidden allocations.
+
+Part seven. Worked examples.
+
+There are eight worked examples. For the ones taken from books, you hear the source, the data, the method, the steps, the answer and the interpretation. Hexadecimal numbers are spoken digit by digit, prefixed with the word hex.
+
+Worked example 1. CS APP homework problems 9.11 and 9.13, which is question 3 of list L08.
+
+Source: CS APP third edition, chapter 9, homework problems 9.11 and 9.13, printed pages 912 to 915. The book gives no answer; the second edition's instructor's manual has the same problems.
+
+The setting is the small memory system of section 9.6.4. Memory is byte-addressable and accesses are one byte. Virtual addresses have 14 bits, physical addresses 12 bits, and the page size is 64 bytes. The T L B is four-way set associative with 16 entries, so it has 4 sets. The level-one data cache is physically addressed, direct mapped, with 4-byte lines and 16 sets.
+
+For the virtual address hex 0 2 7 c, which is problem 9.11, and the virtual address hex 0 0 4 0, which is problem 9.13, you must give the T L B entry, the physical address, the cache byte, and whether there is a T L B miss, a page fault and a cache miss.
+
+The entries of figure 9.20 that you need, in hex. T L B set 1 holds four entries: tag 0 3 with physical page 2 d, valid; tag 0 2, invalid; tag 0 4, invalid; tag 0 a, invalid. Page table entry 0 1 is invalid. Page table entry 0 9 is valid, with physical page 1 7. Cache set f has tag 1 4 and is invalid.
+
+The fields. The virtual page number is bits 13 down to 6; the virtual page offset is bits 5 down to 0. The T L B index is bits 1 and 0 of the virtual page number; the T L B tag is bits 7 down to 2 of it. On the physical side, the cache offset is bits 1 and 0, the cache index is bits 5 down to 2, and the cache tag is bits 11 down to 6.
+
+Problem 9.11, virtual address hex 0 2 7 c, in five steps.
+
+Step one. In binary the address is 00, 0010, 0111, 1100. The virtual page number is hex 0 9 and the virtual page offset is hex 3 c.
+
+Step two. The T L B index is 9 modulo 4, which is 1. The T L B tag is 9 shifted right by 2, which is hex 0 2. Set 1 does contain tag 0 2, but that entry is invalid. So this is a T L B miss.
+
+Step three. Page table entry 0 9 holds physical page hex 1 7 and is valid, so there is no page fault.
+
+Step four. The physical address is hex 1 7 times 64 plus hex 3 c, which is hex 5 f c.
+
+Step five. The cache offset is 0, the cache index is hex f, and the cache tag is hex 1 7. Set f is invalid, so this is a cache miss, and the byte is left as a dash.
+
+Problem 9.13, virtual address hex 0 0 4 0, in three steps.
+
+Step one. In binary the address is 00, 0000, 0100, 0000. The virtual page number is hex 0 1 and the offset is 0.
+
+Step two. The T L B index is 1 and the tag is 0. Set 1 has no tag 0 0, so this is a T L B miss.
+
+Step three. Page table entry 0 1 is invalid, so this is a page fault. The physical page is a dash and the rest of the answer stays blank.
+
+A method check: the same procedure reproduces the book's own example, where hex 0 3 d 4 translates to physical address hex 3 5 4 and the byte hex 3 6.
+
+The answer, read as a comparison of the two problems. For 9.11: virtual page number 0 9, T L B index 1, T L B tag 0 2; T L B hit, no; page fault, no; physical page 1 7; physical address 5 f c; cache offset 0, cache index f, cache tag 1 7; cache hit, no; byte, a dash. For 9.13: virtual page number 0 1, T L B index 1, T L B tag 0 0; T L B hit, no; page fault, yes; physical page, a dash; and the physical address and every cache field are blank.
+
+This agrees with the CS APP second edition instructor's solution manual for problems 9.11 and 9.13.
+
+The interpretation. A T L B entry with the right tag but a valid bit of zero is a miss; the page table, not the T L B, decides whether there is a fault. And the cache is indexed with physical address bits 5 to 2, which equal virtual address bits 5 to 2: the virtually indexed, physically tagged trick of part three, in miniature.
+
+Worked example 2. MOS fourth edition, problem 3.11, which is question 4 of list L08.
+
+Source: Tanenbaum and Bos, Modern Operating Systems, fourth edition, chapter 3, problem 11, printed page 255. In the third edition's manual it is problem 7.
+
+The program, described: an integer array X of N elements, and a step equal to some predefined constant M. A loop runs i from 0 while i is below N, increasing i by the step, and each iteration adds 1 to X of i.
+
+Part a: with a 4-kilobyte page size and a 64-entry T L B, what values of M and N cause a T L B miss for every execution of the inner loop? Part b: would the answer differ if the loop were repeated many times?
+
+The method. A 4-kilobyte page holds 1024 integers. Consecutive accesses are 4 M bytes apart. Count the distinct pages per pass and compare with the 64 entries, treating the T L B as idealised: fully associative with least-recently-used replacement.
+
+Step one, part a. Two accesses can share a page only if 4 M is less than 4096, that is, if M is less than 1024. With M of 1024 or more, every iteration touches a new page, so one pass misses on every access, whatever N is.
+
+Step two, part b. With repeated passes, if one pass touches the ceiling of N over M pages, and that number is at most 64, those pages stay in the T L B and later passes hit. Every access misses only if least-recently-used replacement always evicts the page needed next, and that happens when the ceiling of N over M is at least 65, which is equivalent to N greater than 64 M.
+
+Step three. With the smallest stride, M equal to 1024, you need N greater than 65,536 integers, that is, an array X larger than 64 times 4 kilobytes, which is 256 kilobytes, which is exactly the T L B reach.
+
+A manual correction. The third edition manual says M must be at least 4096. That is the page size in bytes; in integer elements, the minimum stride is 1024, although 4096 also works. The manual's part b, that X should exceed 256 kilobytes, agrees.
+
+The interpretation: the T L B is a cache with 4-kilobyte lines. The stride and working-set rules of class 06 apply unchanged.
+
+Worked example 3. Question 8 of list L08: T L B reach with large pages.
+
+Origin: an original exercise of list L08 on T L B reach, built from self-check question 1 of the rules file. It is not a book problem.
+
+A core has a 64-entry level-one data T L B and a 1,536-entry second-level T L B that holds 4-kibibyte and 2-mebibyte translations alike. The program works on a 4-gibibyte array of doubles.
+
+Step one, reach. Level one: 64 times 4 kibibytes, which is 256 kibibytes. Second level: 1536 times 4 kibibytes, which is 6 mebibytes. With 2-mebibyte pages: 1536 times 2 mebibytes, which is 3 gibibytes.
+
+Step two, streaming once. 4 gibibytes divided by 4 kibibytes is 1,048,576 pages, against 2048 pages with large pages. So there is one second-level T L B miss per 4096 divided by 8, which is 512 doubles, against one per 262,144 doubles.
+
+Step three, uniform random reads. The hit probability is approximately the reach divided by the data size: 6 mebibytes over 4 gibibytes, about 0.15 per cent, against 3 over 4, which is 75 per cent.
+
+Step four, 4 mebibytes of data in a 12-mebibyte level-three cache. That exceeds the 256-kibibyte level-one T L B reach, so random accesses still walk. But the page table entries are cached data, so the walk costs a few cache hits, not four DRAM reads.
+
+The interpretation: large pages matter for big random-access data such as hash tables and graphs, and the dot net garbage collector can use them through the GCLargePages setting, which is class 09.
+
+Worked example 4. MOS fourth edition, problem 3.16, which is question 5 of list L08.
+
+Source: MOS fourth edition, chapter 3, problem 16, printed page 255; no answer is available on disk.
+
+The data. A T L B of 1024 entries that answers in 1 clock cycle, 1 nanosecond. A page table entry is found in 100 nanoseconds. The average page replacement time is 6 milliseconds. 99 per cent of references are handled by the T L B, and 0.01 per cent lead to a page fault. What is the effective address-translation time?
+
+The method: proposition three, with t T L B equal to 1, t walk equal to 100, and t fault equal to 6 times ten to the six nanoseconds; h equal to 0.99 and f equal to ten to the minus four.
+
+The computation, case by case. The hit case: 0.99 times 1. The resident-miss case: 0.0099 times 1 plus 100. The fault case: 0.0001 times 1 plus 100 plus 6 million. That is 0.99, plus 0.9999, plus 600.0101, which is approximately 602 nanoseconds.
+
+If you charge each case only its own cost, you get 0.99 plus 0.99 plus 600, which is 601.98 nanoseconds: the same to three digits.
+
+The interpretation: one fault in ten thousand references costs 300 times as much as all the T L B hits together. Reserved but untouched memory is harmless; touched memory that must be paged in from disk is not.
+
+Worked example 5. CS APP homework problem 9.15, which is question 6 of list L08: block sizes and headers.
+
+Source: CS APP third edition, chapter 9, homework problem 9.15, printed page 915; no answer in the book.
+
+An implicit free list with double-word alignment and the block format of figure 9.35: a 4-byte header with the size in bits 31 to 3 and the allocated bit in bit 0. Sizes are rounded up to a multiple of 8. What are the block size and the header for malloc of 4, malloc of 7, malloc of 19 and malloc of 22?
+
+The method: the block size is the ceiling of the request plus 4, divided by 8, times 8; the header is the size with the low bit set to 1.
+
+Four plus 4 is 8, which stays 8. Seven plus 4 is 11, which rounds to 16. Nineteen plus 4 is 23, which rounds to 24. Twenty-two plus 4 is 26, which rounds to 32.
+
+The answer, request by request. Malloc of 4: block 8, header hex 9. Malloc of 7: block 16, header hex 1 1. Malloc of 19: block 24, header hex 1 9. Malloc of 22: block 32, header hex 2 1.
+
+The interpretation: internal fragmentation is 4 plus 9 plus 5 plus 10, which is 28 of 80 bytes. The dot net equivalent is the 24-byte minimum and the 8-byte rounding: a new byte array of length 1 is 32 bytes.
+
+Worked example 6. CS APP homework problem 9.16, which is question 7 of list L08: the minimum block size.
+
+Source: CS APP third edition, chapter 9, homework problem 9.16, printed page 915. An explicit free list with 4-byte predecessor and successor pointers in each free block; zero-size payloads are not allowed; headers and footers are 4-byte words. Find the minimum block size for single-word and double-word alignment, with and without footers in allocated blocks. Free blocks always have a header and a footer.
+
+Step one. Any block may become free, and a free block needs header 4, plus predecessor 4, plus successor 4, plus footer 4, which is 16 bytes. The pointers reuse the free block's payload area.
+
+Step two. The smallest allocated block, with a payload of at least 1 byte. Single-word alignment with header and footer: 4 plus 4 plus 1 rounds to 12. Single-word alignment with header only: 8. Double-word alignment with header and footer: 16. Double-word alignment with header only: 8.
+
+Step three. The minimum is the maximum of the allocated minimum and 16, rounded to the alignment. That gives 16 bytes in all four rows.
+
+A manual correction. The second edition manual lists 20 and 24 bytes for the rows with header and footer. That would follow only if the predecessor and successor pointers coexisted with a payload, but a free block has no payload, as CS APP figure 9.48 shows.
+
+Worked example 7. Question 11 of list L08: predict the parser's bytes.
+
+Origin: an original exercise of list L08, here applied to the log line of motivation three.
+
+The line from motivation three is split on commas. The method uses the size rules: a string array of 5 elements is 24 plus 5 times 8, which is 64 bytes; a string of n characters is r8 of 22 plus 2 n.
+
+The fields, one by one. The timestamp has 20 characters: 64 bytes. GET has 3 characters: 32 bytes. The items path has 10 characters: 48 bytes. The status 200 has 3 characters: 32 bytes. The count 1532 has 4 characters: 32 bytes.
+
+The total per line is 64 for the array, plus 64, plus 32, plus 48, plus 32, plus 32, which is 272 bytes. The integer and long parse calls allocate nothing.
+
+The second line of the test, with POST, 201 and 88, also gives 272 bytes.
+
+Measured: 544 bytes per call over the two lines, exactly the prediction.
+
+List L08 question 11 does the same for the input "space 12, space minus 7, 300 space, 4, two spaces 5", with Trim: 336 bytes predicted, and 336 measured.
+
+Worked example 7, continued: the span version.
+
+The routine is called TotalBytesSpan. It takes the array of lines. The order of operations: set the total to zero; stackalloc a span of 6 ranges, once, outside the loop. Then for each line: view it as a read-only span of characters; split it on commas into the range buffer, and skip the line if fewer than 5 fields were found; parse the field at the fourth range as an integer, and if it equals 200, parse the field at the fifth range as a long and add it to the total. Return the total.
+
+The facts. The memory extensions Split method, available since dot net 8, writes the field ranges into a stack buffer; the fields themselves are never copied. Span overloads of the parse methods parse in place. Measured: 0 bytes per call, with the same result, 1532. Dot net 9 and later also offer an enumerator form, a foreach over the ranges of a split. And the input strings still exist; the lab removes them too, by parsing UTF-8 bytes from a pooled buffer.
+
+Same algorithm, same branches: only the memory traffic changed. So the time difference measures allocation plus garbage collection.
+
+Worked example 8. Question 10 of list L08: the ArrayPool length bug.
+
+Origin: an original exercise of list L08, built from self-check question 5 of the rules file.
+
+The sequence. Rent 1000 bytes from the shared pool and fill the whole array with hex f f, standing for a previous renter that leaves data behind. Return it. Rent 1000 bytes again. Write the value 1 into exactly the first 1000 bytes. Then sum every byte of the array with a foreach over the whole array.
+
+The steps. The buckets are powers of two, so the array length is 1024. The same thread gets the same array back. So the sum reads 1000 ones plus 24 stale bytes of value 255: 1000 plus 24 times 255, which is 7120, not 1000.
+
+The fix: sum over the span from 0 to 1000 only, and keep rent, use and return in a try and finally.
+
+Measured: renting 1000 gave length 1024, the same array came back, which printed True, and the sums were 7120 for the buggy loop and 1000 for the fixed one.
+
+The same family of bugs, all silent: returning twice, using after return, and assuming a rented array is zeroed.
+
+Checklist for part seven. You should be able to translate an address in the CS APP small memory system and tell a T L B miss from a page fault. You should be able to find the stride and size at which a loop misses the T L B on every access. You should be able to compute reach and miss rates with large pages. You should be able to compute the effective translation time and see that faults dominate. You should be able to compute block sizes, headers and minimum block sizes. You should be able to predict a parser's bytes to the byte. You should be able to explain the 7120.
+
+Part eight. The empirical side.
+
+Empirical side 1. Measuring bytes with BenchmarkDotNet.
+
+The benchmark class, called LogParse, carries the memory diagnoser attribute. In its global setup it builds 100,000 synthetic log lines with a fixed seed, then runs both methods once and throws an exception if their results differ. The split-based parse is marked as the baseline; the span-based parse is the candidate.
+
+What the columns mean. Allocated is bytes per operation, read from the runtime's allocation counter; it is deterministic, unlike time. Gen0, Gen1 and Gen2 are collections per 1000 operations. Alloc Ratio is bytes relative to the baseline.
+
+Check that the results are equal in setup: an allocation-free version that computes something else is not an optimisation.
+
+Empirical side 2. Results on this machine.
+
+The setup: BenchmarkDotNet 0.15.8, dot net 10.0.1, Intel Core i7-9750H, Windows 11, default job, 100,000 lines per operation. The machine was shared with other jobs during the run, so treat the times as one run; the byte counts are deterministic.
+
+The numbers come from the benchmark log the slide cites, in the course build's bench folder. The split parse, the baseline: mean 30.95 milliseconds, ratio 1.00, 4437.5 generation-0 collections per 1000 operations, 27,918,976 bytes allocated per operation, alloc ratio 1.00. The span parse: mean 19.76 milliseconds, ratio 0.64, no generation-0 collections, nothing allocated, alloc ratio 0.00.
+
+Read the two rows together. The baseline allocates 279 bytes per line on average, because the lines have varying field lengths; worked example 7 predicts 272 bytes for the motivating line. It also triggers 4.4 generation-0 collections per operation. The span version allocates 0 bytes and is 1.57 times faster: a ratio of 0.64, with a ratio standard deviation of 0.04. The errors are 0.61 milliseconds for the baseline and 0.39 milliseconds for the span version.
+
+So on the i7-9750H under dot net 10, removing every allocation took the time to 0.64 of the baseline. The lab target is stricter: an alloc ratio of at most 0.10 and a time ratio of at most 0.5.
+
+Empirical side 3. Statistics for allocation-heavy benchmarks.
+
+A generation-0 collection runs every few megabytes allocated, and an iteration that contains one is slower. With many invocations per iteration, the collection cost is amortised into the mean, which is the honest cost of allocating.
+
+Watch the spread. Error is half of the 99.9 per cent confidence interval; StdDev is the standard deviation. A bimodal histogram warning means two regimes: with and without a collection, or a tier change.
+
+Compare ratios within one run, repeat the run, and report the CPU, the OS, the runtime and the garbage collector mode, workstation or server, concurrent or not, because garbage collector settings change the cost of allocation.
+
+Bytes are the robust signal; time is the noisy one. Optimise bytes first, then confirm time.
+
+The pitfall: a micro-benchmark that allocates little in total may never trigger a collection inside the measurement, and then the allocating version looks free. Give it enough work; here, ten to the five lines per operation.
+
+Empirical side 4. Memory numbers, page faults and T L B counters.
+
+Which memory number? Environment dot WorkingSet gives resident pages, and motivation two used it. Private bytes, or Task Manager's commit size, gives committed memory. G C dot GetGCMemoryInfo gives the heap size, the fragmentation, and what the garbage collector has committed. And dotnet-counters monitoring System dot Runtime gives the allocation rate, the heap size, generation-0 counts and the working set, live.
+
+Mechanism counters. Page faults: on Linux, perf stat with the page-faults, minor-faults and major-faults events; on Windows, Performance Monitor's Page Faults per second. The T L B: perf stat with the d T L B load misses event, or Intel VTune's memory-access analysis. Allocation sites: Visual Studio's dot net Object Allocation Tracking, PerfView's heap allocation stacks, or dotnet-trace.
+
+The key idea: each claim of this class has a counter. Faults for first touch, data T L B misses for reach, allocated bytes for the parser. Use the counter that tests the mechanism, not only the stopwatch.
+
+Empirical side 5. Threats to validity.
+
+Warm versus cold memory: the first run after allocation pays page faults and zeroing, and BenchmarkDotNet's warmup hides it; decide which one you want to measure.
+
+Pool warm-up: the first rent allocates, so measure after one call. In list L08 question 11, the pooled version showed 0 bytes after warm-up.
+
+Escape analysis: since dot net 10, the JIT can stack-allocate objects that do not escape. A test that drops its result can show 0 bytes for code that allocates in real use.
+
+Input realism: line lengths, field counts, and how many lines match all change both the bytes and the branches.
+
+OS effects: large pages, memory compression, and other processes competing for RAM change fault counts and timings.
+
+Checklist for part eight. You should be able to set up a memory-diagnoser benchmark with a checked baseline. You should be able to quote the two results with their machine. You should be able to say why bytes are the robust signal. You should be able to name the right memory number and the right mechanism counter for each claim. You should be able to list the five threats.
+
+Pitfalls.
+
+Each is said as the error and then the correction.
+
+The error is a hidden allocation: a closure, boxing, a params array, LINQ, ToArray or ToList, string concatenation in a loop, or an async state machine that does not complete synchronously. The correction is to find them with the allocation counter, not by eye.
+
+The error is a large stackalloc, or one inside a loop. A stack overflow is fatal, and the default main-thread stack on Windows is 1 megabyte. The correction is a constant cap with a fallback to the pool.
+
+The error is a stackalloc sized by untrusted input, which is a remote crash. The correction is always a constant bound.
+
+The error is converting spans to arrays with ToArray to satisfy an API. The correction is to look for the span overload first; most base class library APIs have had one since dot net Core 2.1.
+
+The error is using a pooled array after returning it, or returning the same array twice. That is silent corruption under load. The correction is rent and return in one method with try and finally, and exactly one return.
+
+The error is assuming a rented array has the requested length. The correction: it can be longer, so slice by the count you used.
+
+The error is assuming a rented array is zeroed. The correction: it holds the previous renter's data; clear it if needed, and clear it on return if it held secrets.
+
+The error is pooling tiny, short-lived objects. The correction: the pool's bookkeeping and synchronisation can cost more than a generation-0 bump, so measure before pooling.
+
+The error is renting a buffer of large object heap size per request without returning it. That sends you back to generation-2 churn. The correction is to return it, always.
+
+The error is reading the wrong memory number. The correction: virtual size is huge and normal; committed and working set are what cost real resources.
+
+The error is reading 0 bytes allocated as no memory cost. The correction: stack buffers and pooled arrays still occupy cache lines and pages, and pooled arrays live forever, in generation 2.
+
+The error is believing the page table is free. The correction: random access over a big heap pays T L B misses even when the data is cached.
+
+The error is optimising bytes without timing. A version with 0 bytes and more instructions can be slower. The correction: keep a change only if the time ratio also improves.
+
+The closing pitfall of the deck: zero bytes allocated is a means, not the goal. Keep a change only if the benchmark ratios, time and bytes, improve against the baseline on your machine.
+
+In-class exercises.
+
+There are five. Each question is read, then there is a pause cue. Stop the playback, answer, then listen to the answer.
+
+In-class exercise 1, page tables. A machine has 39-bit virtual addresses, 4-kibibyte pages and 8-byte page table entries, with every table filling one page. Part a: how many levels? Part b: how large would a single-level table be?
+
+Pause here and answer before going on.
+
+The answer. Part a: 4096 divided by 8 is 512 entries, so 9 bits per level. The virtual page number is 39 minus 12, which is 27 bits, which is 3 times 9. So three levels, by proposition two. Part b: two to the 27 entries times 8 bytes is two to the 30 bytes, which is 1 gibibyte per process, by proposition one.
+
+In-class exercise 2, T L B reach. Using the Core i7 numbers of CS APP figure 9.21, a level-one data T L B of 64 entries and a level-two T L B of 512 entries, with 4-kibibyte pages. Part a: the reach of each level. Part b: a 64-mebibyte hash table is probed at random. Roughly what fraction of probes find their translation in the level-two T L B?
+
+Pause here and answer before going on.
+
+The answer. Part a: 64 times 4 kibibytes is 256 kibibytes; 512 times 4 kibibytes is 2 mebibytes. Part b: about 2 over 64, which is about 3 per cent, so almost every probe walks the page table. With 2-mebibyte pages, the level-two reach would be 512 times 2 mebibytes, which is 1 gibibyte, if those entries can hold large pages; check the core.
+
+In-class exercise 3, sizes and the large object heap. How many bytes are allocated by: a, a new character array of 100; b, a 100-character string; c, a new double array of 10,000; d, a new double array of 11,000. And which of c and d lands on the large object heap?
+
+Pause here and answer before going on.
+
+The answer. Part a: r8 of 24 plus 200, which is 224. Part b: r8 of 22 plus 200, which is also 224. Part c: 24 plus 80,000, which is 80,024, on the small object heap. Part d: 24 plus 88,000, which is 88,024, at least 85,000, so on the large object heap. Check them as in list L08 question 9: the change in allocated bytes, and G C dot GetGeneration right after allocation.
+
+In-class exercise 4, where does the buffer come from? Choose stackalloc, ArrayPool, new, or Memory with MemoryPool, and justify, for four needs. One: a 64-character scratch buffer to format a number. Two: a 1-megabyte buffer for a synchronous file copy. Three: a 16-kilobyte buffer used across an await of a stream read. Four: a lookup table built once at startup and read forever.
+
+Pause here and answer before going on.
+
+The answer. One: stackalloc, because it is small, constant and short. Two: ArrayPool of bytes, because it is large, of large object heap size, and temporary; return it in a finally. Three: MemoryPool of bytes with Memory of bytes, because a span cannot cross an await. Four: new, because it outlives every call; allocate it once.
+
+In-class exercise 5, diagnose the memory report. A service shows 40 gigabytes of virtual size, a 300-megabyte working set, 280 megabytes of commit, a steady garbage-collected heap of 150 megabytes, and generation-0 collections at 50 per second. Part a: is the virtual size a problem? Part b: what would you measure next, and with what?
+
+Pause here and answer before going on.
+
+The answer. Part a: no. The garbage collector reserves a large range up front; only commit and working set use real resources. Part b: 50 generation-0 collections per second means a high allocation rate. Measure it, with dotnet-counters' allocation rate; find the sites, with an allocation profiler; and confirm the fixes with the memory diagnoser on the hot method, bytes per operation first, then time.
+
+Spoken formula sheet.
+
+Pause after each formula's name, say the formula yourself, then listen to the answer.
+
+Formula one, the address split. A virtual address of n bits splits into a virtual page number of n minus p bits and an offset of p bits, where the page size P equals two to the p. The physical offset equals the virtual offset.
+
+Formula two, T L B reach. Reach equals the number of entries times the page size.
+
+Formula three, peak utilization. U sub k equals the maximum over i up to k of the live payload P sub i, divided by the heap size H sub k.
+
+Formula four, the flat page table. It has two to the n minus p entries and occupies e times two to the n minus p bytes. On x86-64 that is two to the 39 bytes, 512 gibibytes.
+
+Formula five, bits per level. Each level consumes log base two of P over e bits; k levels cover p plus k times log base two of P over e bits. On x86-64, 12 plus 4 times 9 equals 48.
+
+Formula six, effective translation time. t bar equals t T L B, plus one minus h times t walk, plus f times t fault.
+
+Formula seven, the virtually indexed level-one condition. Cache index bits plus block offset bits must not exceed the page offset bits; for 64 sets of 64-byte lines that is 6 plus 6 equals 12. Equivalently, the level-one size is at most the number of ways times 4 kibibytes.
+
+Formula eight, the implicit-list block size. The block equals the ceiling of the request plus the header size, over 8, times 8; the header is that size with the low bit set to 1.
+
+Formula nine, the dot net rounding rule. r8 of x equals the maximum of 24 and 8 times the ceiling of x over 8.
+
+Formula ten, managed array size. An array of n elements of e bytes occupies r8 of 24 plus n e.
+
+Formula eleven, string size. A string of n characters occupies r8 of 22 plus 2 n.
+
+Formula twelve, the large object heap threshold. An object of 85,000 bytes or more goes there; a byte array stays small if its length is at most 84,975, a long array if its length is at most 10,621.
+
+Implementation routines.
+
+Routine one, the stack buffer with a pooled fallback. Inputs: the data to format and a destination. Steps: compute the worst-case length; if it is under a fixed constant, such as 256 characters, stackalloc that constant; otherwise rent from the shared pool and remember the array; inside try, format into the buffer and copy or build the result from the used part only; in finally, return the rented array if there was one. The trap: sizing the stackalloc by the input instead of by a constant, or putting it inside a loop.
+
+The rules file shows the same shape for formatting a list of integers separated by commas: 12 characters per integer, because the longest integer, minus two billion one hundred forty-seven million four hundred eighty-three thousand six hundred forty-eight, has 11 characters, plus one for the separator, against a stack limit of 256 characters.
+
+Routine two, allocation-free line parsing. Input: one line as a read-only span. Steps: split it on the separator into ranges, either into a small stackalloc buffer of ranges or with the dot net 9 enumerator; for each range, slice the line, trim the slice if needed, and parse it with the span overload; accumulate. The trap: calling Substring or the string Split along the way, which brings back every allocation.
+
+Routine three, building a string in place. Input: the exact final length and a state value. Steps: call string dot Create with the length, the state, and a static lambda that writes the characters into the destination span. The trap: a capturing lambda, which allocates a closure; make the lambda static and pass what it needs as state. The rules file's example formats a 64-bit value as 16 uppercase hex digits this way.
+
+Routine four, UTF-8 literals. Write the constant bytes as a quoted string with the u8 suffix and compare or copy them as a read-only span of bytes. The trap: none at runtime; the bytes are baked into the assembly. The rules file's example is a property that returns the request line for a health check.
+
+Routine five, the precomputed search set. Create a static read-only SearchValues of characters once, from the set of separators, and call IndexOfAny with it on each span. The trap: creating the set inside the hot method, which throws away the precomputation.
+
+Routine six, Memory across await. Rent a memory owner from the shared MemoryPool in a using declaration; take its Memory; in the loop, await the read into the memory; between awaits, work on the Span of the memory sliced to the count read. The trap: holding a span across an await, which the compiler forbids for exactly the dangling reason of part six.
+
+Routine seven, ArrayPool discipline. Rent; remember the requested count; use only the slice of that count; return exactly once in finally; never touch the array after return. The trap: using the array's Length, which can be larger, and reads stale data.
+
+Routine eight, the memory benchmark. A benchmark class with the memory diagnoser; setup builds realistic input with a fixed seed and asserts equal results; baseline marked; read Allocated and Alloc Ratio first, then Mean and Ratio. The trap: too little work per operation, so no collection happens inside the measurement.
+
+The lab brief.
+
+The folder is Labs, lab-08-virtual-memory-allocation, with the code in Labs, Bench, Lab08.
+
+The task: 100,000 synthetic log lines; compute the total and the maximum latency in milliseconds per level. Four versions in sequence: SplitParse, the baseline; then SpanParse; then Utf8Parse, which compares levels against UTF-8 literals such as INFO u8; then PooledLines, which reads lines into a buffer from the shared character ArrayPool. The same aggregate is checked in setup.
+
+The virtual memory experiment: a 1-gigabyte byte array, first pass versus second pass, writing one byte per 4-kilobyte page; then repeat with G C dot AllocateUninitializedArray of bytes.
+
+The target: SpanParse or Utf8Parse must reach an alloc ratio of at most 0.10 and a time ratio of at most 0.5 against the baseline.
+
+Before running, write down your prediction of bytes per line for the baseline, from worked example 7, and compare. The deliverable is a REPORT file with the table, every allocation you removed and how, and the first-touch measurements.
+
+The reading route.
+
+Addresses only; the book problems are referenced, not read.
+
+Bryant and O'Hallaron, Computer Systems, A Programmer's Perspective, third edition, chapter 9, Virtual Memory, sections 9.1 to 9.10, especially 9.6, Address Translation, and 9.9, Dynamic Memory Allocation: printed pages 839 to 906. Homework problems 9.11, 9.13, 9.15 and 9.16 are on printed pages 912 to 915.
+
+Kokosa and co-authors, Pro dot NET Memory Management, second edition: chapter 2, Low-Level Memory Management, from printed page 37; chapter 5, Memory Partitioning, from page 207; chapter 6, Memory Allocation, from page 267; chapter 14, Advanced Techniques, covering Span, Memory and pooling, from page 653.
+
+Tanenbaum and Bos, Modern Operating Systems, fourth edition, chapter 3, Memory Management, the whole chapter; problems 11, 16 and 17 are on printed page 255.
+
+Watson, Writing High-Performance dot NET Code, second edition, chapter 2, Memory Management.
+
+Alls, High-Performance Programming in C sharp and dot NET, chapter 4, Memory Management.
+
+Albahari, C sharp 5.0 in a Nutshell, chapter 12, Disposal and Garbage Collection.
+
+On the web, Microsoft Learn's article Memory and spans, and the ArrayPool of T API reference.
+
+The exercises for this class are list L08, questions 1 to 11, all of which appeared above as worked examples or as the source of the in-class exercises.
+
+Self-test.
+
+Seven questions. After each, pause, answer aloud, then continue.
+
+Question one. A loop streams over a 4-gibibyte array with 4-kibibyte pages and a 1,536-entry level-two T L B. What is the T L B reach, and what changes with 2-mebibyte pages?
+
+Pause.
+
+Question two. How many memory reads can one load cost on a T L B miss with four-level paging, before the data itself? Why is it usually cheaper than that?
+
+Pause.
+
+Question three. Why is a managed allocation cheaper than malloc at the call site, and where does the deferred cost appear?
+
+Pause.
+
+Question four. Define internal and external fragmentation, and give one allocator design choice that reduces each.
+
+Pause.
+
+Question five. Why can a Span of T not be a field of a class, and what do you use instead across an await?
+
+Pause.
+
+Question six. Renting 1000 bytes from the shared ArrayPool returned an array of length 1024. Which bugs follow from using the array's Length in the rest of the method?
+
+Pause.
+
+Question seven. Your benchmark reports 0 bytes allocated but more time than the allocating version. Give two architectural explanations. The rules file phrases the same question with a figure: 30 per cent more time.
+
+Pause.
+
+One more, from the rules file: when is pooling objects slower than allocating them fresh in generation 0?
+
+Pause.
+
+The bridge question to class 09: the baseline parser allocated 272 bytes per line. For a million lines, how many megabytes is that, and how many of those objects survive the next generation-0 collection?
+
+Pause.
 
 Glossary.
 
-Page: the unit of virtual-to-physical mapping, 4 kibibytes by default. Page table: the four-level tree mapping virtual to physical page numbers. TLB: a hardware cache of recent translations. TLB reach: entries times page size. Page fault: a trap on touching an unmapped page; minor if the page is in memory, major if it comes from disk. Reserve: addresses with no backing. Commit: promised backing. Resident, or working set: pages in RAM now. Internal fragmentation: waste inside blocks. External fragmentation: free memory in pieces too small. Boundary tag: a header copy at a block's end, for constant-time coalescing. Allocation context: a thread's bump region in gen0. Allocation quantum: the zeroed chunk the slow path hands out. Large object heap: home of objects of 85,000 bytes or more. Span: a stack-only reference and length. Memory: its heap-storable counterpart. Array pool: shared arrays bucketed by power-of-two size. Search values: a precomputed vectorized set. Memory diagnoser: the BenchmarkDotNet attribute reporting bytes and collections per operation.
+Virtual page number: the high bits of a virtual address, which select a page table entry.
+
+Page offset: the low bits of an address, the byte within the page, unchanged by translation.
+
+Page table entry: a valid bit, a physical page number, and permission bits.
+
+Page fault: a trap to the kernel because a page table entry is invalid; minor if only a mapping is needed, major if the page must be read from disk.
+
+Translation lookaside buffer: a small set-associative cache of page table entries inside the memory management unit.
+
+T L B reach: the number of entries times the page size; the memory a T L B can cover without misses.
+
+Page walk: up to four dependent loads through the page table levels on x86-64.
+
+CR3: the register that holds the physical address of the top-level page table.
+
+Large page: a 2-mebibyte or 1-gibibyte page that ends the walk early and multiplies reach.
+
+Virtually indexed, physically tagged: a level-one cache that selects its set from offset bits while the T L B translates.
+
+Reserve: claim addresses with no backing.
+
+Commit: promise backing store, counted against the commit limit.
+
+Resident: physically in RAM now; the working set.
+
+Demand paging: pages become resident only when first touched.
+
+Peak utilization: the largest live payload so far divided by the heap size.
+
+Internal fragmentation: bytes inside a block beyond its payload.
+
+External fragmentation: free bytes that exist but not in one large enough block.
+
+Implicit free list: blocks chained by their sizes, scanned linearly.
+
+Boundary tag: a footer copying the header, so the previous block is found in constant time.
+
+Segregated free list: one free list per size class.
+
+Allocation context: a thread's private pointer and limit in generation-0 memory, used for bump allocation.
+
+Allocation quantum: the zeroed chunk handed to a thread when its context runs out.
+
+Method table: the per-type structure whose pointer sits at the start of every object.
+
+Large object heap: where objects of 85,000 bytes or more are allocated, born in generation 2 and not compacted by default.
+
+Span of T: a managed pointer plus a length, a ref struct that lives only on the stack.
+
+Memory of T: the heap-storable counterpart of span, used across awaits.
+
+Stackalloc: allocation in the current stack frame, a single subtraction from the stack pointer.
+
+SkipLocalsInit: an attribute that removes the zeroing of locals and stackalloc buffers.
+
+ArrayPool: a shared pool of arrays in power-of-two buckets, returned not zeroed.
+
+Memory diagnoser: the BenchmarkDotNet attribute that reports bytes allocated per operation and collections per 1000 operations.
 
 The whole topic in five lines.
 
-One. Virtual memory gives each process pages; the TLB caches translations, and its reach is entries times page size.
+One. A new has three costs: the bump now, the first touch of fresh memory, and the garbage collection later; one gibibyte costs 0 mebibytes at the new and 1028 mebibytes on first touch, measured on the i7-9750H.
 
-Two. Reserve is not commit, and commit is not resident; fresh pages cost a fault on first touch.
+Two. Virtual memory maps pages through a four-level table on x86-64, and the T L B caches translations with a reach of entries times page size; faults dominate the effective translation time.
 
-Three. Free-list allocators search; dot net bumps a pointer per thread — cheap now, paid later by the collector.
+Three. Free-list allocators search, split and coalesce because they cannot move blocks; the dot net allocator compacts, so it can bump a pointer per thread, cheap now and paid later in zeroing and collections.
 
-Four. Allocation-free C sharp means span views, stack buffers for small, pools for large, and memory across an await.
+Four. Allocation-free C sharp means span views, stackalloc for small constant buffers, pools for large ones, and Memory across await; the log parser went from 272 bytes per line to 0, and to 0.64 of the baseline time on the i7-9750H under dot net 10.
 
-Five. Prove every change with bytes and time ratios against a baseline, on your hardware.
+Five. Prove every change with bytes per operation and time ratios against a baseline, on your hardware, with the counter that tests the mechanism.
+
+Next class: class 09, garbage collector internals and tuning. Generations; the mark, plan, sweep and compact phases; card tables and write barriers; the large and pinned object heaps; pinning; garbage collector modes and settings; and how to read garbage collection traces. To prepare, read Kokosa, second edition, chapter 7, G C Introduction, and CS APP third edition, section 9.10, Garbage Collection.

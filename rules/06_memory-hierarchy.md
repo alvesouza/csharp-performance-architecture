@@ -2,7 +2,7 @@
 
 > **Class** - 06 (deck: Aula/class-06/class-06-memory-hierarchy.pdf; lab: Labs/lab-06-memory-hierarchy/)
 > **Main book** - CS:APP 3e §6.1-6.6 (Storage Technologies; Locality; The Memory Hierarchy; Cache Memories; Writing Cache-Friendly Code; The Impact of Caches on Program Performance)
-> **Other refs** - H&P 6e ch 2 (Memory Hierarchy Design), App. B (Review of Memory Hierarchy); Stallings 8e ch 4 (Cache Memory), ch 5 (Internal Memory); Fog OC §9 (Optimizing memory access), OA §11 (Optimizing memory access); Drepper, *What Every Programmer Should Know About Memory* <https://www.akkadia.org/drepper/cpumemory.pdf> **[URL not re-fetched]** (not on disk)
+> **Other refs** - H&P 6e ch 2 (Memory Hierarchy Design), App. B (Review of Memory Hierarchy); Stallings 8e ch 4 (Cache Memory), ch 5 (Internal Memory); Fog OC §10 (Optimizing memory access), OA §11 (Optimizing memory access); Drepper, *What Every Programmer Should Know About Memory* (2007, on disk) §2 (Commodity Hardware Today), §3 (CPU Caches), §6 (What Programmers Can Do); Bakhvalov, *Performance Analysis and Tuning on Modern CPUs* 2e (2024) Ch. 3 (§3.6 Memory Hierarchy), Ch. 8 (Optimizing Memory Accesses); Akinshin, *Pro .NET Benchmarking* (2019) Ch. 8 (Memory-Bound Benchmarks, sections CPU Cache, Memory Layout)
 > **Model course** - CMU 15-213 L9 (The Memory Hierarchy), L10 (Cache Memories) + cachelab; Cornell CS 3410 wk 9-10 (Caches 1-3; Cache Simulator); MIT 6.172 L14 (Caching and Cache-Efficient Algorithms), L15 (Cache-Oblivious Algorithms)
 
 ---

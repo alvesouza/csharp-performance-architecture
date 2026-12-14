@@ -29,7 +29,7 @@ var slots = new long[T];
 long tb = Run("(b) adjacent long[] slots", t => { for (long k = 0; k < N; k++) slots[t]++; });
 if (slots.Sum() != T * N) throw new Exception("(b) wrong total");
 
-// (c) padded slots: one 128-byte element per worker
+// (c) padded slots: one 128-byte element per worker, value at offset 64
 var padded = new PaddedLong[T];
 long tc = Run("(c) padded 128-B slots", t => { for (long k = 0; k < N; k++) padded[t].Value++; });
 if (padded.Sum(p => p.Value) != T * N) throw new Exception("(c) wrong total");
@@ -55,4 +55,4 @@ Console.WriteLine($"partitioned sum OK: {par} ({(data.Length + (1 << 16) - 1) / 
 Console.WriteLine("ALL ASSERTS PASSED");
 
 [StructLayout(LayoutKind.Explicit, Size = 128)]
-struct PaddedLong { [FieldOffset(0)] public long Value; }
+struct PaddedLong { [FieldOffset(64)] public long Value; }

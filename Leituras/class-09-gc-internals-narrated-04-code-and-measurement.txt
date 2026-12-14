@@ -1,0 +1,153 @@
+Class 09, Garbage collector internals and tuning, part 4 of 5: code and the empirical side. A narrated script for listening, one track of the full class narration.
+
+A word on vocabulary before we start. The garbage collector is called the G C, and one run of it is a collection, or simply a G C. Generation 0, 1 and 2 are said as gen zero, gen one and gen two. The small object heap is the S O H, the large object heap is the L O H, and the pinned object heap is the P O H. The method table pointer at the start of every object is the M T pointer. DATAS stands for Dynamic Adaptation To Application Sizes. The book Pro dot NET Memory Management, second edition, by Kokosa and co-authors, is simply called Kokosa.
+
+Part five. Code and the empirical side.
+
+Allocation APIs that help the G C.
+
+Four patterns, in order.
+
+One. A large buffer you will overwrite completely: skip the zeroing with G C dot AllocateUninitializedArray, here of two to the 20 floats.
+
+Two. A long-lived buffer handed to native code or I O: allocate it on the pinned object heap with G C dot AllocateArray, here of 64 kibibytes of bytes, with pinned set to true.
+
+Three. A short pin for a native call: a fixed statement over the data array around the native checksum call. Fixed is cheap if no collection runs meanwhile.
+
+Four. Temporary large arrays: rent 200,000 doubles from the shared ArrayPool instead of allocating on the large object heap each time; work on the span of exactly 200,000; return in finally.
+
+Two traps. AllocateUninitializedArray is only a hint: small arrays are still zeroed, and you must never read an element before writing it. And Rent may return a larger array, so always slice to the length you asked for.
+
+What the JIT emits for new and fixed, on this machine.
+
+Real disassembly, dot net 10.0.1, tiered compilation off.
+
+For a method that returns a new class node: reserve stack space, load the method table address into the first argument register, call the new S fast allocation helper, and return. The helper bumps the pointer in the thread's allocation context; its slow path may trigger a collection.
+
+For a method that sums an array through a fixed pointer: at entry, store the array reference into a stack slot marked as a G C reference and as pinned; run the loop; then zero a register and store it into the same slot. While that slot is not null, the G C treats the array as pinned; clearing it ends the pin.
+
+So a fixed costs two stores, unless a collection happens inside the block, in which case it creates a pinned plug.
+
+Disposal: keep finalization off the common path.
+
+The pattern, from the rules file, is a sealed class that owns 4,096 bytes of native memory, allocated with NativeMemory dot Alloc when the object is created. Dispose frees the memory and then calls SuppressFinalize. The finalizer, a safety net only, also frees the memory. The private free routine releases the native pointer and sets it to null; the rules file notes that freeing null is a no-op. Using it inside a using block means Dispose runs, and there is no finalization cost.
+
+Dispose frees and unregisters; the finalizer only runs for forgotten objects. For operating system handles, prefer SafeHandle: it owns the finalizer, is reliable during shutdown, and protects against handle recycling. Kokosa chapter 12, "Safe Handles". Verify with GcFacts-style checks: count finalizer calls under load; the count should be zero.
+
+Latency controls, to be used sparingly.
+
+Three controls. First, set the latency mode to SustainedLowLatency to avoid blocking gen two collections during a latency-sensitive phase; background collection still runs.
+
+Second, ask for a no-G C window: call TryStartNoGCRegion with a total size of 16 mebibytes. If it succeeds, run the time-critical frame inside try, and in finally, end the region only if the latency mode is still NoGCRegion.
+
+Third, set the large object heap compaction mode to compact once at the next full blocking collection.
+
+Why the check in the finally: if the region's allocations exceed the total size, a collection can occur and the region ends, and EndNoGCRegion would then throw. That is question 11 of list L09. The rules file shows the same shape with a 64-mebibyte region around a trading burst.
+
+Observing the G C from inside the process.
+
+The routine: record the bytes allocated so far by this thread, and the gen zero and gen two collection counts. Run the workload. Then read G C dot GetGCMemoryInfo and print the bytes allocated since the start, the gen zero and gen two collections since the start, the heap size, and the pause time percentage.
+
+Three facts. Deterministic facts, such as sizes, generations and finalizer counts, can be asserted, as GcFacts does; timings can only be printed. GetAllocatedBytesForCurrentThread is exact for this thread, and that is how the 32,000,000 and 8,000,024 bytes were measured. And for causes, meaning which allocation, which G C reason, and what was promoted, you need a trace.
+
+Verifying G C facts: assertions, not impressions.
+
+The GcFacts program uses a check helper that prints ok or FAIL with a description, and exits with an error on failure. One sequence: a no-inlining factory allocates a byte array of 100,000 and returns a weak reference to it. Check that its generation is 2, because it is on the large object heap. Run a gen zero and a gen one collection; check that the unreachable array is still alive. Run a gen two collection; check that the array is now freed.
+
+Run with dotnet run in release configuration: all checks pass on this machine.
+
+No-inlining on the factory matters: otherwise the JIT may keep the object in a register of the caller, and the "unreachable" premise fails.
+
+One lesson from writing it: reading the collection count before TryStartNoGCRegion made a check fail, because that call runs a collection itself.
+
+Measuring the G C from outside: the tool chain.
+
+Three tools in order: dotnet-counters answers "is there a problem?"; dotnet-trace with the gc-verbose profile records the events; PerfView's GCStats view reads them.
+
+The commands, described: install dotnet-counters and dotnet-trace as global tools; monitor the process named Lab09 dot Churn with the System dot Runtime counters; and collect a trace of the same process with the gc-verbose profile into a file.
+
+Counters are cheap, live and aggregated. Traces record every collection event with its payload, offline. The gc-verbose profile adds allocation-tick events, which are sampled allocation stacks; the gc-collect profile records only collection events, with lower overhead.
+
+Read in order: who allocates, then what survives, then which collections hurt.
+
+Reading dotnet-counters, the System dot Runtime set.
+
+Six counters and what each tells you.
+
+Allocation rate: the driver of G C frequency; gen zero collections are roughly the rate divided by the gen zero budget.
+
+Gen zero, gen one and gen two counts: the ratios gen one over gen zero and gen two over gen one show how far objects get.
+
+Per cent time in G C: the share of time in G C since the last collection; this is the cost signal.
+
+G C heap size, generation sizes and large object heap size: memory, and the saw-tooth of promotion against collection.
+
+G C fragmentation: free space inside the heap, from sweeping and pinning.
+
+Committed bytes: what the operating system sees, the working-set pressure.
+
+Watch rates and ratios over a steady window, not single values. Exact counter names vary by dot net version; list them with dotnet-counters list. Counters cannot tell you why; they are the trigger for taking a trace.
+
+Reading a G C trace: PerfView GCStats.
+
+The per-collection table has one row per collection. The columns used in this course are five.
+
+The G C index and Gen column, with values such as 0 N, 1 N, 2 B and 2 N: the generation and the type, where N is non-concurrent and B is background.
+
+The trigger reason: AllocSmall, AllocLarge, Induced, LowMemory and so on.
+
+Pause milliseconds: the blocking time your threads saw.
+
+Promoted megabytes and gen zero and gen one survival percentages: what survives, which is the cost driver.
+
+Generation sizes after, and fragmentation: the heap's shape after the collection.
+
+There are also summary tables per generation: the count, the mean and maximum pause, the total pause, and the per cent time paused. Induced rows mean someone calls G C dot Collect. Gen two rows with reason AllocLarge mean large object heap churn, as in worked example 3. Kokosa chapter 7, scenarios 7-1 to 7-5, walks through these views on real applications.
+
+BenchmarkDotNet for allocation and G C cost.
+
+The benchmark class has the memory diagnoser and three methods. The baseline allocates a byte array of 64 kibibytes, writes its first byte and returns its length: 65,560 bytes, on the small object heap. The second allocates a byte array of 100,000, writes the first byte and returns the length: 100,024 bytes, on the large object heap. The third rents 100,000 bytes from the shared pool, writes the first byte, reads the length, returns the array, and returns the length.
+
+The memory diagnoser adds Allocated, in bytes per operation, and Gen0, Gen1 and Gen2, as collections per 1,000 operations. Each method returns a value derived from the buffer so the JIT cannot delete the work. BenchmarkDotNet runs a separate process, with pilot, warm-up and measured iterations, and reports the Mean, the Error, which is the half-width of the 99.9 per cent confidence interval, and the StdDev.
+
+The result on this machine: BenchmarkDotNet 0.15.8, dot net 10.0.1, Intel Core i7-9750H with 6 cores and 12 threads, Windows 11; warm-up count 3 and iteration count 15.
+
+The baseline, the 64-kibibyte small-heap buffer: mean 5,578 nanoseconds, error 625 nanoseconds, ratio 1.01, 10.41 gen zero collections per 1,000 operations, no gen one or gen two, and 65,560 bytes allocated.
+
+The 100,000-byte large-heap buffer: mean 26,286 nanoseconds, error 885 nanoseconds, ratio 4.77, and 31.22 collections per 1,000 operations in each of gen zero, gen one and gen two, with 100,034 bytes allocated. BenchmarkDotNet flagged this one as possibly multimodal.
+
+The pooled rent: mean 39 nanoseconds, error 7 nanoseconds, ratio 0.007, no collections, nothing allocated.
+
+The interpretation. Every large object heap allocation pushes toward a gen two collection: 31 full collections per 1,000 allocations, and because gen zero, gen one and gen two are equal, each collection was a full one. The 64-kibibyte small heap buffer only triggers gen zero collections. The pooled buffer allocates nothing and costs nanoseconds: worked example 3's fix one, measured on the i7-9750H under dot net 10. The time per operation includes zeroing the new array, and the collection cost is amortised over operations; in a real service it lands as pauses on other requests.
+
+Statistics: how to compare two G C configurations.
+
+Same workload, same duration, same machine: a fixed operation count, not "run for a while". Record the CPU model, core count, RAM, dot net version and G C flavour.
+
+Repeat: at least 5 runs per configuration; report the median and the range. The seven GcFacts runs span 115 to 199 milliseconds.
+
+Pauses are a distribution: report the 50th, 95th and 99th percentiles and the maximum pause from GCStats, not the mean, because a few gen two pauses dominate tail latency.
+
+Throughput and memory together: operations per second and peak working set. Server G C often wins one and loses the other.
+
+Differences need intervals: if two configurations' confidence intervals, BenchmarkDotNet's Error, overlap, you have not shown a difference.
+
+One change at a time, which is lab task 3; otherwise you cannot attribute the gain.
+
+Threats to validity in G C measurements.
+
+A debug build or an attached debugger: lifetimes extend to the end of scope, and everything survives longer.
+
+Tiered compilation: early tier zero code has no eager root collection and different G C info; warm up, or compare at steady state.
+
+Induced collections in the code under test, because libraries call G C dot Collect too: look for Induced in the trace.
+
+Measurement overhead: gc-verbose allocation sampling and PerfView collection perturb timing; take timings from a run with lighter tracing.
+
+Machine noise: a laptop CPU like the i7-9750H changes clock with temperature and power, and other processes allocate too. Plug in, close apps, repeat.
+
+Heap state: the first collections after start-up differ, with budgets at their minimum; exclude a warm-up window.
+
+Server G C on a shared box: one heap per core of the host, unless the container limits the CPUs.
+
+Checklist for part five. You should be able to pick between uninitialised arrays, the pinned heap, fixed and the pool. You should be able to say what new and fixed compile to. You should be able to describe the dispose pattern and why SafeHandle is preferred. You should be able to use the latency controls safely. You should be able to measure from inside with exact counters and assertions, and from outside with counters, traces and GCStats. You should be able to quote the three benchmark results with their machine and explain the equal gen columns. You should be able to list the statistics rules and the threats.

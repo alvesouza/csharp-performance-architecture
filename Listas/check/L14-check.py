@@ -40,7 +40,7 @@ assert ref == 0x4004DA and val == 0xA
 assert val.to_bytes(4, "little").hex(" ") == "0a 00 00 00"
 assert 0x4004D9 + 5 + val == 0x4004E8                     # call at 0x4004d9, next PC 0x4004de
 
-# Q8 (original): flame-graph table, 2,000 samples.
+# Q9 (original): flame-graph table, 2,000 samples.
 excl = {"Main": 20, "ReadLines": 40, "StreamReader.ReadLine": 260, "ParseLine": 150,
         "string.Split": 500, "double.Parse": 250, "GC (allocation)": 300,
         "Aggregate": 80, "Dictionary.FindValue": 400}
@@ -68,25 +68,7 @@ assert isclose(sAB, 2.0)
 # (c) bound if ParseLine took zero time.
 assert isclose(amdahl(0.6, float("inf")), 2.5)
 
-# Q9 (original): sampling-profiler statistics, 1 kHz sampling, 95 % normal interval.
-z = 1.96
-n = 10 * 1000                          # 10 s at 1 kHz on one thread
-p = 0.05
-se = sqrt(p * (1 - p) / n)
-assert abs(se - 0.002179) < 1e-6
-assert abs(z * se - 0.00427) < 1e-5                       # +-0.43 percentage points
-# samples needed for +-10 % relative error on a 2 % function
-p2, rel = 0.02, 0.10
-n_req = z**2 * (1 - p2) / (p2 * rel**2)
-assert abs(n_req - 18823.84) < 0.01
-assert abs(n_req / 1000 - 18.8) < 0.05                     # seconds at 1 kHz
-# with 8 busy threads sampled each period: 8x the samples per second
-assert abs(n_req / 8000 - 2.35) < 0.01
-# a 0.5 % function in the 10 s profile: expected samples and relative error
-p3 = 0.005
-assert isclose(p3 * n, 50.0)
-rel3 = z * sqrt(p3 * (1 - p3) / n) / p3
-assert abs(rel3 - 0.2765) < 1e-3
+# Q8 (Bakhvalov 2e ch 6, Q1-3): conceptual, no numbers to check.
 
 # Q10 (original): startup cost share for the CLI tool.
 runs, work_ms = 5000, 50

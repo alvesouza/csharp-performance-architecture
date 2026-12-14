@@ -1,0 +1,379 @@
+Class 14, Whole-program performance: linking, startup, A O T and profiling, part 4 of 5: worked examples, the capstone and the empirical side. A narrated script for listening, one track of the full class narration.
+
+A word on vocabulary before we start. JIT is the just-in-time compiler, said as the word "jit". A O T is ahead-of-time compilation; Native A O T is the dot net deployment mode that compiles the whole program to one native executable. ReadyToRun is the dot net format that stores precompiled code inside an ordinary assembly; the slides abbreviate it R 2 R. P G O is profile-guided optimization; Dynamic P G O is the JIT's version, which gathers the profile while the program runs. O S R is on-stack replacement. I L is the intermediate language that the C sharp compiler emits. C L R is the common language runtime. I L C is the I L compiler that Native A O T uses. P L T is the procedure linkage table and G O T is the global offset table, two structures of dynamic linking. P C is the program counter. P M U is the performance monitoring unit, the hardware counters. I P C is instructions per cycle, and M P K I is misses per thousand instructions. G C is the garbage collector. T L B is the translation lookaside buffer. M S V C is the Microsoft Visual C plus plus toolchain. S D K is the dot net software development kit. A P I is an application programming interface, and H T T P is the web protocol. E T W is Event Tracing for Windows. The book Computer Systems, A Programmer's Perspective, by Bryant and O'Hallaron, third edition, is CS APP. The Book of the Runtime, the design notes of the dot net runtime, is B O T R. MS Learn is Microsoft's documentation site. Watson is Writing High-Performance dot net Code, second edition; Richter is CLR via C sharp, fourth edition. "pp" on a slide means percentage points, and it is said that way here.
+
+Part seven. Eight worked examples.
+
+Each example opens with its source, then the statement, then the steps, the answer, and what it means. The first four come from CS APP; the last four are original exercises of list L14.
+
+Worked example 1. Amdahl's law, the problems.
+
+The source: CS APP third edition, section 1.9.1, practice problems 1.1 and 1.2, printed pages 58 and 59; the answers are in the book, on printed page 64. These are questions 1 and 2 of list L14.
+
+Problem 1.1, verbatim, with the units spoken. "Suppose you work as a truck driver, and you have been hired to carry a load of potatoes from Boise, Idaho, to Minneapolis, Minnesota, a total distance of 2,500 kilometers. You estimate you can average 100 kilometers per hour driving within the speed limits, requiring a total of 25 hours for the trip.
+
+A. You hear on the news that Montana has just abolished its speed limit, which constitutes 1,500 kilometers of the trip. Your truck can travel at 150 kilometers per hour. What will be your speedup for the trip?
+
+B. You can buy a new turbocharger for your truck at www.fasttrucks.com. They stock a variety of models, but the faster you want to go, the more it will cost. How fast must you travel through Montana to get an overall speedup for your trip of 1.67 times?"
+
+Problem 1.2, verbatim. "A car manufacturing company has promised their customers that the next release of a new engine will show a 4 times performance improvement. You have been assigned the task of delivering on that promise. You have determined that only 90 per cent of the engine can be improved. How much, that is, what value of k, would you need to improve this part to meet the overall performance target of the engine?"
+
+Worked example 1, the steps and answers.
+
+Problem 1.1, step one. T old is 25 hours. Montana is 1,500 over 2,500, which is 0.6 of the distance, and at constant speed alpha is 0.6 of the time.
+
+Step two, part A. k is 1.5, since 150 over 100. S equals 1 over 0.4 plus 0.4, which is 1.25. Directly: 10 hours outside Montana plus 10 hours in it is 20 hours, and 25 over 20 is 1.25.
+
+Step three, part B. S equals 5 thirds, so T new is 15 hours. The other 1,000 kilometers take 10 hours, so Montana must take 5 hours: 1,500 kilometers in 5 hours is 300 kilometers per hour, which is k equal to 3.
+
+Problem 1.2, step four. 4 equals 1 over 0.1 plus 0.9 over k. So 0.9 over k equals 0.15, and k equals 6.
+
+Step five, the ceiling. S infinity is 1 over 0.1, which is 10. The target is 40 per cent of the ceiling, yet it already needs 6 times locally.
+
+The answers agree with the book, printed page 64: problem 1.1 part A, 1.25 times; part B, 300 kilometers per hour; problem 1.2, k equal to 6.
+
+The interpretation. Even infinite speed through Montana gives only 1 over 0.4, which is 2.5 times: the untouched 40 per cent bounds the trip, just as unprofiled code bounds the optimization of one hot method.
+
+Worked example 2. Symbol tables, the problem.
+
+The source: CS APP third edition, section 7.5, practice problem 7.1, printed pages 714 and 715; the answer is in the book, on printed page 754. This is question 3 of list L14.
+
+The statement, verbatim. "This problem concerns the m dot o and swap dot o modules from Figure 7.5. For each symbol that is defined or referenced in swap dot o, indicate whether or not it will have a symbol table entry in the dot symtab section in module swap dot o. If so, indicate the module that defines the symbol, swap dot o or m dot o, the symbol type, local, global, or extern, and the section, dot text, dot data, dot bss, or COMMON, it is assigned to in the module."
+
+The two source files of figure 7.5, described. The file m dot c declares a function swap; defines an int array buf of two elements, initialized to 1 and 2; and defines main, which calls swap and returns 0.
+
+The file swap dot c declares buf as an external int array. It defines a pointer bufp0, initialized to the address of buf element 0. It declares a pointer bufp1, uninitialized. And it defines the function swap, which has a local int temp, sets bufp1 to the address of buf element 1, copies the value pointed to by bufp0 into temp, copies the value pointed to by bufp1 into the place bufp0 points to, and stores temp where bufp1 points.
+
+The symbols to classify are buf, bufp0, bufp1, swap and temp. The convention, from section 7.5: COMMON holds uninitialized globals.
+
+Worked example 2, the steps and answer.
+
+Step one, buf: referenced through extern; defined in m dot o as an initialized global, so in dot data there.
+
+Step two, bufp0: defined and initialized, to an address the linker fixes by relocation. Global, dot data.
+
+Step three, bufp1: defined, uninitialized. Global, COMMON.
+
+Step four, swap: a non-static function. Global, dot text.
+
+Step five, temp: an automatic local. No linker symbol.
+
+The answer table, row by row. buf: yes, an entry; type extern; defined in m dot o; section dot data. bufp0: yes; global; swap dot o; dot data. bufp1: yes; global; swap dot o; COMMON. swap: yes; global; swap dot o; dot text. temp: no entry. This agrees with the book, printed page 754.
+
+The interpretation. The linker sees only names that cross module boundaries. In dot net the same split appears as metadata, the members other code can bind to, against JIT-only stack slots. And a trimmer, like a static linker, can drop any member no reference reaches.
+
+Worked example 3. Static-library order, the problem.
+
+The source: CS APP third edition, chapter 7, homework problem 7.10, printed pages 752 and 753. There is no answer in the book; the instructor's manual of the second edition, on disk, solves it as problem 7.10. This is question 6 of list L14.
+
+The statement, verbatim, with the arrow read as "depends on". "Let a and b denote object modules or static libraries in the current directory, and let a, arrow, b denote that a depends on b, in the sense that b defines a symbol that is referenced by a. For each of the following scenarios, show the minimal command line, that is, one with the least number of object file and library arguments, that will allow the static linker to resolve all symbol references:
+
+A. p dot o depends on libx dot a, which depends on p dot o.
+
+B. p dot o depends on libx dot a, which depends on liby dot a; and liby dot a depends on libx dot a.
+
+C. p dot o depends on libx dot a, which depends on liby dot a, which depends on libz dot a; and liby dot a depends on libx dot a, which depends on libz dot a."
+
+The method: simulate the E, U, D scan from part four. An archive resolves only what is in U when it is scanned.
+
+Worked example 3, the steps and answer.
+
+Case A. p dot o is an object file: all its definitions are in D before libx dot a is scanned, so references back to p dot o resolve at once. The command line is gcc, p dot o, libx dot a.
+
+Case B. Scanning libx dot a leaves references to liby dot a in U. Scanning liby dot a adds references to members of libx dot a that may not have been extracted, so repeat libx dot a. The command line is gcc, p dot o, libx dot a, liby dot a, libx dot a.
+
+Case C. The same cycle. libz dot a references nothing back, so it goes once, after the last libx dot a. The command line is gcc, p dot o, libx dot a, liby dot a, libx dot a, libz dot a.
+
+This agrees with the instructor's manual, second edition, problem 7.10.
+
+The interpretation. The linker is a one-pass algorithm over an ordered list; the order is part of the program. Native A O T runs this same linker step at publish, which is why it needs the platform toolchain, and why a missing toolchain fails at the very end of dotnet publish.
+
+Worked example 4. Relocating a P C-relative call, the problem.
+
+The source: CS APP third edition, section 7.7, practice problem 7.5, printed page 731; the answer is in the book, on printed page 755. This is question 7 of list L14.
+
+The statement. "Consider the call to function swap in object file m dot o (Figure 7.5)." The disassembly line, described: at offset 9 of main, the opcode byte e8, which is a call, followed by four zero bytes that will hold the displacement; the disassembler shows the target as main plus hex e, and the comment names swap.
+
+"With the following relocation entry": the offset is hex a; the symbol is swap; the type is R X86 64 PC32; the addend is minus 4.
+
+"Now suppose that the linker relocates dot text in m dot o to address" hex 4 0 0 4 d 0 "and swap to address" hex 4 0 0 4 e 8. "Then what is the value of the relocated reference to swap in the callq instruction?"
+
+The method: the PC32 branch of figure 7.10, from the relocation-algorithm frame.
+
+Worked example 4, the steps, answer and check.
+
+Step one. The reference address is the address of dot text plus the entry's offset: hex 4 0 0 4 d 0 plus hex a, which is hex 4 0 0 4 d a.
+
+Step two. The value stored is the address of swap, plus the addend, minus the reference address: hex 4 0 0 4 e 8, minus 4, minus hex 4 0 0 4 d a, which is hex a.
+
+Step three. Stored little-endian, the four bytes are 0 a, then three zero bytes; the instruction becomes e8, 0 a, 0 0, 0 0, 0 0.
+
+Step four, the check. The call starts at hex 4 0 0 4 d 9; the next P C is hex 4 0 0 4 d e; and hex 4 0 0 4 d e plus hex a is hex 4 0 0 4 e 8, which is swap. Checked.
+
+The slide's picture lays out the five bytes from address hex 4 0 0 4 d 9, with the field starting at hex 4 0 0 4 d a, an arrow to the next P C at hex 4 0 0 4 d e, and a jump of plus hex a landing on swap at hex 4 0 0 4 e 8.
+
+The answer is hex a, which agrees with the book, printed page 755. Problem 7.4 in the list asks the same of a call at hex 4 0 0 4 d e: the field is at hex 4 0 0 4 d f, and the value is hex 5.
+
+The interpretation. "Patch a slot, then jump through it" is also how ReadyToRun indirection cells work: done late, at run time, so the code survives servicing of its dependencies.
+
+Worked example 5. Reading a profile, the problem.
+
+The source: list L14, question 8, an original exercise on flame graphs and prioritization guided by Amdahl's law.
+
+The profile table has nine frames, each with its caller and its exclusive samples. Main, with no caller: 20. ReadLines, called by Main: 40. StreamReader ReadLine, called by ReadLines: 260. ParseLine, called by Main: 150. string Split, called by ParseLine: 500. double Parse, called by ParseLine: 250. G C, from the allocations in ParseLine, under ParseLine: 300. Aggregate, called by Main: 80. Dictionary FindValue, called by Aggregate: 400.
+
+The program is single-threaded, sampled at 1 kilohertz for 2 seconds, which is 2,000 samples, in a Release build, after warm-up.
+
+Three questions. Part a: the inclusive samples of ReadLines, ParseLine and Aggregate; and which frame has the largest exclusive, and the largest inclusive, count? Part b: the speedup of each change. Change A, span-based parsing: Split falls from 500 to 100, and G C to 0. Change B: FindValue made 4 times faster. Change C: reading made free. And A and B together. Part c: the best possible speedup from changes confined to ParseLine.
+
+Worked example 5, part a, the flame graph to scale.
+
+Inclusive samples. ReadLines: 40 plus 260, which is 300, 15 per cent. ParseLine: 150 plus 500 plus 250 plus 300, which is 1,200, 60 per cent. Aggregate: 80 plus 400, which is 480, 24 per cent. With Main's own 20, the total is 2,000. Checked.
+
+The largest exclusive is string Split, at 25 per cent. The largest inclusive below Main is ParseLine, at 60 per cent: the widest box above Main.
+
+The flame graph, to scale: Main across the whole width, 2,000, of which 20 exclusive. Above it, left to right in alphabetical order: Aggregate, 480; ParseLine, 1,200; ReadLines, 300. Above Aggregate, Dictionary, 400. Above ParseLine, G C, 300; double Parse, 250; string Split, 500. Above ReadLines, ReadLine, 260.
+
+The boxes are sorted alphabetically: width is the only quantity to read.
+
+Worked example 5, parts b and c, with Amdahl.
+
+Change A. ParseLine goes from 1,200 to 150 plus 100 plus 250 plus 0, which is 500. So alpha is 0.6 and k is 2.4. S A equals 1 over 0.4 plus 0.25, which is 1.538, the same as 2,000 over 1,300. A third of the gain is G C time, which no exclusive view of Split shows.
+
+Change B. alpha is 0.2 and k is 4. S B equals 1 over 0.8 plus 0.05, which is 1.176.
+
+Change C. alpha is 0.15 and k tends to infinity. S C equals 1 over 0.85, which is 1.176: the same as B, although it removes a whole stage.
+
+A and B together. By corollary three the saved samples add: 700 plus 300 is 1,000, so S equals 2,000 over 1,000, which is 2.0.
+
+Part c. S infinity equals 1 over 1 minus 0.6, which is 2.5.
+
+The answers. Part a: 300, 1,200 and 480; Split is the largest exclusive, ParseLine the largest inclusive. Part b: 1.54, 1.18, 1.18 and 2.0, so do A first. Part c: 2.5 times.
+
+The interpretation. Rank the candidates by predicted end-to-end S, not by local k. Then confirm the predicted 1.54 end to end: the micro-benchmark of Split does not see the G C share.
+
+Worked example 6. How many samples? The problem and the steps.
+
+The source: list L14, question 9, an original exercise on the statistics of sampling profilers.
+
+The setting: one stack per thread every millisecond; independent draws; a 95 per cent normal interval, with z equal to 1.96.
+
+Part a: a 10-second single-threaded profile shows f at 5 per cent. What are the standard error and the 95 per cent interval?
+
+Part b: how many samples are needed to estimate a 2 per cent function within plus or minus 10 per cent of its value? How long a run, single-threaded, and with 8 busy threads?
+
+Part c: a function with a true share of 0.5 per cent, in the 10-second profile: how many samples, and what relative half-width? Is a move from 0.5 per cent to 0.4 per cent evidence of improvement?
+
+The steps. Part a: n is 10 to the 4, which is 10,000. The standard error is the square root of 0.05 times 0.95 over 10,000, which is 0.00218. The interval is 5 per cent plus or minus 0.43 percentage points.
+
+Part b: n is at least 3.8416 times 0.98, divided by 0.01 times 0.02, which is 18,824 samples. Here 3.8416 is 1.96 squared, 0.98 is 1 minus p, 0.01 is epsilon squared and 0.02 is p. That is 18.8 seconds single-threaded, or 18,824 over 8,000, which is 2.35 seconds with 8 threads.
+
+Part c: n p is 50 samples. The relative half-width is 1.96 times the square root of 0.005 times 0.995 over 10,000, divided by 0.005, which is 27.6 per cent. A 20 per cent move is inside the noise.
+
+Worked example 6, the answer and interpretation.
+
+The answer. Part a: a standard error of about 0.22 percentage points; 5 per cent plus or minus 0.43 percentage points. Part b: about 18,824 samples, 18.8 seconds single-threaded, 2.35 seconds with 8 threads. Part c: 50 samples, plus or minus 27.6 per cent: not evidence; measure that change with a benchmark.
+
+Why the real profile is less precise than this. Samples are not independent, because of aliasing with the timer and phases such as startup and G C bursts; and skid and inlining move samples to the wrong frame, a bias that more samples do not remove.
+
+The practical rule. Profiles find the big rocks, shares of several per cent; benchmarks settle small differences.
+
+The key idea: before saying "this function got faster" from two profiles, compute the interval. A 10-second profile cannot resolve a 0.1 percentage-point change in a 0.5 per cent function.
+
+Worked example 7. JIT, ReadyToRun or Native A O T? The problem.
+
+The source: list L14, question 10, an original exercise on choosing a deployment mode.
+
+For each workload, pick the JIT, tiered with Dynamic P G O, or ReadyToRun, or Native A O T, and justify the choice with startup, working set, steady-state throughput and compatibility.
+
+Part a. A command-line tool started about 5,000 times a day by a build system; each run does about 50 milliseconds of work. Question 11 observed, on one machine, a warm start of roughly 260 milliseconds for the JIT build and 60 milliseconds for the Native A O T build of a small program. What share of each run is startup in either mode, and how much wall time per day does the switch save?
+
+Part b. A web A P I that runs for weeks at high load, with hot interface calls on a few concrete types.
+
+Part c. A serverless function with frequent cold starts and a 256-megabyte memory limit, whose data layer builds proxies with Reflection Emit.
+
+The method: the startup decomposition, plus the break-even proposition, plus the table of what breaks.
+
+Worked example 7, the steps and answer.
+
+Part a. The startup share: JIT, 260 over 310, which is 83.9 per cent; A O T, 60 over 110, which is 54.5 per cent. Saved: 5,000 times 200 milliseconds is 1,000 seconds, about 17 minutes, per day. The workload is startup-dominated, with no use for P G O: Native A O T, or ReadyToRun if a dependency is not trim-safe.
+
+Part b. Startup is amortized over weeks, so W is far greater than W star. P G O sees the few concrete types at the interface call sites, for guarded devirtualization and inlining, which A O T code cannot do. The JIT, optionally with ReadyToRun for faster warm-up.
+
+Part c. Cold starts and memory favour A O T, but Reflection Emit is runtime code generation, forbidden under Native A O T. So ReadyToRun now, plus trimming where safe; replace the proxies with a source-generated data layer; then move to Native A O T.
+
+The interpretation. Each answer is a quantity, the startup share or W against W star, plus a compatibility check. Re-measure on the target machine before committing.
+
+Worked example 8. Making JSON A O T-compatible, the problem.
+
+The source: list L14, question 11, an original exercise on trim and A O T warnings and source generators.
+
+The project targets net10.0, with three properties set to true: IsAotCompatible, PublishAot, and InvariantGlobalization.
+
+The program, described line by line. Line 1 imports System Text Json. Line 3 creates a LogEvent with service "api", status 200, and 12.5 milliseconds. Line 4 serializes it to a JSON string with JsonSerializer Serialize, using the reflection-based overload. Line 5 deserializes the string back into a LogEvent, again with the reflection-based overload. Line 6 prints the JSON. Line 7 throws an exception "round trip failed" if the result differs from the original. And the last line declares LogEvent as a public record with three members: Service, a string; Status, an int; and Ms, a double.
+
+Four questions. Part a: which warnings does dotnet build report for lines 4 and 5, and what does each code mean? Part b: what happens under dotnet run, which is the JIT, not published, and why? Part c: rewrite it with zero trim and A O T warnings. Part d: compare the A O T publish with the JIT build.
+
+Worked example 8, parts a and b, observed. The check program is in Listas, check, L14, JsonReflection, built with S D K 10.0.101.
+
+Part a, observed. For each of Serialize and Deserialize, two warnings. I L 2026: the member has the RequiresUnreferencedCode attribute; the trimmer cannot see which members reflection will touch, so trimming can remove them. I L 3050: the member has the RequiresDynamicCode attribute; it may need runtime code generation, which is unavailable under Native A O T. Four warnings in total; the messages point to JsonSerializerContext and to source generation.
+
+Part b, observed. The program throws an InvalidOperationException with the message, quoted: "Reflection-based serialization has been disabled for this application." Setting PublishAot to true also sets the feature switch that disables reflection-based System Text Json by default, so the JIT run behaves like the A O T one.
+
+The key idea: that is a feature. The A O T failure shows up in development under dotnet run, not after publishing.
+
+Worked example 8, part c, the fix, and part d, what was deployed.
+
+The fixed program, described. It imports System Text Json and System Text Json Serialization. It creates the same LogEvent. It serializes by passing, as a second argument, the generated type information LogContext Default LogEvent; and it deserializes with the same type information. It prints the JSON and checks the round trip as before. The record LogEvent is unchanged. And a new declaration: an internal partial class LogContext that derives from JsonSerializerContext, marked with the JsonSerializable attribute naming the LogEvent type. The source generator fills in that partial class at build time.
+
+Observed: no I L warnings, and both the JIT run and the A O T run print the same JSON object, with Service "api", Status 200, and Ms 12.5.
+
+Part d, observed on the i7-9750H, Windows 11, dot net 10.0.1. The A O T publish is one JsonSourceGen dot exe of 2,263,552 bytes, and no runtime is needed. The JIT build is an I L dot dll of 16,896 bytes, plus an apphost of 162,304 bytes, plus the shared runtime.
+
+The source is the program in Listas, check, L14, JsonSourceGen, with its success line omitted on the slide; the numbers are from the L14 answer key.
+
+The rules file shows the same pattern with a different record: a sealed record LogEntry with a Timestamp, a Level, a Message and a DurationMs, a context class named LogJsonContext, and a ParseLine helper that deserializes straight from a span of UTF-8 bytes. The deck's LogEvent version is the one that was run.
+
+Worked example 8, startup observed, and how to read it.
+
+The table: the median of 20 warm starts, in two rounds, observed. The JIT build, framework-dependent: 264 milliseconds in round 1, 439 milliseconds in round 2. Native A O T: 52 milliseconds in round 1, 62 milliseconds in round 2. These are from the L14 key, on the i7-9750H, Windows 11, dot net 10.0.1. The key does not record which A O T round pairs with which JIT round.
+
+Four readings. First, the ratio ranges from 264 over 62, which is 4.3 times, to 439 over 52, which is 8.4 times: "about 5 times" in the key, and noisy. Second, the round-to-round JIT spread, 264 against 439 milliseconds, is larger than the whole A O T start: report the spread, not one number. Third, Windows Defender scans new executables, so keep the binary in place between runs. Fourth, working set and steady-state throughput were not measured: the lab does that.
+
+Checklist for part seven. You should be able to solve the truck and engine problems, and state the 2.5 times ceiling. You should be able to fill in the symbol table for swap dot o. You should be able to write the three minimal command lines and justify each with the E, U, D scan. You should be able to relocate the call to swap and check it with the next P C. You should be able to compute inclusive samples, the four speedups and the ceiling for the profile, and say why A comes first. You should be able to compute a standard error, an interval, a sample size and a run length, and judge a small change. You should be able to choose a deployment mode for the three workloads. You should be able to name the two warning codes, explain the dotnet run failure, describe the source-generated fix, and quote the sizes and startup medians with their machine.
+
+Part eight. The capstone: a JSON log aggregator.
+
+The capstone walk-through. The input is about 1 gigabyte of JSON lines. The output is, per pair of service and level, the count, the mean latency, and the 99th-percentile latency, p99. Six steps.
+
+Step one, naive. Read the whole file with File ReadAllLines; deserialize each line with JsonSerializer into a Dictionary from string to object; group with LINQ GroupBy. Profile it, and write down the top three frames.
+
+Step two, stream. Use large reads or Pipelines, with no whole-file array. This draws on classes 08 and 13.
+
+Step three, parse in place. Run a Utf8JsonReader over the line's bytes; compare property names against UTF-8 literals such as "status" with the u8 suffix; create no strings per field.
+
+Step four, aggregate without allocation. Keep struct values in a Dictionary, updated through CollectionsMarshal GetValueRefOrAddDefault, from class 07.
+
+Step five, parallelize. Split the input into chunks at line boundaries, keep one aggregate per worker, and merge once, as in class 11.
+
+Step six, ship. Compare JIT, ReadyToRun and Native A O T on startup, working set and throughput.
+
+Before each step, write down which counter or frame should change, and by roughly what share. After it: did it?
+
+Capstone code, part 1: parsing one line in place. The routine is described, not read.
+
+The routine TryReadStatusAndBytes takes a read-only span of bytes holding one line, and has two outputs, an int status and a long bytes. It sets both outputs to zero. It creates a Utf8JsonReader over the line. Then it loops while the reader can read another token. If the token is not a property name, it continues. If the property name equals the UTF-8 literal "status", it reads one more token and takes it as a 32-bit int into status. Otherwise, if the name equals the UTF-8 literal "bytes", it reads one more token and takes it as a 64-bit long into bytes. After the loop it returns true when status is not zero.
+
+Three remarks. Utf8JsonReader is a ref struct over UTF-8 bytes: no strings and no objects per line. The lines come from a pooled buffer, split with a vectorized IndexOf of the newline byte; malformed lines, where the reader throws a JsonException, are counted and skipped. And verify: the same totals as the naive version on a 10,000-line test file, including the malformed lines.
+
+Capstone code, part 2: aggregating without allocation.
+
+The declarations, described. A struct Stats holds two longs, Count and SumMs. A readonly record struct Key holds two ints, Service and Level; the comment says the ids come from small lookup tables. The aggregate is a Dictionary from Key to Stats.
+
+The routine Add takes a key and a latency in milliseconds. It calls CollectionsMarshal GetValueRefOrAddDefault on the dictionary with the key, which returns a reference to the Stats stored inside the dictionary, adding a default entry if the key is new. Through that reference it increments Count and adds the latency to SumMs. The comment: updated in place, one hash lookup, no copy back.
+
+Four remarks. A small struct key hashes fast and allocates nothing; string service names are mapped to ids once. GetValueRefOrAddDefault returns a reference into the dictionary's storage: no second lookup, no struct copy. The trap: do not add to the dictionary while holding the reference. Third, p99 needs more than count and sum: a fixed-bucket latency histogram per key, an array of counts, keeps it allocation-free. And verify: compare against LINQ GroupBy on the test file, and check with the MemoryDiagnoser that each Add allocates 0 bytes.
+
+Code: publishing the three variants.
+
+The project file's property group, described: PublishAot set to true, for Native A O T on publish; InvariantGlobalization set to true; and IsAotCompatible set to true, so the analyzers run in every build.
+
+Then three publish commands, all in the Release configuration for the runtime identifier win-x64. The JIT variant publishes with PublishAot overridden to false. The ReadyToRun variant publishes with PublishAot false and PublishReadyToRun true. The A O T variant publishes with the project's defaults, so PublishAot stays true.
+
+The rules file gives the same commands for the runtime identifier linux-x64, relying on PublishAot in the project for the native build, adding PublishReadyToRun for the ReadyToRun build, and running the JIT build with DOTNET TieredPGO set to 0 for a comparison without Dynamic P G O. The deck's Windows form is the one used on the course machine.
+
+Three remarks. Each is a separate measured configuration: the same input, the same machine, the same number of runs. ReadyToRun still runs the JIT and Dynamic P G O for hot methods; Native A O T does not. Record the size of each output and the trim warnings each build printed. The sources are the rules file, section "Code patterns", and task 4 of the lab's README.
+
+Code: GeneratedRegex and LibraryImport.
+
+Two static partial classes, described. The first, Patterns, declares a partial static method ServiceId returning a Regex, marked with the GeneratedRegex attribute and a pattern that matches the whole string "svc-" followed by one or more digits, captured as a group. The comment: the regex is compiled to C sharp at build time.
+
+The second, Native, declares a partial static method GetCurrentProcessorNumber returning an unsigned int, marked with the LibraryImport attribute naming kernel32 dot dll. The comment: the marshalling stub is generated at build time.
+
+Both move work from run time, Regex compilation and I L stub generation, to build time. That makes them A O T-compatible, and it also means less startup work under the JIT.
+
+Verify: zero warnings in the I L 2000 and I L 3000 series with IsAotCompatible, and the same matches as a new Regex on test strings.
+
+Checklist for part eight. You should be able to recite the six capstone steps and the classes each draws on. You should be able to describe the in-place parser and its trap with malformed lines. You should be able to describe the allocation-free aggregate, its reference trap, and how p99 stays allocation-free. You should be able to describe the three publish variants and what each still runs. You should be able to say what GeneratedRegex and LibraryImport move to build time.
+
+Part nine. The empirical side.
+
+The tool chain, in the order you use it. Five tools, each with the question it answers.
+
+One, dotnet-counters: live triage. C P U, per cent time in G C, allocation rate, the thread pool, exceptions.
+
+Two, dotnet-trace or PerfView: where C P U time, or blocked time, goes. Flame graphs, G C and JIT statistics.
+
+Three, perf on Linux, and P M U counters: native and kernel frames, and why a hot function is slow.
+
+Four, BenchmarkDotNet: is variant B faster than A, by how much, and with what allocation.
+
+Five, an external startup runner: time to first output, cold and warm, over many runs.
+
+Steps one to three are macro, the whole program; step four is micro; step five measures startup only.
+
+An honest note from the deck: dotnet-counters and dotnet-trace were not installed on the machine that built this deck. The commands that follow are from MS Learn and the rules file, not runs. They are documented, not measured here.
+
+dotnet-counters and dotnet-trace, described.
+
+First, install both as global dotnet tools.
+
+Step one, triage, live: dotnet-counters monitor, naming the process Lab14 dot LogAgg, with the counter set System Runtime.
+
+Step two, C P U plus blocked-time samples through EventPipe: dotnet-trace collect with the profile dotnet-sampled-thread-time and the output format Speedscope, launching the program from bin, Release, net10.0, Lab14 dot LogAgg with the argument input dot log. Open the result in speedscope or PerfView.
+
+A G C-focused trace: dotnet-trace collect, attached to Lab14 dot LogAgg by name, with the profile gc-verbose.
+
+The profiles named in MS Learn are dotnet-common, dotnet-sampled-thread-time, gc-verbose and gc-collect.
+
+The command dotnet-trace collect-linux, for dot net 10 and later on Linux kernel 6.4 and later, records through perf events, including native frames.
+
+Start the process under dotnet-trace, by putting the command after a double dash, to include startup. Attach by name or process id to skip it. The sources are MS Learn, dotnet-trace, and the rules file.
+
+PerfView on Windows, and perf on Linux, described.
+
+PerfView, three ways to collect. Plain collect, for C P U stacks. With the ThreadTime option, for C P U plus blocked time. With the GCCollectOnly option, for G C only, at low overhead.
+
+The PerfView views: C P U Stacks, Thread Time Stacks, GCStats, with pauses and generation counts, and JITStats, with the methods jitted and the JIT time, which is startup. Watson, chapter 8, explains the E T W events behind them.
+
+Linux perf, in four steps. Set DOTNET PerfMapEnabled to 1, so JIT-compiled frames get names. Run perf record with a frequency of 999 samples per second and call graphs, on the app with input dot log. Run perf script into a file out dot perf, and feed it to a flame-graph tool. And run perf stat with the events cycles, instructions, cache-misses and branch-misses on the same command.
+
+The frequency of 999 rather than 1,000 avoids aliasing with periodic activity at 1 kilohertz. Without the perf map, JIT code shows as anonymous addresses. Native A O T executables are ordinary native code with symbol files: native profilers resolve them without the perf map.
+
+BenchmarkDotNet: comparing JIT configurations, described.
+
+The configuration starts from the default and adds two jobs: one with the id "PGO on", and one with the id "PGO off" that sets the environment variable DOTNET TieredPGO to 0. Then it runs the benchmark class ParseBench with that configuration.
+
+ParseBench carries the MemoryDiagnoser and DisassemblyDiagnoser attributes. It holds one line as a byte array, the UTF-8 bytes of a JSON object with status 200 and bytes 512. Its one benchmark, Parse, calls TryReadStatusAndBytes on that line and returns the status, or minus 1 on failure.
+
+The same code runs under two runtime configurations: the difference is what Dynamic P G O buys on this method. The DisassemblyDiagnoser shows the code each job ran.
+
+BenchmarkDotNet can also run a job with a Native A O T toolchain; the moniker names depend on its version, so check the docs of the version you install.
+
+Measuring startup honestly.
+
+Define the end point. Time to first useful output, the first line or the first H T T P response, not "process exited". Also record peak working set and binary size.
+
+Control the noise. Many runs, for example 20; report the median and the spread, as minimum and maximum, or the interquartile range. Warm against cold: after a reboot the binary comes from disk; after one run, from the page cache. Say which.
+
+The slide's picture shows three bars, JIT, ReadyToRun and A O T, each with a short grey start and a coloured stretch for load plus compile before first output, longest for the JIT and shortest for A O T. The slide says: shape only, not data.
+
+The tools: an external runner that launches the process repeatedly, such as hyperfine with 3 warm-up runs and 20 measured runs, or a PowerShell loop, plus the process's own timestamp at first output.
+
+Startup measurement code, described.
+
+Inside the program, at the first useful output: compute the time since start as the current time minus the start time of the current process, and write to standard error a line saying "main entered after" that many milliseconds, with one decimal, followed by the working set in mebibytes, which is the environment's working set divided by 1,024 twice.
+
+Outside, in PowerShell: run the executable 20 times, discarding its output, and measure each run's total milliseconds; sort the 20 times; print the median as the eleventh sorted value, the minimum as the first, and the maximum as the last.
+
+Two remarks. The in-process number misses the time before the process existed; the external one includes shell overhead. Report both, consistently. And discard the first run, or report it separately as the "first start": it may include disk reads and an antivirus scan. The in-process snippet comes from the rules file; the PowerShell loop is illustrative.
+
+Threats to validity in whole-program measurements. Two groups.
+
+For profiles: a Debug build, or a run too short, so tier zero and the JIT dominate. Missing symbols, and inlined frames. Profiler overhead changing timing-sensitive code. And a C P U view used for a waiting program.
+
+For end-to-end and startup numbers: the cache state, page cache and C P U caches, not stated. Turbo boost, the power plan, background processes, antivirus. An input that is not representative: a 1-megabyte input profiles startup, not the algorithm. And one run, with no spread and no baseline in the same session.
+
+The key idea: every reported number carries the C P U model, the operating system, the runtime version, the deployment mode, the input size, the cache state, the number of runs and the spread.
+
+Checklist for part nine. You should be able to put the five tools in order and say what each answers, and which are macro and which micro. You should be able to say which commands in this deck were documented rather than run. You should be able to describe the dotnet-trace, PerfView and perf workflows, why 999 samples per second, and why Native A O T needs no perf map. You should be able to set up a BenchmarkDotNet comparison with Dynamic P G O on and off. You should be able to define the startup end point, control the noise, and report in-process and external numbers. You should be able to list the threats to validity and the eight things every number carries.

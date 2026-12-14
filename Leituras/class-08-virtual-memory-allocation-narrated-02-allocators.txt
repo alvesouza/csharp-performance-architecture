@@ -1,0 +1,111 @@
+Class 08, Virtual memory, allocators, and allocation-free C sharp, part 2 of 5: allocator theory and the dot net allocator in machine code. A narrated script for listening, one track of the full class narration.
+
+A word on vocabulary before we start. The translation lookaside buffer is abbreviated T L B; after this paragraph the narration says "the T L B". The virtual page number is V P N, the virtual page offset is V P O, the physical page number is P P N, the physical page offset is P P O, and a page table entry is a P T E. The large object heap is the L O H, the small object heap is the S O H, and the garbage collector is the G C. The book Computer Systems, A Programmer's Perspective, by Bryant and O'Hallaron, is called CS APP. Modern Operating Systems, by Tanenbaum and Bos, is called MOS.
+
+Part four. Allocator theory.
+
+The implicit free list: the block format. CS APP section 9.9.6, figure 9.35.
+
+Each block starts with a header of one 32-bit word. The header holds the block size, two zero bits, and an allocated flag a in the lowest bit. After the header comes the payload, which exists only when the block is allocated; malloc returns the address of the payload. After the payload comes optional padding. The block size is the header plus the payload plus the padding, and it is a multiple of 8.
+
+With double-word, meaning 8-byte, alignment the three low bits of the size are always zero, so bit 0 can hold the allocated flag.
+
+The heap is a sequence of blocks. The list is implicit: the next block is at this block's address plus its size.
+
+Finding a free block is a linear scan over all blocks, allocated or free. That is order of the number of blocks, touching a header in every block.
+
+Placement and splitting.
+
+The slide shows a heap with five blocks, each with its header: used 32, free 24, used 48, free 16, used 32.
+
+There are three placement policies. First fit takes the first free block that fits, scanning from the start. It is fast to find, but small leftovers pile up at the front of the heap. Next fit resumes where the previous search stopped. It is faster, but CS APP reports worse utilization than first fit. Best fit takes the smallest block that fits. It gives the best utilization, but it is an exhaustive search unless the free blocks are organised by size.
+
+Splitting: if the chosen block is larger than needed, cut it and return the remainder as a new free block, provided the remainder can be a valid block.
+
+With the heap above, a request for 16 bytes of block: first fit takes the free 24 and splits it, leaving 8; best fit takes the free 16 exactly.
+
+Coalescing with boundary tags. CS APP sections 9.9.10 and 9.9.11.
+
+When a block is freed, there are four cases, depending on its neighbours. Case one: previous allocated, next allocated; no merge. Case two: previous allocated, next free; merge with the next block. Case three: previous free, next allocated; merge with the previous block. Case four: both free; merge all three.
+
+Freeing a block next to free neighbours must merge them, or the heap fills with small free blocks. This is called false fragmentation.
+
+The next block is found from the header's size. The previous block needs a footer, which is a copy of the header at the end of the block. The previous block's footer sits just before this block's header. With footers, all four cases take constant time.
+
+An optimisation: only free blocks need footers. An allocated block records "previous is allocated" in a spare header bit.
+
+Explicit and segregated free lists. CS APP sections 9.9.13 and 9.9.14.
+
+An explicit list stores predecessor and successor pointers inside free blocks, in their unused payload. Search time is then proportional to the number of free blocks, not all blocks. The price: the minimum block size grows, because every block must be able to hold a header, a predecessor, a successor and a footer when it is free.
+
+Segregated lists keep one free list per size class. The slide draws classes of 16, 32, 64 and 128 bytes: the 16 class has a chain of three free blocks, the 32 class one, the 64 class two, and the 128 class is empty. You search only one class. With power-of-two classes and no splitting, which is called simple segregated storage, allocate and free are constant time. First fit within a size class approximates best fit.
+
+The slide adds: ArrayPool of T dot Shared is exactly this idea, for arrays: buckets by power-of-two length.
+
+Fragmentation, precisely.
+
+Internal fragmentation, per block, is the size minus the payload. Its sources are headers and footers, alignment padding and the minimum block size. It is easy to compute, because it depends only on past requests.
+
+External fragmentation depends on the future request pattern, so it is measured, not computed. Its sources are the placement policy, missing coalescing, and objects that cannot move.
+
+An example, CS APP homework problem 9.15, which is worked example 5: requests of 4, 7, 19 and 22 bytes get blocks of 8, 16, 24 and 32 bytes, so 28 of the 80 bytes are overhead.
+
+Why a compacting garbage collector changes the picture. A malloc heap cannot move blocks, so it must fight external fragmentation with placement and coalescing on every call. The dot net garbage collector compacts: it moves live objects together, as class 09 shows. So the free space it hands out is one contiguous run, and allocation becomes a bump. The large object heap is not compacted by default; it behaves more like a free-list heap.
+
+Checklist for part four. You should be able to draw the implicit-list block format and say why the allocated bit fits in the size. You should be able to compare first fit, next fit and best fit. You should be able to list the four coalescing cases and say why the footer makes them constant time. You should be able to say what explicit and segregated lists buy and cost. You should be able to separate internal from external fragmentation, and explain why compaction turns allocation into a bump.
+
+Part five. The dot net allocator, in machine code.
+
+The allocation context: a bump allocator per thread.
+
+The picture is a strip of generation-0 memory. From the left: older objects; then the objects thread one just allocated; then a stretch that thread one has already been given, zeroed and not yet used; then the allocation context of thread two; then free memory. Thread one's allocation pointer points at the start of its unused stretch, and its allocation limit points at the end of it.
+
+The fast path, run by a JIT helper, is this order of operations. Read the allocation pointer into p. Add the object size to the allocation pointer. If the new allocation pointer is still at or below the allocation limit, write the method table pointer at p, and return p.
+
+The slow path runs when the context is exhausted. The runtime gets a new zeroed chunk, called the allocation quantum, and may trigger a generation-0 collection. Objects of 85,000 bytes or more go to the large object heap instead, which is class 09.
+
+The key idea: no search, no lock, and the memory is already zeroed, so new is cheap. The bill arrives later, as zeroing, as cache lines filled with short-lived objects, and as garbage collector work.
+
+The rules file writes the same fast path slightly differently: it bumps the pointer and goes to the slow path if the pointer exceeds the limit. That is the same condition stated from the other side.
+
+The allocation in the machine code.
+
+The first method on the slide creates a small class instance, a Point with X set to 1 and Y set to 2. The JIT output, from dot net 10.0.1 on x64 with full optimisation, does this, in order. Reserve 40 bytes of stack for the call. Load the address of Point's method table into the first argument register. Call the helper named CORINFO help new S fast, which is the bump-pointer helper. Load a single 64-bit constant that holds Y equals 2 in its upper half and X equals 1 in its lower half. Store that constant, in one 8-byte store, at offset 8 of the returned object. Release the stack and return.
+
+The second method creates an integer array of length n. Its order of operations: reserve the stack space, sign-extend the 32-bit length into a 64-bit register as the second argument, load the method table address of the integer array type into the first argument, and call the array helper, CORINFO help new array 1 V C.
+
+Four facts follow. First, the JIT passes the method table pointer; the helper does the bump on the fast path or falls into the garbage collector on the slow path. Second, the returned memory is already zero, so the constructor writes only the non-zero fields, here both fields in a single 8-byte store at offset 8, because, as class 07 showed, fields start at offset 8. Third, arrays use a separate helper that also takes the length. Fourth, the same new S fast helper call appears whenever a value is boxed, as class 07 showed.
+
+Object sizes and the large object heap threshold, measured.
+
+The rules, for a 64-bit process. Every object starts with an 8-byte header and an 8-byte method table pointer. Arrays add an 8-byte length. A string stores a 4-byte length, its UTF-16 characters, and a 2-byte terminator. Everything is rounded up to a multiple of 8, with a minimum of 24 bytes.
+
+Define r8 of x as the maximum of 24 and 8 times the ceiling of x over 8. Then an array of n elements of e bytes each occupies r8 of 24 plus n times e. A string of n characters occupies r8 of 22 plus 2 n.
+
+The large object heap takes objects of 85,000 bytes or more. A byte array of length n stays on the small object heap if and only if n is at most 84,975. A long array stays there if and only if n is at most 10,621.
+
+The slide's table compares the rule with the measurement, on dot net 10.0.1, x64, from the list L08 checks. New object: rule 24, measured 24. A class with two long fields: rule 32, measured 32. New byte array of length 0: rule 24, measured 24; of length 1: rule 32, measured 32. New byte array of length 9: rule 40, measured 40. New integer array of length 10: rule 64, measured 64. New long array of length 10: rule 104, measured 104. A 10-character string: rule 48, measured 48. Every row agrees.
+
+And the generation right after allocation, from G C dot GetGeneration: 0 for a byte array of 84,975 and for a long array of 10,621; 2 for a byte array of 84,976 and for a long array of 10,622. One element across the threshold, and the object is born in generation 2, which is how the large object heap reports itself.
+
+The full cost of a managed allocation.
+
+The slide's table has three columns: the step, when it happens, and what it costs. Six rows.
+
+One: bump the allocation pointer. It happens at the new. It costs a few instructions, the helper call.
+
+Two: zero the memory. It happens when the allocation context is refilled. It costs the bytes written, which means memory bandwidth and cache pollution.
+
+Three: first touch of new pages. It happens when the garbage collector commits or reuses memory. It costs page faults and T L B misses.
+
+Four: initialise the fields. It happens at the new. It costs stores into lines just brought in.
+
+Five: generation-0 collection. It happens every generation-0 budget's worth of bytes. It costs marking the live objects and compacting the survivors.
+
+Six: promotion. It happens if the object survives. It costs copies, and later generation-1 and generation-2 work, which is class 09.
+
+Only the first row is visible at the call site. A profiler attributes the rest to the garbage collector, or to whatever code happens to run next.
+
+"Allocation is cheap" is true per call and false per byte. The cost scales with bytes allocated, which is why the memory diagnoser reports bytes.
+
+Checklist for part five. You should be able to state the bump-pointer fast path in order and say what the slow path does. You should be able to describe the JIT's allocation sequence without reading it: method table into the argument, helper call, non-zero fields stored. You should be able to compute the size of any array or string with the r8 rule, and say where the large object heap threshold falls for bytes and longs. You should be able to list the six rows of the full cost.

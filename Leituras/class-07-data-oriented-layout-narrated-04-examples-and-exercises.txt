@@ -1,0 +1,459 @@
+Class 07, Data-Oriented Layout and Value Types. Part 4 of 5: worked examples, the empirical side, pitfalls, exercises and wrap-up.
+
+Part ten. Worked examples.
+
+This part covers five worked examples over ten frames. Worked example one is CS APP practice problem 3.44, which is question 1 of list L07. Worked example two is CS APP practice problem 3.45, list L07 question 2. Worked example three is CS APP practice problem 6.18, list L07 question 4, continued with practice problem 6.20 and a struct-of-arrays counterfactual. Worked example four is list L07 question 10, array of structs or struct of arrays in bytes. Worked example five is list L07 question 8, which lines allocate.
+
+Worked example one. The problem.
+
+The source: Bryant and O'Hallaron, CS APP third edition, section 3.9.3, practice problem 3.44, printed page 311, with the book's solution on page 381.
+
+For each of five C structures, determine the offset of each field, the total size, and the alignment requirement on x86-64. The five structures, field by field.
+
+Structure P1: a short i, an int c, a pointer to int j, and a pointer to short d.
+
+Structure P2: an array of two ints i, an array of eight chars c, an array of four shorts s, and a pointer to long j.
+
+Structure P3: an array of two longs w, and an array of two pointers to int c.
+
+Structure P4: an array of sixteen chars w, and an array of two pointers to char c.
+
+Structure P5: an array of two P4 structures a, and one P1 structure t.
+
+The method: apply Definition one field by field. Round the running end up to the next field's K. The struct's alignment is the largest K. Round the final end up to it. Nested structs carry their own size and alignment.
+
+Worked example one. Steps and answer.
+
+A, structure P1. The short i at offset 0, 2 bytes. The int c needs an offset divisible by 4, so it goes to 4. The pointer j goes to 8. The pointer d goes to 16. The end is 24. Size 24, alignment 8.
+
+B, structure P2. The offsets are 0, 8, 16 and 24: the int array takes 8 bytes, the char array 8, the short array 8, and the pointer starts at 24. The end is 32. Size 32, alignment 8.
+
+C, structure P3. The offsets are 0 and 16. Size 32, alignment 8.
+
+D, structure P4. The char array w occupies offsets 0 to 15, and chars need no gap. The pointer array c starts at 16. Size 32, alignment 8.
+
+E, structure P5. The field a is two P4 structures of 32 bytes each, occupying offsets 0 to 63. The field t is a P1, 24 bytes with alignment 8, at offset 64. Size 88, alignment 8.
+
+The compiler gcc, in its MinGW build on Windows, with long spelled long long so it is 8 bytes there too, prints exactly these offsets. The program is structs.c, in list L07.
+
+A correction to the book's printed solution. For A, it gives offsets 0, 2, 6 and 14, and size 16: that ignores the alignment of c, j and d. For E, it puts t at 24 and gets size 40: that uses 12 bytes per P4. Parts B to D agree with the book.
+
+The interpretation. The 2-byte short in front of an int already costs 2 bytes of padding. In P5, the size is set by the 8-byte pointers inside P4, which give P4, and so P5, an alignment of 8.
+
+Worked example two. The problem.
+
+The source: CS APP third edition, section 3.9.3, practice problem 3.45, printed pages 311 to 312, with the book's solution on pages 381 to 382.
+
+A structure called rec has eight fields, in this order: a pointer to int a; a float b; a char c; a short d; a long e; a double f; an int g; and a pointer to char h.
+
+Three questions. A: what are the byte offsets of all the fields? B: what is the total size of the structure? C: rearrange the fields to minimize wasted space, and show the offsets and the total size of the rearranged structure.
+
+The method: Definition one for A and B; Proposition one for C, which means sort by non-increasing alignment, after which the size is the ceiling of the sum of the field sizes over 8, times 8, and that is provably minimal.
+
+The data bytes: four 8-byte fields, two 4-byte fields, one 2-byte field and one 1-byte field. That is 4 times 8 plus 2 times 4 plus 2 plus 1, which is 43.
+
+Worked example two. Steps and answer.
+
+A. The pointer a at 0. The float b at 8. The char c at 12. The short d needs an even offset, so it goes to 14, leaving a 1-byte gap. The long e at 16. The double f at 24. The int g at 32. The pointer h needs an offset divisible by 8, so it goes to 40, leaving a 4-byte gap.
+
+B. The end of h is 48, which is already a multiple of 8. Size 48, with 5 bytes of gaps.
+
+C. Sorted: a, h, f, e, b, g, d, c. The offsets are 0, 8, 16, 24, 32, 36, 40 and 42. The end is 43, padded to 48. By Proposition one, the ceiling of 43 over 8, times 8, which is 48, is the minimum.
+
+A correction to the book's printed solution. It puts d at 16 and gets 56 bytes for part B. But d fits at 14, right after c, so the original order already achieves the minimum of 48. The compiler gcc prints 48 for both orders. The book's part C, 48 bytes, agrees.
+
+The interpretation. Sorting is sufficient but not necessary. Here the declared order happened to waste only internal bytes that sorting moves to the end, as trailing padding, so the total is the same.
+
+Worked example three. The problem.
+
+The source: CS APP third edition, section 6.5, practice problem 6.18, printed pages 673 to 674, with the book's solution on page 702.
+
+The data: a C struct called algae position, with two ints, x and y. A grid of 32 by 32 of these structs.
+
+The code has two loop nests. The first goes i from 31 down to 0, and inside it j from 31 down to 0, and adds grid of i, j, dot x to a total x. The second has the same shape and adds the y fields to a total y.
+
+The assumptions. A 2,048-byte direct-mapped data cache with 32-byte blocks. An int is 4 bytes. The grid starts at address 0. The cache is initially empty. Only the grid accesses touch memory.
+
+Three questions. A: how many reads in total? B: how many reads miss? C: what is the miss rate?
+
+The method: count blocks. A struct is 8 bytes. The grid is 8,192 bytes, which is 256 blocks. A block holds four structs. The cache has 2,048 over 32, which is 64 lines: a quarter of the grid.
+
+Worked example three. Steps and answer.
+
+Step one, question A. Each loop nest reads 1,024 ints, so there are 2,048 reads.
+
+Step two, the first loop nest. It walks memory in descending order. Each block gets one miss on its first x, then three hits on the other three x fields: 1,024 divided by 4, which is 256 misses.
+
+Step three, the second loop nest. The cache now holds only the last 64 blocks read, which are rows 0 to 7. The second nest restarts at row 31, whose blocks were evicted long ago. By the time it reaches rows 0 to 7, those blocks have been replaced by rows 8 to 15, which map to the same lines. So again 256 misses.
+
+Step four, questions B and C. 512 misses; the miss rate is 512 over 2,048, which is 25 per cent.
+
+A correction to the book's printed solution. It says 1,024 misses, a miss rate of 50 per cent, and "each 32-byte cache line holds two" structures. That is the answer from the second edition, which had 256 algae, a 1,024-byte cache and 16-byte blocks. With 32-byte blocks, the simulator in L07-check.py gives 1,536 hits and 512 misses.
+
+The interpretation. Each pass drags the unused field through the cache: rho is 0.5 per pass.
+
+Worked example three, continued. One pass, from practice problem 6.20, and the struct-of-arrays counterfactual.
+
+The source of the continuation: CS APP third edition, section 6.5, practice problem 6.20, printed pages 674 to 675. Same assumptions, but the loop body reads both x and y in one pass.
+
+There are 2,048 reads. Each block gets 1 cold miss and 7 hits. So the hits are 2,048 minus 256, which is 1,792, and the hit rate is 87.5 per cent.
+
+With a cache twice as large, there are only cold misses, and the hit rate is still 87.5 per cent.
+
+The book's reasoning is right, but its numbers, 1,536 hits and 75 per cent, again assume two structs per block, from the second edition.
+
+The struct-of-arrays counterfactual. Two arrays, an int array x of 1,024 and an int array y of 1,024, read in two passes. A block holds 8 ints, so one pass misses 1,024 over 8, which is 128 times. Two passes: 256 misses. That is the same as the array of structs with one fused pass, and half of the array of structs with two passes.
+
+The key idea. The array of structs is already optimal when the loop uses every field, as in practice problem 6.20. The struct of arrays wins when the transforms touch a subset of the fields, as in practice problem 6.18.
+
+Worked example four. Array of structs or struct of arrays, in bytes.
+
+The origin: an original exercise of list L07, built on the rules file's section on array of structs against struct of arrays, and on Fabian chapters one and four.
+
+The problem. One million particles, with eight float fields: X, Y, Z, Vx, Vy, Vz, Mass and Age. The hot loop is X plus equals Vx times dt. With 64-byte lines and arrays far larger than the caches, how many bytes come from memory per pass, and how many bytes are fetched per useful byte?
+
+The method: Definition six, with the used set U equal to X and Vx. The sum of the used sizes is 8 bytes, so the useful total is 8 megabytes.
+
+Step one, the array of structs. S is 32 bytes. Two particles fit in a line, and every line holds particles that are updated, so all of it is fetched: 32 megabytes. The ratio is 32 over 8, which is 4.
+
+Step two, the class layout. 8 megabytes of references, plus one million objects of 48 bytes, gives 56 megabytes. The ratio is 7, plus a dependent load per element.
+
+Step three, the struct of arrays. Only the X array and the Vx array are streamed: 8 megabytes, ratio 1, as two stride-1 streams.
+
+Worked example four. Answer and interpretation.
+
+The answer table, row by row: megabytes per pass, fetched over useful, and the extra cost.
+
+The class layout, a ParticleC array: 56 megabytes, ratio 7, and a dependent load per element.
+
+The struct layout, a Particle array, which is the array of structs: 32 megabytes, ratio 4, no extra cost.
+
+The struct of arrays: 8 megabytes, ratio 1, as two streams, and ready for SIMD.
+
+If the loop is bandwidth-bound, by Proposition two, the struct of arrays is up to 4 times faster than the array of structs and 7 times faster than the class layout, for this loop.
+
+When does the array of structs win? Random access by entity id that touches most fields of one particle, such as a collision response: one or two lines with the array of structs, eight lines with the struct of arrays.
+
+The list trap, in part c of the question. Reading list element i into a local p and adding to p dot X updates a copy. Use CollectionsMarshal dot AsSpan over the list, and ref.
+
+The numbers are asserted in the L07-check.py checker.
+
+Worked example five. Which lines allocate?
+
+The origin: an original exercise of list L07, built on the rules file's section on avoiding boxing. There is a generic method Compare of T, taking x and y of type T, constrained so that T implements IComparable of T.
+
+Six lines to classify.
+
+Line one: assign 5 to an object.
+
+Line two: assign 5 to the non-generic interface IComparable.
+
+Line three: call Compare with 5 and 6, storing the int result.
+
+Line four: an interpolated string containing an int n.
+
+Line five: a plain struct KeyPlain with two ints, A and B, used as a dictionary key, with a lookup on a new KeyPlain of 1 and 2.
+
+Line six: a readonly record struct KeyRec with two ints, A and B, used as a dictionary key, with a lookup on a new KeyRec of 1 and 2.
+
+The method. First classify each conversion: to object or to a non-generic interface is a box; a constrained generic call is no box. Then measure: run each line one hundred thousand times after a warm-up, store the result in a static, and read GC dot GetAllocatedBytesForCurrentThread before and after.
+
+Storing into a static matters. Since dot NET 10, the JIT can allocate on the stack a box that does not escape the method, which would hide it from the counter.
+
+Pause here and classify the six lines before you go on.
+
+Worked example five. The answer, measured on dot NET 10, x64, on the course machine, in bytes per execution.
+
+Line one: int to object is a box, a header plus a method-table pointer plus 4 bytes, rounded up. 24 bytes.
+
+Line two: int to a non-generic interface is a box. 24 bytes.
+
+Line three: a constrained call, inlined. 0 bytes.
+
+Line four: the interpolation handler uses a generic AppendFormatted of T, so there is no box, only the string. 32 bytes.
+
+Line five: KeyPlain has no IEquatable of KeyPlain, so the object versions of Equals and GetHashCode box the key. 72 bytes per lookup.
+
+Line six: KeyRec has a generated IEquatable of KeyRec. 0 bytes.
+
+Line four allocates exactly what n dot ToString allocates for n equal to 12345: 32 bytes, a 5-character string.
+
+The interpretation. The boxing lines are invisible in the source. The allocation counter is the reliable detector.
+
+The source of the numbers: the L07 check program, on dot NET 10, x64.
+
+Checklist for part ten. You should be able to lay out all five structures of practice problem 3.44, with sizes 24, 32, 32, 32 and 88, and say where the book's solution goes wrong. You should be able to lay out rec from practice problem 3.45, get 48 in both orders, and explain why sorting was not needed here. You should be able to count the 512 misses of practice problem 6.18 block by block, the 256 misses of practice problem 6.20, and the 256 misses of the struct-of-arrays version. You should be able to rebuild the 56, 32 and 8 megabytes of worked example four. And you should be able to classify the six lines of worked example five and quote their measured bytes.
+
+Part eleven. The empirical side.
+
+This part covers five frames: a BenchmarkDotNet layout benchmark, what BenchmarkDotNet computes, the results on the course machine, hardware counters and profilers, and the threats to a layout benchmark.
+
+Empirical side one. A BenchmarkDotNet layout benchmark.
+
+The benchmark class, called Particles, carries the MemoryDiagnoser attribute, so the Allocated column appears, and it must read 0 bytes per frame.
+
+It holds a constant N of one million, two ParticleC arrays called cls and shuffled, a ParticleS array called st, and four float arrays, x, y, vx and vy.
+
+A GlobalSetup method allocates everything in order, then makes shuffled as a copy of cls and shuffles it.
+
+Four benchmark methods. ClassAoS, marked as the baseline, does a foreach over cls with the update. ClassAoSShuffled does the same over shuffled. StructAoS iterates by ref over a span of st. SoA uses spans over x, y, vx and vy.
+
+Three notes. The setup is outside the measured method; each invocation runs one frame, meaning one update of all particles; and the baseline produces the Ratio column. The shuffled array holds the same objects, only in a different order, which isolates the locality of allocation. And the run is a Release build, with no debugger, on dot NET 10; record the CPU, the cache sizes and N with the result.
+
+Empirical side two. What BenchmarkDotNet computes.
+
+The stages. A pilot stage chooses the number of invocations per iteration, so that one iteration is long enough to time. Then warmup iterations, which are discarded. Then workload iterations, which are measured. The overhead of an empty method is measured and subtracted.
+
+The statistics. Mean, the mean of the per-operation times. Error, which is half of the 99.9 per cent confidence interval of the mean. StdDev, the standard deviation. Median. Upper outliers are removed by default.
+
+The other columns. Ratio, the mean divided by the baseline mean, with RatioSD, its standard deviation. Allocated, the bytes per operation. Gen0, the number of generation-zero collections per 1,000 operations.
+
+Reading the numbers. Two means whose intervals overlap are not shown to be different. Report ratios against a baseline in the same run, not absolute times across runs. A bimodal distribution, for which BenchmarkDotNet prints a histogram warning, means two regimes: find out which.
+
+Empirical side three. Results on the course machine.
+
+The setup: BenchmarkDotNet 0.15.8, dot NET 10.0.1, the Intel Core i7-9750H with 6 cores and 12 threads, Windows 11, the default job. N is one million particles, with 6 fields: X, Y, Vx, Vy, Id and Life. So the struct is 24 bytes and the object is 40 bytes. The machine was shared with other jobs during the run, so treat this as one run.
+
+The table has four rows: the method, the mean, the ratio, the allocated bytes, and the ratio predicted by Proposition two.
+
+ClassAoS, the baseline: a mean of 8.62 milliseconds, ratio 1.02, 0 bytes allocated, predicted 1.
+
+ClassAoSShuffled: 31.62 milliseconds, ratio 3.73, 0 bytes, predicted more than 1, because it is latency-bound.
+
+StructAoS: 4.71 milliseconds, ratio 0.56, 0 bytes, predicted 24 over 48, which is 0.50.
+
+SoA: 3.76 milliseconds, ratio 0.44, 0 bytes, predicted 16 over 48, which is 0.33.
+
+Where does the 48 come from? The class layout moves an 8-byte reference plus a 40-byte object per particle.
+
+Reading the table. The ranking is as predicted: struct of arrays fastest, then the struct array, then the class array, and the shuffled class array far behind. The struct array measured 0.56 against 0.50 predicted, and the struct of arrays 0.44 against 0.33: the loops are not purely bandwidth-bound, so hypothesis H 3 does not fully hold. Shuffling the same objects costs 3.7 times: that is latency, not bandwidth. The standard deviation was 9 to 14 per cent of the mean, and BenchmarkDotNet printed multimodal-distribution warnings: report the spread.
+
+And one detail: BenchmarkDotNet prints the baseline's Ratio as 1.02, not 1, because the ratio is the mean of the per-iteration ratios.
+
+The source: the bench folder of this deck's build, with the full log in bdn.log.
+
+Empirical side four. Hardware counters and profilers.
+
+The counters of the performance monitoring unit, the P M U, test the mechanism, not just the time.
+
+Last-level-cache misses per element should be about B of the layout divided by 64 times n, if Proposition two holds: one miss per 64-byte line moved.
+
+Data T L B misses: the shuffled objects span many pages, which is class 08.
+
+Instructions retired: equal across the layouts, as the listings showed.
+
+The tools: the HardwareCounters attribute of BenchmarkDotNet, which uses Windows event tracing and must run as administrator; perf stat on Linux, with the events for last-level-cache load misses and data T L B load misses; and Intel VTune.
+
+Profilers find where.
+
+For allocations, such as boxing and copies to the heap: the dot NET Object Allocation Tracking tool in Visual Studio, the GC heap allocation stacks in PerfView, and dotnet-trace.
+
+For the allocation rate and the garbage-collection counts, live: dotnet-counters, monitoring the System dot Runtime counters.
+
+For layouts: Unsafe dot SizeOf, and ObjectLayoutInspector.
+
+For machine code: the DOTNET JitDisasm setting, and the DisassemblyDiagnoser attribute of BenchmarkDotNet.
+
+Empirical side five. Threats to a layout benchmark. Six of them.
+
+One. The working set fits in cache. With N too small, every layout looks alike. Run two sizes: one that fits in level two, one far above level three.
+
+Two. Allocation order. Objects allocated in a loop are contiguous, but real programs interleave allocations. Measure the shuffled case.
+
+Three. Dead-code elimination. A loop whose result is never used can be removed. Write back to the arrays, or return a value.
+
+Four. Setup inside the benchmark. Allocation and garbage-collection time pollute the measurement. Use GlobalSetup and IterationSetup correctly.
+
+Five. JIT tiers and profile-guided optimisation. BenchmarkDotNet warms up past tier 0; a hand-written Stopwatch loop may time tier-0 code.
+
+Six. Machine noise: turbo, thermal limits, background processes. Compare ratios in one run, repeat, and report the CPU and the operating system.
+
+Checklist for part eleven. You should be able to describe the four benchmark methods and why the shuffled one isolates allocation locality. You should be able to say what Mean, Error, Ratio, Allocated and Gen0 mean. You should be able to quote the four measured rows on the i7-9750H under dot NET 10.0.1, with ratios 1.02, 3.73, 0.56 and 0.44, against predictions of 1, more than 1, 0.50 and 0.33, and explain the gaps. And you should be able to name the counters that test the mechanism, the profilers that find where, and the six threats.
+
+Part twelve. Pitfalls.
+
+This part covers three frames: pitfalls of copies, pitfalls of boxing and equality, and pitfalls of layout decisions.
+
+Pitfalls one: copies. Four of them.
+
+Mutating a copy. Reading an array element into a local and setting its X; the foreach loop variable; a List indexer; a readonly field. Silent, with no exception.
+
+Large structs passed by value through many calls. A 64-byte copy per call can cost more than the work. Pass by in, by ref readonly, or by ref.
+
+An in parameter with a struct that is not readonly: a hidden defensive copy per member call, as seen in the listing. Make the struct, or the member, readonly.
+
+Returning large structs from properties in a loop: each get copies. Use ref returns, or work on the array directly.
+
+Pitfalls two: boxing and equality. Four of them.
+
+Structs stored as object, or through a non-generic interface: the allocation and the indirection are back.
+
+Struct dictionary keys without IEquatable of T: 72 bytes allocated per lookup in the measured example. Use a readonly record struct.
+
+APIs that take a params object array, such as string dot Format and old logging APIs, box every value-type argument.
+
+"It's a struct, so it's cheap." A struct with reference fields still sends you to the heap on every access, and a struct holding a string still makes the garbage collector scan the array.
+
+Pitfalls three: layout decisions. Six of them.
+
+A field order that wastes bytes to padding in structs. Classes are fixed for you.
+
+Pack equal to 1 "to save memory": misaligned fields and slower access. Keep it for wire formats.
+
+Assuming Sequential order for a struct that contains references: the runtime reorders it, as measured.
+
+The struct of arrays everywhere: operations on a whole entity become scattered across k arrays. Lay out for the hot loops only.
+
+Measuring the struct of arrays with a loop that touches every field: the array of structs was already optimal for that pattern, as worked example three showed.
+
+Padding with Size equal to 64 only: the slots are separated, but slot 0 still shares a line with the array header, as the PaddedLong frames showed.
+
+Checklist for part twelve. You should be able to name the four copy traps, the four boxing and equality traps, and the six layout traps, each with its fix.
+
+Part thirteen. In-class exercises.
+
+This part covers five exercises. Each question is read, then there is a pause cue, then the answer from the deck.
+
+In-class exercise one. Object size.
+
+How many bytes does new E allocate on dot NET x64, where E is a sealed class with an int a, a long b and a byte c?
+
+Pause here and answer before you go on.
+
+The answer. Auto layout stores b, 8 bytes, then a, 4 bytes, then c, 1 byte, so F equals 13. The size equals the maximum of 24 and 8 times the ceiling of 16 plus 13, over 8. Sixteen plus 13 is 29, which rounds up to 32, so the size is 8 times 4, which is 32 bytes. Measured on dot NET 10 on the course machine: 32 bytes.
+
+A struct with the same fields in the declared order would have Unsafe dot SizeOf equal to 24: offsets 0, 8 and 16, an end at 17, rounded up to 24. Sorted, it would be 16.
+
+In-class exercise two. Struct size and the best order.
+
+Compute Unsafe dot SizeOf for a struct S with an int a, a long b and a short c, in that order, and for its best field order.
+
+Pause here and answer before you go on.
+
+The answer. Declared order: a at 0; b at 8, after a 4-byte gap; c at 16; the end is 18; capital A is 8; size 24.
+
+Sorted, with the long b first, then the int a, then the short c: offsets 0, 8 and 12; the end is 14; the size is the ceiling of 14 over 8, times 8, which is 16. That is the minimum, by Proposition one. Measured on dot NET 10 on the course machine: 24 and 16.
+
+In-class exercise three. Useful bytes with one more field.
+
+Take the eight-field particle: X, Y, Z, VX, VY, VZ, Mass and Id, 32 bytes. The update now also reads Mass: X plus equals VX times dt divided by Mass, and Y plus equals VY times dt divided by Mass. Compute rho for the struct array and for the struct of arrays, and the predicted ratio of the struct-of-arrays time to the array-of-structs time.
+
+Pause here and answer before you go on.
+
+The answer. The used fields are X, Y, VX, VY and Mass: 20 bytes. For the array of structs, rho equals 20 over 32, which is 0.625. For the struct of arrays, with 5 arrays, rho equals 1.
+
+The predicted time of the struct of arrays over the time of the array of structs is about 20 over 32, which is 0.625, if the loop is bandwidth-bound. The more fields a loop uses, the less the struct of arrays gains.
+
+In-class exercise four. Allocate or not?
+
+For each of four lines, does it allocate on the garbage-collected heap? Here n is an int.
+
+Line one: create an ArrayList, and later add n to it.
+
+Line two: create a List of int with capacity 16, and later add n to it, without exceeding the capacity.
+
+Line three: Console dot WriteLine with a format string holding one placeholder, and n as the argument.
+
+Line four: EqualityComparer of int, dot Default, dot Equals, comparing n with 7.
+
+Pause here and answer before you go on.
+
+The answer. Line one: yes. ArrayList's Add takes an object, so it boxes n: 24 bytes. Line two: no. It stores the int in the backing int array. Line three: yes. The overload that takes a string and an object boxes n. Line four: no. The generic comparer does not box.
+
+In-class exercise five. PaddedLong bytes and distances.
+
+Allocate a new PaddedLong array of 4 elements, with Size equal to 128. Three questions. A: how many bytes are allocated? B: what is the distance from the array's length field to slot 0's value, for field offset 0 and for field offset 64? C: which variant can share a line with the length field?
+
+Pause here and answer before you go on.
+
+The answer. A: 24 plus 4 times 128, which is 536 bytes, measured as 536 for both variants on dot NET 10 on the course machine.
+
+B: the elements start 8 bytes after the length field, because the length is at offset 8 and the elements at offset 16 from the method-table pointer. So the distance is 8 bytes with field offset 0, and 8 plus 64, which is 72 bytes, with field offset 64. Both were measured.
+
+C: with offset 0, the value and the length are 8 bytes apart, so they share a 64-byte line unless the value happens to start a line. With offset 64, never: they are more than 56 bytes apart.
+
+Checklist for part thirteen. You should be able to answer all five exercises without the deck: 32 bytes for the class E, 24 and 16 for the struct S, rho of 0.625 and 1 with one more field, the two boxing lines out of four, and 536 bytes with distances 8 and 72.
+
+Part fourteen. Wrap-up.
+
+This part covers five frames: the lab brief, the readings, the self-check questions, the summary, and the next class.
+
+The lab brief.
+
+The lab is lab 07, data-oriented layout, in the Labs folder, with its code under the Bench folder, Lab07.
+
+The task: a particle update over one million particles, in four layouts in sequence, ClassAoS, then ClassAoSShuffled, then StructAoS, then SoA, and then a struct-of-arrays version using Vector of float. Run it with BenchmarkDotNet, with the MemoryDiagnoser attribute and the DisassemblyDiagnoser attribute with a maximum depth of 1.
+
+Three items.
+
+The target: measure the ratios of the struct of arrays, the struct array and the shuffled class array against ClassAoS, and explain each one against Proposition 2's predictions, 0.33 for the struct of arrays and 0.50 for the struct array. There is no fixed ratio to reach: the deck's own run gave 0.44 and 0.56. Also 0 bytes allocated per frame, and quantify the shuffled penalty.
+
+Measure the object size, as the change in allocated bytes divided by one million, and compare it with Unsafe dot SizeOf of the struct version. Account for the header, the method-table pointer, the padding and the reference slot.
+
+Boxing: compare a helper that takes IComparable or object with a generic helper constrained to struct. Then reorder the fields, and try Pack equal to 1.
+
+The deliverable: a REPORT file in markdown with the results table, a bytes-per-particle accounting for each layout, and the boxing result. Record the CPU and the cache sizes.
+
+Note why the lab asks for an explanation rather than a number: Proposition 2 predicts 0.33 for the struct of arrays, and the deck's own run on the i7-9750H under dot NET 10 measured 0.44. That run used six fields, and the deck says the loops there were not purely bandwidth-bound. A struct of arrays that misses 0.33, with a correct explanation, meets the target.
+
+The readings. Eight entries.
+
+Fabian, Data-Oriented Design: chapter one, Data-Oriented Design; chapter four, Component Based Objects; chapter eight, Optimisations; chapter nine, Helping the compiler. Optional: chapter three, Existential Processing, and chapter fifteen, Hardware. This is the core reading.
+
+Kokosa and co-authors, Pro dot NET Memory Management, second edition: chapter four, dot NET Fundamentals, starting on page 131, and chapter thirteen, Miscellaneous Topics, starting on page 581.
+
+Richter, CLR via C sharp, fourth edition: chapter five, Primitive, Reference, and Value Types.
+
+Wagner, More Effective C sharp, second edition: items 3 to 5, on value types.
+
+Hejlsberg and co-authors, The C sharp Programming Language, fourth edition: chapter eleven, Structs, page 607.
+
+Alls, High-Performance Programming in C sharp and dot NET: chapter three, Predefined Data Types and Memory Allocations.
+
+Watson, Writing High-Performance dot NET Code, second edition: chapter five, General Coding and Class Design.
+
+CS APP third edition: section 3.9, Heterogeneous Data Structures, with section 3.9.3, Data Alignment; and sections 6.2 and 6.5 for the locality problems. The deck gives pages 301, 640 and 669.
+
+The self-check questions. Seven of them. They are read here as questions; the answers are in the support parts at the end, in the self-test.
+
+One. How many bytes does a ParticleC object occupy on 64-bit, and how many does a ParticleS occupy inside an array?
+
+Two. Reorder a struct with a byte a, a long b, a byte c and an int d to minimize its size; give both sizes and prove that the second is minimal.
+
+Three. Which of these box: assigning 5 to an object; assigning 5 to the non-generic IComparable; a generic Compare of T constrained to IComparable of T, called with an int; and an interpolated string holding 5, in C sharp 10 or later?
+
+Four. When does calling a method on an in parameter make a defensive copy, and how do you prevent it? How would you see it in the JIT output?
+
+Five. A loop reads X and Vx of one million particles with 8 float fields. How many bytes are fetched per useful byte, for the array of structs and for the struct of arrays?
+
+Six. When is the array of structs the better layout? Why does replacing references with int indices help both the cache and the garbage collector?
+
+Seven. Why does PaddedLong use Size equal to 128 and field offset 64?
+
+The rules file has eight self-check questions. It splits question six into two, and adds one more: what does the InlineArray attribute give you that a float array field does not? The deck instead asks for a proof in question two and for the JIT evidence in question four.
+
+The summary. Five lines.
+
+Objects cost a header, a method-table pointer, an allocation, and a dependent load per access. Structs are stored inline, and copied.
+
+Alignment adds padding. Sorting the fields by alignment provably minimizes the size. Classes get it automatically; structs do not.
+
+Remove copies with readonly, in, ref and spans. Remove boxing with generic constraints and IEquatable of T. And confirm both, in the JIT output or with the allocation counter.
+
+Choose the array of structs or the struct of arrays by the useful-bytes ratio of the hot loops. Split hot from cold. Process only what exists. Use indices.
+
+Pad on purpose, with a layout you have measured: PaddedLong, 128 bytes, with the value at 64.
+
+The next class. Class 08: virtual memory, allocators and allocation-free C sharp.
+
+Where the bytes of this class come from: pages, page tables, the T L B, and page faults.
+
+How malloc and the dot NET allocation context hand out memory.
+
+Span of T, stackalloc and ArrayPool of T: hot paths that allocate nothing.
+
+To prepare: CS APP third edition, sections 9.1 to 9.6 and section 9.9; and Kokosa, chapter six.
+
+The bridge question. A shuffled ParticleC array of one million objects spans about 48 megabytes of heap. How many 4-kilobyte pages is that, and what does a random walk over them do to the T L B? Pause here and think it over; class 08 answers it.
+
+Checklist for part fourteen. You should be able to state the lab's target and its three measurement tasks, name the core reading and its chapters, answer the seven self-check questions, say the five summary lines, and state the bridge question to class 08.

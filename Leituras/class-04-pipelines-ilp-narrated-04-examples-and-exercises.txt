@@ -1,0 +1,485 @@
+Class 04, Pipelines and Instruction-Level Parallelism. Part 4 of 5: worked examples, the empirical side, pitfalls, exercises and wrap-up.
+
+Part nine. More worked examples.
+
+This part covers twelve frames and five worked examples. Worked example 5 is the two polynomial routines of CS APP, with the book's answer and the same experiment on Coffee Lake. Worked example 6 is five ways to parenthesise a product. Worked example 7 is the inner product. Worked example 8 is unrolling and scheduling from Hennessy and Patterson, with two corrections to the book. Worked example 9 is how many accumulators.
+
+Worked example 5. Polynomials. The problem.
+
+The source is CS APP third edition, section 5.7, practice problems 5.5 and 5.6, printed pages 566 to 567, with the solutions at the end of the chapter, printed page 611. It is question 3 of list L04.
+
+The deck shows two C functions. Describe them as orders of operations.
+
+The first, poly, takes an array of coefficients a, a value x, and a degree. It sets result to a of 0, and a variable xpwr to x; the comment says xpwr equals x to the power i at the start of the loop. Then for i from 1 up to the degree, two lines run each iteration. Line 7 adds a of i times xpwr into result. Line 8 sets xpwr to x times xpwr. At the end it returns result.
+
+The second, polyh, applies Horner's method. It sets result to a of degree, the highest coefficient. Then for i from degree minus 1 down to 0, line 7 sets result to a of i plus x times result. It returns result.
+
+Practice problem 5.5. For degree n, how many additions and multiplications does poly do? We measure a C P E of 5.00 on the reference machine, with the operation characteristics of figure 5.12. Explain this from the dependencies formed between iterations by lines 7 and 8.
+
+Practice problem 5.6. The same count for polyh. We measure a C P E of 8.00; explain it from line 7. And explain how poly can run faster, even though it requires more operations.
+
+Pause here and draw the dependencies of both loops before you go on.
+
+Worked example 5: steps and answer.
+
+The frame draws two data-flow pictures. Walk them.
+
+poly has two chains. Along the top, the xpwr multiplies follow each other, each feeding the next: that chain is thick and marked critical, the xpwr multiply, 5 cycles. From each of those, an arrow drops to a second multiply, a of i times xpwr, which hangs off the chain. And that feeds an addition, the result addition, and the additions are chained to each other along the bottom. So two chains run in parallel: one of multiplies, one of additions.
+
+polyh has one chain. A multiply, then an add, then the next multiply, then the next add, all joined in a single line. Multiply then add: 5 plus 3, which is 8 cycles per element.
+
+The answers, part by part.
+
+5.5 part A: n additions and 2 n multiplications.
+
+5.5 part B: the chains xpwr equals x times xpwr, 5 cycles, and result plus-equals, 3 cycles, run in parallel. The product a of i times xpwr hangs off the first. The longest chain wins: C P E equals 5.
+
+5.6 part A: n additions and n multiplications.
+
+5.6 part B: result is multiplied, and then added to, before the next iteration can start. C P E equals 5 plus 3, which is 8.
+
+5.6 part C: poly's extra multiply is off the critical path, and the out-of-order core executes it for free.
+
+The answer is as in the book. Fewer operations lose to a shorter critical path.
+
+Worked example 5: the same experiment on Coffee Lake.
+
+The deck ported both routines to C sharp and read their Tier1 listings, observed on dot NET 10.0.1, Windows x64, Intel Core i7-9750H.
+
+The Poly loop has six instructions. First, a multiply of xpwr by the coefficient loaded from the array, into a temporary register. Second, an add of that temporary into result: the result chain. Third, a multiply of x by xpwr, back into xpwr: the xpwr chain. Then increment i, compare with the degree, and jump back.
+
+The PolyH loop, which the JIT cloned into a fast copy, has five instructions. Copy the index. Multiply x by result, back into result. Add the coefficient loaded from the array into result. Decrement the index. Jump back while it is not negative. So the multiply and the add are both on the one chain.
+
+The measurements, with BenchmarkDotNet on the i7-9750H, n equal to 1000, measured as in part ten.
+
+Poly: mean 2,134.3 nanoseconds, C P E 4.52. CS APP's figure on Haswell was 5.00.
+
+PolyH: mean 3,623.8 nanoseconds, C P E 7.67. CS APP's figure on Haswell was 8.00.
+
+Three readings.
+
+The ranking is the same as in the book: the version with more multiplies is faster.
+
+For Poly, the bound is the multiply latency, which is about combine4's 3.65 on this machine. It measured 4.52. The port bound, 3 floating-point operations on 2 ports, which is 1.5, is far lower. A plausible reason for the gap is that the chain multiply competes for ports 0 and 1 with the off-chain operations, and is not always issued first. The deck labels this a hypothesis, to be checked with per-port counters.
+
+For PolyH, a multiply plus an add on one chain gives about 3.65 plus 3.41, about 7.1. It measured 7.67.
+
+Worked example 6. Five parenthesisations. The problem.
+
+The source is CS APP third edition, section 5.9.2, practice problem 5.8, printed pages 581 to 582, with the solution at the end of the chapter, printed page 612. It is question 4 of list L04.
+
+The C function aprod takes an array a and a length n. It declares x, y and z, and sets r to 1. The main loop runs with i from zero while i is less than n minus 2, stepping by 3. Each iteration loads x as a of i, y as a of i plus 1, and z as a of i plus 2, and computes the product r equals r times x times y times z. A tail loop multiplies r by any leftover elements, and the function returns r.
+
+Five versions of the product line, labelled A1 to A5.
+
+A1: r equals the quantity, the quantity r times x, times y, all times z. Fully left to right.
+
+A2: r equals the quantity r times the quantity x times y, all times z.
+
+A3: r equals r times the quantity, the quantity x times y, times z.
+
+A4: r equals r times the quantity x times the quantity y times z.
+
+A5: r equals the quantity r times x, times the quantity y times z.
+
+The question, in the book's words: assume we run these functions on a machine where floating-point multiplication has a latency of 5 clock cycles. Determine the lower bound on the CPE set by the data dependencies of the multiplication. The hint: draw a data-flow representation of how r is computed on every iteration.
+
+Pause here and find the five bounds before you go on.
+
+Worked example 6: steps, answer and interpretation.
+
+The frame draws two of the data-flow graphs. A1: r and x feed a first multiply; its result and y feed a second; that result and z feed a third. All three multiplies lie on the path from the old r to the new r. P, the number of multiplies on that path, is 3.
+
+A3: x and y feed a first multiply, off the path; that and z feed a second, also off the path; only the last multiply takes r. P equals 1.
+
+The rule: P is the number of multiplies on the path from the old r to the new r. One iteration handles 3 elements. So the bound is 5 times P divided by 3.
+
+A1: P equals 3, so C P E is at least 5.00.
+
+A2 and A5: P equals 2, so the bound is 3.33.
+
+A3 and A4: P equals 1, so the bound is 1.67.
+
+The answer is as in the book's solution.
+
+The interpretation. Parentheses alone move the bound by a factor of 3, with no extra accumulators. For double, only you may write them: C sharp evaluates r times x times y times z as A1, left to right.
+
+Worked example 7. The inner product. The problem.
+
+The source is CS APP third edition, homework problems 5.13 to 5.15, printed pages 606 to 607. There is no answer in the book. The second-edition instructor's manual solves the same exercises, for a machine with one load unit. It is questions 5 and 6 of list L04.
+
+The routine inner4 computes sum equals sum plus udata of i times vdata of i. The book gives its inner loop for double data, as x86-64 assembly in the book's own syntax, with seven numbered lines. Describe it by lines. The array udata is in one register, vdata in another, sum in xmm0, i in rcx, and the limit in rbx. The loop label is line 1. Line 2 loads udata of i into xmm1. Line 3 multiplies xmm1 by vdata of i, loaded from memory. Line 4 adds xmm1 into sum. Line 5 adds 1 to i. Line 6 compares i with the limit. Line 7 jumps back while they differ.
+
+The measured C P Es from the book, on its Haswell machine: 1.50 for integer data, 3.00 for floating point.
+
+The questions.
+
+A, from 5.13: diagram the operations and the critical path.
+
+B, from 5.13: what is the lower bound on the C P E for double? C: for integers? D: how can the floating-point version reach 3.00, although multiplication takes 5 cycles?
+
+Then 5.14: with six by one unrolling, the C P E is 1.07 for integers but still 3.01 for floating point. Why can no scalar version go below 1.00 on Haswell? Why did floating point not improve?
+
+Then 5.15: with six by six unrolling, 1.06 and 1.01. What limits it to 1.00?
+
+Pause here and answer A to D before you go on.
+
+Worked example 7: steps and answer. Five steps.
+
+Step one, the operations. The two loads and the multiply depend only on rcx, the index. The add reads and writes xmm0. So the loop-carried registers are xmm0, through the floating-point add, and rcx, through the integer add.
+
+Step two, parts B and C. The critical path is one floating-point add per element: C P E at least the add latency, 3.00. For integers, C P E at least 1.00; the measured 1.50 means another resource binds.
+
+Step three, part D. The multiply of iteration i needs only rcx, not sum. So it is off the critical path, and the pipelined multiplier starts one per cycle.
+
+Step four, problem 5.14. Every element needs two loads. Two load units give at most two loads per cycle, so C P E is at least 1.00 for any scalar version. With one accumulator, the six adds per iteration are still one chain, so floating point stays at the add latency, 3.
+
+Step five, problem 5.15. Six accumulators make the add bound 3 over 6, which is 0.5. The load bound, 1.00, now binds.
+
+The answer, in short: 3.00 and 1.00; the multiply is off the path; loads bind at 1.00; the latency bound is unchanged by six by one unrolling. This agrees with the reasoning of the second-edition manual, adapted from one load unit to Haswell's two, as list L04 does.
+
+The interpretation: once the chain is broken, count ports. Here, the load ports.
+
+Worked example 8. Unrolling and scheduling, from Hennessy and Patterson. The problem.
+
+The source is Hennessy and Patterson, sixth edition, section 3.2, Basic Pipeline Scheduling and Loop Unrolling, the examples on printed pages 178 to 180, PDF pages 210 to 212. The answers are in the text.
+
+The C loop runs i from 999 down to 0 and adds a scalar s to each x of i.
+
+The book compiles it to five RISC-V instructions. In order: a floating-point load of the array element into register f0; a floating-point add of f0 and the scalar, held in f2, into f4; a store of f4 back to the element; an add of minus 8 to the pointer register x1, decrementing it; and a branch back to the loop label while x1 differs from x2.
+
+The book's figure 3.2 gives the number of intervening cycles needed to avoid a stall, on a five-stage integer pipeline issuing one instruction per cycle. Four pairs. A floating-point ALU operation feeding another floating-point ALU operation: 3 cycles. A floating-point ALU operation feeding a store of a double: 2. A load of a double feeding a floating-point ALU operation: 1. A load of a double feeding a store of a double: 0.
+
+Two tasks. One: show the loop scheduled and unscheduled, with its stalls. Two: unroll it four times, without reusing registers, then schedule it. How many cycles per element?
+
+Pause here and schedule the original loop before you go on.
+
+Worked example 8: steps, with two corrections to the book.
+
+Step one, unscheduled. Walk it cycle by cycle.
+
+Cycle 1: the load.
+
+Cycle 2: a stall, because the add needs the loaded value and a load feeding an ALU operation needs one intervening cycle.
+
+Cycle 3: the add.
+
+Cycles 4 and 5: two stalls, because the store needs the add's result and an ALU operation feeding a store needs two intervening cycles.
+
+Cycle 6: the store.
+
+Cycle 7: the pointer decrement.
+
+Cycle 8: the branch.
+
+So 8 cycles. The first correction: the book's text says nine cycles, but its own listing issues in cycles 1 to 8, and the book later says 8 cycles per element before any unrolling.
+
+Step two, scheduled. Move the pointer decrement up, right after the load. Cycle 1, the load. Cycle 2, the decrement, which fills the slot the stall used to take. Cycle 3, the add. Cycles 4 and 5, still two stalls before the store. Cycle 6, the store. Cycle 7, the branch. So 7 cycles.
+
+Step three, unrolled four times and unscheduled. There are 14 instructions: four loads, four adds, four stores, the decrement and the branch. That is 14 issue cycles. Each load is followed by 1 stall, 4 times 1. Each add is followed by 2 stalls, 4 times 2. Total: 14 plus 4 plus 8, which is 26 cycles, or 6.5 per element.
+
+Step four, unrolled and scheduled. The deck's corrected listing, walked as cycles. Cycles 1 to 4: four loads, into four different registers, f0, f6, f10 and f14, from offsets 0, minus 8, minus 16 and minus 24 of the pointer. Cycles 5 to 8: four adds, each adding the scalar to one loaded value, into f4, f8, f12 and f16. Cycles 9 to 12: four stores of those results, back to offsets 0, minus 8, minus 16 and minus 24. Cycle 13: subtract 32 from the pointer. Cycle 14: the branch.
+
+Check the stalls. The first load is in cycle 1 and its add in cycle 5, three cycles apart, more than the one needed. The first add is in cycle 5 and its store in cycle 9, more than the two needed. Every other pair is spaced the same way. So no stalls: 14 cycles for four elements, 3.5 per element.
+
+The second correction. The book's scheduled loop loads two elements into the same register, f0, before using either, so the second load clobbers the first; the deck uses f10 for the third load. And the book gives store offsets of 16 and 8, although the pointer decrement comes after the stores; the deck uses minus 16 and minus 24.
+
+Worked example 8: interpretation for an out-of-order core. Four points.
+
+Hennessy and Patterson's pipeline is statically scheduled: the compiler must separate dependent instructions, and unrolling gives it independent work to interleave.
+
+An out-of-order core does that interleaving in hardware, across iterations, within the reorder buffer. So on our machine the JIT's plain loop already overlaps iterations: x of i plus s has no loop-carried dependence.
+
+What hardware cannot do is break a true loop-carried chain, such as acc times-equals d of i. That still needs the programmer: multiple accumulators or reassociation.
+
+Hennessy and Patterson's three limits of unrolling hold unchanged: diminishing savings in overhead, code size, and register pressure, which is the twenty-accumulator spill of part seven.
+
+Worked example 9. How many accumulators? This is list L04, question 7, an original exercise on the number of accumulators, built on CS APP section 5.9.1.
+
+Part a. An operation has latency L equal to 4, and the core can start C equal to 2 per cycle. How many accumulators reach the throughput bound, and what C P E then?
+
+Part b. The same for a double multiply and a double add on the CS APP reference machine, figure 5.12.
+
+Part c. A colleague uses 16 double accumulators to be safe. Without AVX-512, what happens, and what would you see in the disassembly?
+
+Pause here and answer all three parts before you go on.
+
+Steps and answer.
+
+Part a. k must be at least L times C, which is 8. Then C P E equals 1 over C, which is 0.5. With k equal to 4 you would get only L over k, which is 1.
+
+Part b. Floating-point multiply, L equal to 5 and C equal to 2: k at least 10, C P E 0.5. Floating-point add, L equal to 3 and C equal to 1: k at least 3, C P E 1.
+
+Part c. Observed on dot NET 10, as in the list's answer: 16 fit exactly, because the loads fold into the multiplies, with ten saves of the registers xmm6 to xmm15 in the prologue. Spills, stores and reloads to stack slots inside the loop, appear at 20. Either way, beyond L times C accumulators there is nothing to gain.
+
+Checklist for part nine. You should be able to explain why poly, with 2 n multiplications, beats Horner's polyh, with C P E 5 against 8 on CS APP's Haswell and 4.52 against 7.67 measured on the i7-9750H under dot NET 10. You should be able to find P for each of the five parenthesisations and the bound 5 P over 3: 5.00, 3.33 and 1.67. You should be able to explain why the inner product sits at 3.00 for floating point, why no scalar version beats 1.00 with two loads per element and two load ports, and why six accumulators then hit the load bound. You should be able to schedule Hennessy and Patterson's loop: 8 cycles unscheduled, 7 scheduled, 6.5 per element unrolled, 3.5 per element unrolled and scheduled, and name the two corrections. And you should be able to compute the accumulators needed, 8 for L 4 and C 2, 10 and 3 on Haswell.
+
+Part ten. The empirical side.
+
+This part covers seven frames: the method for measuring cycles per element, the calibration loop checked in its listing, the measured combine family on the course machine, reading the measurement against the bounds, statistics and threats, hardware counters, and profiling first.
+
+Measuring C P E: the method. Five steps.
+
+One, size. Use 1,000 doubles, which is 8 kilobytes, inside the 32 kilobyte level one data cache, per Fog's microarchitecture manual, chapter 11. That way the core is measured, not the memory, which is class 06.
+
+Two, the harness. BenchmarkDotNet, one benchmark per version, with combine1 as the baseline; a Release build, Tier1 code after warm-up.
+
+Three, the clock, which is the problem. Turbo makes the frequency f unknown, and C P E equals the time t times f, divided by n, so it needs f.
+
+Four, calibration. In the same run, benchmark a loop with a known number of cycles. The loop is called IntChain. It does 8 dependent one-cycle integer operations per iteration, alternating add and exclusive or, for 1,000 iterations, which is 8,000 cycles. Then f is approximately 8000 divided by the time of the chain. And the C P E of a version X is approximately 8 times the time of X divided by the time of the chain, for n equal to 1000.
+
+Why that formula: C P E of X is t of X times f over n. Put f equal to 8000 over t of the chain and n equal to 1000, and the 8000 over 1000 leaves 8 times t of X over t of the chain.
+
+Five, the caveats. This includes the fixed overhead a, the call and the tail, which is small at n equal to 1000. And it assumes the same frequency during both benchmarks.
+
+The calibration loop, checked in the listing.
+
+The C sharp is a static method IntChain that takes an int n and a long y. It sets a long x to zero. Then for each i from zero to n, it does eight operations on x in order: add y, exclusive-or with i, add y, exclusive-or with i, add y, exclusive-or with i, add y, exclusive-or with i. It returns x.
+
+The exclusive-or with i stops the JIT from folding the four additions of y into a single addition of 4 times y.
+
+The Tier1 listing, observed on dot NET 10.0.1, Windows x64, Intel Core i7-9750H, has twelve instructions. In order: add y into the accumulator register rax; sign-extend i into a scratch register, which is off the chain; exclusive-or that into rax; then add, exclusive-or, add, exclusive-or, add, exclusive-or, all on rax; then increment i, compare it with n, and jump back while it is less.
+
+The chain is 8 dependent one-cycle operations on rax. The total is 12 instructions, which is about 3 cycles of front-end work at 4 per cycle. So the chain of 8 binds, and each iteration takes 8 cycles.
+
+Measured: the combine family on the course machine.
+
+These were measured with BenchmarkDotNet 0.15.8, DefaultJob, on dot NET 10.0.1, Windows 11, Intel Core i7-9750H, the product of 1,000 doubles, with C P E equal to 8 times t over the time of IntChain. Each row gives the mean in nanoseconds, the standard deviation in nanoseconds, the ratio against combine1, the C P E, and the predicted bound. There are fifteen rows. Walk them.
+
+combine1: mean 6,835.6, standard deviation 648.97, ratio 1.01, C P E 14.47. Predicted: calls plus a memory chain.
+
+Combine1Inl, the inlined version: mean 4,244.3, standard deviation 169.51, ratio 0.63, C P E 8.98. Predicted: the memory chain.
+
+combine2: mean 7,218.2, standard deviation 130.61, ratio 1.07, C P E 15.28. Predicted: calls plus a memory chain.
+
+combine3, the ref accumulator: mean 4,178.3, standard deviation 67.63, ratio 0.62, C P E 8.84. Predicted: the memory chain.
+
+combine4: mean 1,726.3, standard deviation 20.44, ratio 0.26, C P E 3.65. Predicted: the multiply latency.
+
+combine5, two by one: mean 1,764.3, standard deviation 23.73, ratio 0.26, C P E 3.73. Predicted: the multiply latency.
+
+combine6, two by two: mean 915.2, standard deviation 14.50, ratio 0.14, C P E 1.94. Predicted: half the multiply latency.
+
+combine7, two by one a: mean 915.2, standard deviation 12.06, ratio 0.14, C P E 1.94. Predicted: half the multiply latency.
+
+Four by four: mean 697.0, standard deviation 61.29, ratio 0.10, C P E 1.48. Predicted: the maximum of a quarter of the multiply latency and 0.5.
+
+Eight by eight: mean 609.5, standard deviation 79.04, ratio 0.09, C P E 1.29. Predicted: 0.5.
+
+Sixteen by sixteen: mean 573.9, standard deviation 63.09, ratio 0.08, C P E 1.21. Predicted: 0.5.
+
+Twenty by twenty, which spills: mean 722.6, standard deviation 74.50, ratio 0.11, C P E 1.53. Predicted: 0.5 plus spill traffic.
+
+The sum, combine4 form: mean 1,613.1, standard deviation 41.63, ratio 0.24, C P E 3.41. Predicted: the add latency.
+
+The sum, four by four: mean 659.7, standard deviation 77.13, ratio 0.10, C P E 1.40. Predicted: the maximum of a quarter of the add latency and 0.5.
+
+IntChain, the calibration: mean 3,779.7, standard deviation 41.36, ratio 0.56, C P E 8.00, which is 8 by construction.
+
+The implied clock is f approximately 8000 divided by 3779.7 nanoseconds, about 2.12 gigahertz. That is below the 2.6 gigahertz nominal: if the calibration holds, this run was not at turbo. The ratio is per run, against combine1. Note that the motivation frame rounded combine1's ratio to 1.00 and its C P E to 14.5; this full table prints 1.01 and 14.47.
+
+Reading the measurement against the bounds. Six readings, all on the i7-9750H under dot NET 10.
+
+combine4 at about 3.65, and the sum at about 3.41: one chain each. These numbers are the measured floating-point multiply and add latencies of this core, plus overhead: about 4 cycles, close to Fog's and uops dot info's values for the Skylake family. The deck says to look them up: it did not have the table on disk.
+
+Two by one equals combine4, 3.73 against 3.65: unrolling alone does nothing to the chain.
+
+Two by two equals two by one a equals 1.94: exactly half. Two chains, or one chain at half length.
+
+Four by four to sixteen by sixteen go from 1.48 down to 1.21, still above the 0.5 bound of two floating-point ports. Per element, the loop also has the index lea and move work, and the fixed call and tail cost a. And these rows have a standard deviation of 9 to 13 per cent of the mean, which means a noisy, frequency-varying run. The bound is a floor, not a forecast.
+
+Twenty by twenty is slower than sixteen by sixteen, 1.53 against 1.21: that is the spill traffic of the listing, measured.
+
+combine1 against combine2: no gain from hoisting here, 15.28 against 14.47, and combine1's standard deviation is 649 nanoseconds. The per-element call to Get and the memory chain dominate. Combine1Inl and combine3, at about 9, show the cost of the store-forwarded memory chain alone.
+
+Statistics and threats for C P E experiments. Six points.
+
+Report the ratio against combine1 and the derived C P E, with the CPU and the runtime. Error, the half-width of a 99.9 per cent confidence interval, and the standard deviation come from BenchmarkDotNet's per-iteration samples. A coefficient of variation above a few per cent means the effect is not resolved.
+
+Frequency. Turbo varies with temperature and load, and the calibration benchmark runs at a different moment from the others. Check its spread too.
+
+Code alignment. The listings show alignment padding before loops, but small loops can still shift by a few per cent between builds.
+
+Data size. Beyond the level one and level two caches you measure memory bandwidth, and accumulators stop helping. That is class 06.
+
+Denormals and special values slow the floating-point units down, so the test data are kept near 1.0.
+
+The result check. Assert that every variant agrees with combine4 within a relative tolerance. A fast wrong answer is not a result.
+
+Hardware counters, the P M U, the performance monitoring unit: confirming the bound.
+
+The bound says why; counters confirm it. Three kinds.
+
+Cycles and instructions retired give I P C, instructions per cycle. A latency-bound combine4 has a low I P C: 4 instructions per L cycles. Four by four raises it.
+
+Micro-ops per port, from Intel events such as the one counting micro-ops dispatched to port 0. Ports 0 and 1 near one micro-op per cycle each means the floating-point units are saturated.
+
+Resource stalls, when the reorder buffer or the reservation station is full, which happens when a long chain fills the window.
+
+The tools. BenchmarkDotNet's hardware-counters attribute, which on Windows uses Event Tracing for Windows and needs an elevated session. On Linux, the perf stat command with the cycles and instructions events. Intel VTune. And the Top-down method, from Bakhvalov's book, which classifies cycles as front-end bound, bad speculation, back-end bound, or retiring.
+
+These were not run for this deck, because there was no elevated session. The lab asks for the I P C of combine4 against four by four where available.
+
+Profiling first, then the playbook. Five steps.
+
+One. Profile the application, with PerfView, dotnet-trace or perf, and find the hot loop. Amdahl's law decides whether it is worth it.
+
+Two. Read the loop's Tier1 listing, with BenchmarkDotNet's disassembly diagnoser: are there calls, a memory chain, bounds checks?
+
+Three. Write the critical path and the throughput bound on paper, with L and C for your core.
+
+Four. Apply one transformation; assert the result; measure the ratio.
+
+Five. Stop when the measured C P E is near the larger bound, or move to SIMD, class 10, which raises the throughput bound itself.
+
+The pitfall on this frame: micro-tuning a loop that takes 2 per cent of the run. The profile comes first.
+
+Checklist for part ten. You should be able to explain why the array is sized at 8 kilobytes, why the clock frequency is the problem, and how IntChain calibrates it, including the formula C P E approximately 8 times t over the chain's time. You should be able to say why the exclusive-or is in IntChain and why its chain of 8 binds. You should be able to quote the key measured rows on the i7-9750H under dot NET 10: combine4 at 3.65, sum at 3.41, two by two and two by one a at 1.94, sixteen by sixteen at 1.21, twenty by twenty at 1.53, and the implied clock of about 2.12 gigahertz. You should be able to read each row against its bound. And you should be able to name the six threats, the three counter families, and the five steps from profile to playbook.
+
+Part eleven. Pitfalls.
+
+This part covers three frames of pitfalls: transformations that do not do what you think, numbers you cannot trust, and correctness.
+
+Transformations that do not do what you think. Four.
+
+Unrolling without extra accumulators, and expecting the latency bound to move. That is combine5.
+
+More accumulators than registers: spills add a store and a reload to each spilled chain.
+
+More accumulators than L times C: code growth, no gain.
+
+Removing bounds checks with Unsafe before fixing the real bottleneck, which is the chain.
+
+Numbers you cannot trust. Four.
+
+Arrays that do not fit in cache: you measure memory bandwidth, not the core.
+
+Converting time to C P E with the nominal clock, 2.6 gigahertz here, while the core runs at a turbo frequency.
+
+Comparing with CS APP's C P E values: a different core, with different latencies and port counts.
+
+Using the textbook's C equal to 1 for floating-point add on a core that has two floating-point add units, as the Skylake family does.
+
+Correctness. Four, and a closing pitfall.
+
+Forgetting the scalar tail loop: a wrong result when n is not a multiple of k.
+
+Expecting bit-identical floating-point results after reassociation or multiple accumulators.
+
+Accumulating into a field or a ref parameter to save a copy: a store per iteration on the critical path.
+
+A range on an array where a span slice was meant: an allocation and a copy per call.
+
+And the closing pitfall: a faster version that computes a different result. Assert equality for int, or a relative tolerance for double, in the benchmark's setup.
+
+The rules file adds one more pitfall, not in the deck: assuming the JIT reassociates floating point or vectorises a scalar loop for you. RyuJIT does not auto-vectorise general loops, as of dot NET 10; the rules file suggests checking Stephen Toub's dot NET 11 performance post. Vectorise by hand, which is class 10.
+
+Checklist for part eleven. You should be able to name the four transformation pitfalls, the four untrustworthy numbers, and the four correctness traps, and say why a fast wrong answer is not a result.
+
+Part twelve. In-class exercises.
+
+This part covers five exercises. Each question is read, then there is a pause, then the deck's answer.
+
+Exercise 1. A loop computes acc equals acc times d of i, plus d of i, over a double array, with a separate multiply and add, no fused multiply-add. With CS APP's latencies, a multiply latency of 5 and an add latency of 3, what is the latency bound? How would you halve it?
+
+Pause here and answer before you go on.
+
+The answer. Both operations are on the chain through acc, so C P E is at least 5 plus 3, which is 8, like Horner's method.
+
+It is not a plain reduction, so more accumulators needs algebra. Step two elements at a time. Write acc at step i plus 2 in terms of acc at step i. It equals acc at step i, times the quantity d i times d i plus 1, plus the quantity d i times d i plus 1, plus d i plus 1.
+
+To see why: acc at i plus 1 is acc at i times d i, plus d i. Multiply that by d i plus 1 and add d i plus 1, and you get acc at i times d i d i plus 1, plus d i d i plus 1, plus d i plus 1.
+
+The parenthesised terms depend only on the data, so they are off the chain. That keeps one multiply and one add per two elements on the chain: C P E at least 4, with different rounding.
+
+Exercise 2. An integer sum over an int array in the level one cache has a C P E of about 1 with one accumulator. Will four accumulators help? Use CS APP's integer add, with L equal to 1 and C equal to 4, and two load ports.
+
+Pause here and answer before you go on.
+
+The answer. The latency bound is L, which is 1; with k accumulators, 1 over k. The throughput bounds: the adders give 1 over 4; the loads give 1 over 2, one load per element on two ports; and the front end, about 4 fused micro-ops per cycle.
+
+So four accumulators can approach 0.5, which is load-bound: a gain of 2 times at most. Beyond that, only SIMD helps, class 10.
+
+Exercise 3. A pipeline has stages of 60, 40, 80 and 50 picoseconds, and 10 picosecond registers. What are its period, throughput and latency? Where would one extra register help most?
+
+Pause here and answer before you go on.
+
+The answer. The period is 80 plus 10, which is 90 picoseconds. The throughput is 1000 over 90, about 11.1 G I P S. The latency is 4 times 90, which is 360 picoseconds.
+
+Split the 80 picosecond stage, if it can be split, for example into 40 and 40. The maximum stage becomes 60, the period 70 picoseconds, the throughput about 14.3 G I P S, and the latency 5 times 70, which is 350 picoseconds.
+
+Exercise 4. Which line keeps the multiply chain in memory, and how do you fix it? The code is a sealed class Stats with a double field prod, set to 1, and a double array field d. Its method Accumulate runs a foreach over the array, multiplying the field prod by each element.
+
+Pause here and answer before you go on.
+
+The answer. The line that multiplies the field prod by x. It is a heap field, so, as in Combine1Inl, the JIT loads it and stores it every iteration, and the chain includes store-to-load forwarding.
+
+The fix, as an order of operations: copy the field into a local p; run the foreach multiplying p by each element; write p back to the field once at the end. Then consider multiple accumulators.
+
+Exercise 5. On the course machine, the measured C P E of combine4, the product, is the floating-point multiply latency. Predict the C P E of two by two, four by four and eight by eight, given two floating-point multiply ports.
+
+Pause here and answer before you go on.
+
+The answer. With L the measured combine4 C P E and C equal to 2: two by two gives the maximum of L over 2 and 0.5; four by four gives the maximum of L over 4 and 0.5; eight by eight gives 0.5, once 8 is at least 2 L.
+
+Then compare with the measured table. The loads, one per element on two ports, and the front end also bound near 0.5, and the overhead per iteration shows up at small C P E.
+
+Checklist for part twelve. You should be able to derive the two-step recurrence for exercise 1 and its bound of 4, explain the load bound of 0.5 in exercise 2, compute the period, throughput and latency in exercise 3, before and after the split, fix the field accumulator in exercise 4, and predict the k by k rows in exercise 5.
+
+Part thirteen. Wrap-up.
+
+This part covers five frames: the lab brief, the readings, the self-check questions, the summary, and the next class.
+
+The lab brief. The lab lives in the Labs folder, as lab-04-pipelines-ilp.
+
+Port CS APP's combine1 to combine7, for the sum and the product of a double array, to C sharp, plus k by k for k equal to 4 and 8. Size N to stay in the level one cache. Convert each mean to C P E, t times f over N, stating how you fixed or measured f.
+
+The target: the best C P E within 1.5 times of the throughput bound predicted from Fog's instruction tables, and four by four at least 3 times faster than combine1.
+
+Predict each C P E from the bounds before measuring. Annotate each listing with its chain and its checks.
+
+Compare every variant with combine4 using a relative tolerance.
+
+Report the version, the ratio, the measured C P E, the predicted C P E, and the bound that applies, with the CPU model.
+
+The readings. Seven, tagged by role.
+
+CS APP third edition, section 4.4, General Principles of Pipelining. Core.
+
+CS APP third edition, sections 5.1 to 5.12, from compiler limits through memory performance. Core.
+
+Hennessy and Patterson, sixth edition, chapter 3, Instruction-Level Parallelism, and appendix C, Pipelining. Architecture.
+
+Stallings, Computer Organization and Architecture, eighth edition, chapter 12, Processor Structure and Function, and chapter 14, Instruction-Level Parallelism and Superscalar Processors. Architecture.
+
+Fog, the microarchitecture manual, section 2 on out-of-order execution, plus your core's chapter; for Skylake, chapter 11. Reference.
+
+Fog, Optimizing software in C plus plus, section 12 on out of order execution; and Fog's instruction tables, with latency and throughput per core. Reference.
+
+Bakhvalov, Performance Analysis and Tuning on Modern CPUs, second edition, chapters 3 and 9, section 9.1. Optional.
+
+The self-check questions. There are eight; they are asked, with pauses, in the self-test support part at the end of this narration.
+
+The summary. Five lines.
+
+Pipelines raise throughput, not latency. The slowest stage and the register overhead cap them.
+
+Out-of-order superscalar cores run independent operations in parallel. Renaming removes name dependences, never true ones.
+
+Two bounds: latency, m times L along the loop-carried chain; and throughput, operations over units, with loads and the front end included. k at least L times C accumulators reach the second.
+
+The C sharp playbook: locals, not fields or ref; inlinable calls or no calls; loops bounded by the span's length, so no checks; then multiple accumulators or reassociation, which is your numerical decision.
+
+Measure C P E with a calibrated clock and compare it with the bound. Let counters and profiles tell you which bound you hit.
+
+The next class. Class 05, branch prediction.
+
+The pipeline keeps fetching past branches it has not resolved. A wrong guess throws away up to a reorder buffer's worth of work: 16 to 20 cycles on this core, according to Fog.
+
+Class 05 covers sorted against unsorted data, conditional moves against branches, using class 03's Max, lookup tables, and the cost of exceptions.
+
+And the indirect calls of class 03 meet the indirect-branch predictor.
+
+Before class: CS APP sections 3.6.6 and 5.11.2, and Fog's microarchitecture manual, section 3, on branch prediction.
+
+Checklist for part thirteen. You should be able to state the lab's two targets, within 1.5 times of the throughput bound and four by four at least 3 times faster than combine1, list the five columns of the lab report, name the core readings, and say in one sentence what class 05 adds.

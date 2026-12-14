@@ -91,6 +91,7 @@ Open the project root as a vault; `Map/` holds the wiki-linked cross references
 
 ## Missing books
 
-Akinshin's *Pro .NET Benchmarking*, Bakhvalov's *Performance Analysis and Tuning on Modern CPUs*
-(free), Fog's instruction tables (free) and others: see the "Missing books that would improve
-the course" table in [rules/99_course_program.md](rules/99_course_program.md).
+Akinshin, Bakhvalov 2e, Drepper, Duffy, Herlihy et al. 2e, Gregg 2e and Fog's instruction tables
+arrived on 2026-12-12 and McKenney's *perfbook* on 2026-12-14; all are now in the bibliography.
+Still missing: Patterson & Hennessy, *Computer Organization and Design*; see the "Missing books that would
+improve the course" table in [rules/99_course_program.md](rules/99_course_program.md).

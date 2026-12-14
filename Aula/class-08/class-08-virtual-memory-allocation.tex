@@ -4,14 +4,38 @@
 \subtitle{High-Performance C\# through Computer Architecture}
 \author{Self-study course}
 \date{}
-\lstset{language=[Sharp]C,morekeywords={var,async,await,ref,readonly,stackalloc,nint,nuint,unmanaged,record,init,scoped,when,is,not}}
+\lstset{language=[Sharp]C,morekeywords={var,async,await,ref,readonly,stackalloc,nint,nuint,unmanaged,record,init,scoped,when,is,not,static,using}}
+\lstdefinestyle{asm}{language={},basicstyle=\ttfamily\tiny,keywordstyle={},commentstyle=\color{gray}\itshape,morecomment=[l]{;}}
 \newcommand{\cs}[1]{\texttt{#1}}
+\newcommand{\src}[1]{{\par\footnotesize\color{gray}Source: #1\par}}
 
 \begin{document}
 
 \frame{\titlepage}
 
-% ---------------------------------------------------------------
+% =================================================================== OPENING
+\begin{frame}{Agenda}
+\begin{columns}[T]
+\begin{column}{0.48\textwidth}
+\begin{enumerate}
+  \item Motivation: three costs of one \cs{new}
+  \item Formal setup: pages, page tables, TLB, reserve/commit/resident, allocators
+  \item Translation theory: multi-level tables, TLB reach, page faults
+  \item Allocator theory: free lists, placement, coalescing, fragmentation
+  \item The .NET allocator, in machine code
+\end{enumerate}
+\end{column}
+\begin{column}{0.48\textwidth}
+\begin{enumerate}\setcounter{enumi}{5}
+  \item Allocation-free C\#: \cs{Span<T>}, \cs{stackalloc}, pools, \cs{Memory<T>}, strings
+  \item Worked examples (CS:APP 9.11/9.13, 9.15, 9.16; MOS 3.11, 3.16; list L08)
+  \item Empirical side: \cs{[MemoryDiagnoser]}, statistics, page-fault and TLB counters
+  \item Pitfalls, in-class exercises, lab, readings
+\end{enumerate}
+\end{column}
+\end{columns}
+\end{frame}
+
 \begin{frame}{Where this sits}
 \begin{itemize}
   \item \textbf{Previous:} Class 07 --- data-oriented layout and value types (what an object costs in bytes).
@@ -20,28 +44,28 @@
 \end{itemize}
 \medskip
 \textbf{Model-course mapping}
-\begin{itemize}
+\begin{itemize}\small
   \item CMU 15-213 L11--12 \emph{Virtual Memory: Concepts / Details}; L13--14 \emph{Dynamic Memory Allocation: Basic / Advanced}; malloclab.
   \item Cornell CS 3410 wk 3 (Heap \& Allocation), wk 12 (Virtual Memory 1--2).
   \item MIT 6.172 L11 \emph{Storage Allocation}, L12 \emph{Parallel Storage Allocation}; Harvard CS 61 Malloc pset.
 \end{itemize}
 \end{frame}
 
-% ---------------------------------------------------------------
 \begin{frame}{Learning goals}
 By the end of this class you can:
-\begin{enumerate}
-  \item Trace a virtual address through a 4-level x86-64 page table and explain what the TLB caches.
-  \item Distinguish reserved, committed and resident memory, and say when a page fault happens.
-  \item Explain free-list allocators (fits, coalescing, fragmentation) and why a bump allocator is faster.
-  \item Describe the .NET allocation context and why ``allocation is cheap'' is only half the story.
-  \item Pick the right allocation-free tool: \cs{Span<T>}, \cs{stackalloc}, \cs{ArrayPool<T>}, \cs{Memory<T>}, \cs{ObjectPool<T>}, \cs{string.Create}, UTF-8 literals, \cs{SearchValues}.
-  \item Prove the result with \cs{[MemoryDiagnoser]}: bytes allocated per operation, as a ratio vs.\ a baseline.
+\begin{enumerate}\small
+  \item Translate a virtual address by hand (VPN, TLB index/tag, PTE, PPN, cache index/tag) and through a 4-level x86-64 table.
+  \item Compute page-table sizes, TLB reach and effective translation time; explain page faults and demand paging.
+  \item Distinguish reserved, committed and resident memory and read each number in a tool.
+  \item Explain free-list allocators (block format, fits, coalescing, fragmentation) and why a bump allocator is faster.
+  \item Read the .NET allocation fast path in the JIT output and account for the full cost of an allocation.
+  \item Pick the right allocation-free tool: \cs{Span<T>}, \cs{stackalloc}, \cs{ArrayPool<T>}, \cs{Memory<T>}, \cs{string.Create}, UTF-8 literals, \cs{SearchValues}.
+  \item Prove the result with \cs{[MemoryDiagnoser]} and counters, as ratios against a baseline.
 \end{enumerate}
 \end{frame}
 
-% ---------------------------------------------------------------
-\begin{frame}{Motivation: the three costs of one \texttt{new}}
+% =================================================================== MOTIVATION
+\begin{frame}{Motivation 1: the three costs of one \texttt{new}}
 \begin{columns}[T]
 \begin{column}{0.55\textwidth}
 \begin{enumerate}
@@ -53,37 +77,182 @@ By the end of this class you can:
 Allocation-free hot paths remove costs 2 and 3 from the loop, not just cost 1.
 \end{column}
 \begin{column}{0.42\textwidth}
-\keyidea{Measure \emph{bytes allocated per operation} first (\cs{[MemoryDiagnoser]}). Time follows bytes far more often than the reverse --- but confirm it in the lab, on your CPU.}
+\keyidea{Measure \emph{bytes allocated per operation} first (\cs{[MemoryDiagnoser]}). Time follows bytes often --- but confirm it on your CPU.}
 \end{column}
 \end{columns}
 \end{frame}
 
-% ---------------------------------------------------------------
-\begin{frame}{Virtual memory: every process sees its own address space}
-\centering
-\begin{tikzpicture}[font=\scriptsize, page/.style={draw,minimum width=1.6cm,minimum height=0.45cm}]
-  \node[font=\footnotesize\bfseries] at (0,2.7) {Virtual pages (process A)};
-  \foreach \i/\l in {0/VP 0,1/VP 1,2/VP 2,3/VP 3,4/VP 4} \node[page,fill=accent!10] (v\i) at (0,2.1-\i*0.5) {\l};
-  \node[font=\footnotesize\bfseries] at (4.2,2.7) {Page table};
-  \foreach \i/\l in {0/{valid, PP 2},1/{not mapped},2/{valid, PP 0},3/{on disk},4/{valid, PP 3}} \node[draw,minimum width=2.4cm,minimum height=0.45cm] (t\i) at (4.2,2.1-\i*0.5) {\l};
-  \node[font=\footnotesize\bfseries] at (8.6,2.7) {Physical pages (DRAM)};
-  \foreach \i/\l in {0/PP 0,1/PP 1,2/PP 2,3/PP 3} \node[page,fill=ok!10] (p\i) at (8.6,2.1-\i*0.5) {\l};
-  \foreach \i in {0,...,4} \draw[-{Stealth}] (v\i.east) -- (t\i.west);
-  \draw[-{Stealth},accent] (t0.east) -- (p2.west);
-  \draw[-{Stealth},accent] (t2.east) -- (p0.west);
-  \draw[-{Stealth},accent] (t4.east) -- (p3.west);
-  \node[draw,dashed,minimum width=2.2cm] (disk) at (8.6,-1.0) {swap / file};
-  \draw[-{Stealth},warn,dashed] (t3.east) -- (disk.west);
-\end{tikzpicture}
+\begin{frame}[fragile]{Motivation 2: allocating 1 GiB costs (almost) nothing --- until you touch it}
+\begin{columns}[T]
+\begin{column}{0.52\textwidth}
+\begin{lstlisting}
+long ws0 = Environment.WorkingSet;
+byte[] big = new byte[1 << 30];          // 1 GiB
+long ws1 = Environment.WorkingSet;
+for (int i = 0; i < big.Length; i += 4096)
+    big[i] = 1;                          // 1st touch
+long ws2 = Environment.WorkingSet;
+for (int i = 0; i < big.Length; i += 4096)
+    big[i] = 2;                          // 2nd touch
+long ws3 = Environment.WorkingSet;
+\end{lstlisting}
+\end{column}
+\begin{column}{0.45\textwidth}\small
+Measured (.NET 10, Windows 11, i7-9750H):
+\begin{center}
+\begin{tabular}{lr}
+\toprule
+step & working set $\Delta$ \\
+\midrule
+\cs{new byte[1 << 30]} & 0 MiB \\
+first pass (262{,}144 pages) & 1028 MiB \\
+second pass & 0 MiB \\
+\bottomrule
+\end{tabular}
+\end{center}
+\begin{itemize}
+  \item The array is a valid, zero-filled 1 GiB object (in gen 2: the LOH) with no physical memory behind it.
+  \item Physical pages arrive one fault at a time, on first touch.
+\end{itemize}
+\end{column}
+\end{columns}
+\end{frame}
 
-\medskip
+\begin{frame}[fragile]{Motivation 3: a parser that allocates more than it reads}
+\begin{lstlisting}
+// 2026-12-11T10:15:02Z,GET,/api/items,200,1532
+foreach (string line in lines)
+{
+    string[] f = line.Split(',');            // 1 array + 5 strings per line
+    if (int.Parse(f[3]) == 200) total += long.Parse(f[4]);
+}
+\end{lstlisting}
 \begin{itemize}\small
-  \item Unit of mapping: the \textbf{page} (4 KiB on x86-64 and most Arm64 setups; ``large'' pages of 2 MiB exist).
-  \item Touching an unmapped or on-disk page traps to the OS: a \textbf{page fault}.
+  \item Predicted with the size rules of this class: \textbf{272 B per line} (one \cs{string[5]} of 64 B plus five strings of 64, 32, 48, 32, 32 B).
+  \item Measured: 544 B per call for two such lines; the span version of the same loop: \textbf{0 B}.
+  \item Every one of those bytes is written (zeroed, filled), occupies cache lines, and is garbage a few instructions later.
+\end{itemize}
+\keyidea{By the end of the class: predict the 272, remove it, and measure the time effect with BenchmarkDotNet.}
+\end{frame}
+
+% =================================================================== FORMAL SETUP: VM
+\begin{frame}{Definition 1: virtual and physical addresses (CS:APP \S9.1--9.3)}
+\begin{itemize}\small
+  \item Virtual address space of $N = 2^n$ bytes; physical address space of $M = 2^m$ bytes.
+  \item Both are cut into pages of $P = 2^p$ bytes: virtual pages (VP) and physical pages (PP, page frames).
+  \item A virtual address splits into the \textbf{VPN} (high $n-p$ bits) and the \textbf{VPO} (low $p$ bits);
+        a physical address into \textbf{PPN} ($m-p$ bits) and \textbf{PPO} ($p$ bits). Translation keeps the offset: $\text{PPO} = \text{VPO}$.
+\end{itemize}
+\centering
+\begin{tikzpicture}[font=\scriptsize]
+  \node[draw,fill=accent!15,minimum width=5cm,minimum height=0.55cm] (vpn) at (0,0) {VPN ($n-p$ bits)};
+  \node[draw,fill=ok!15,minimum width=2.4cm,minimum height=0.55cm,anchor=west] (vpo) at (vpn.east) {VPO ($p$ bits)};
+  \node[draw,fill=warn!15,minimum width=3.6cm,minimum height=0.55cm] (ppn) at (0.7,-1.5) {PPN ($m-p$ bits)};
+  \node[draw,fill=ok!15,minimum width=2.4cm,minimum height=0.55cm,anchor=west] (ppo) at (ppn.east) {PPO ($p$ bits)};
+  \draw[-{Stealth},thick] (vpn.south) -- node[left] {page table / TLB} (ppn.north);
+  \draw[-{Stealth},thick] (vpo.south) -- node[right] {copied} (ppo.north);
+\end{tikzpicture}
+\begin{itemize}\small
+  \item x86-64 today: $n = 48$ (canonical addresses), $p = 12$ (4 KiB pages); 2 MiB and 1 GiB large pages exist.
 \end{itemize}
 \end{frame}
 
-% ---------------------------------------------------------------
+\begin{frame}{Definition 2: page table, PTE, page hit, page fault}
+\begin{itemize}\small
+  \item A \textbf{page table} maps each VPN to a \textbf{page table entry} (PTE): a valid bit, the PPN (if valid), permission bits (read/write/execute, user/supervisor).
+  \item \textbf{Page hit:} the PTE is valid; the MMU forms PA $=$ PPN $\Vert$ VPO.
+  \item \textbf{Page fault:} the PTE is invalid (not mapped yet, or paged out); the CPU traps to the kernel, which maps a page (reading it from disk if needed),
+        updates the PTE, and \emph{restarts} the faulting instruction.
+  \item Permission violation: the kernel delivers an access violation / segmentation fault instead.
+\end{itemize}
+\centering
+\begin{tikzpicture}[font=\scriptsize, page/.style={draw,minimum width=1.6cm,minimum height=0.45cm}]
+  \foreach \i/\l in {0/VP 0,1/VP 1,2/VP 2,3/VP 3} \node[page,fill=accent!10] (v\i) at (0,-\i*0.5) {\l};
+  \foreach \i/\l in {0/{valid, PP 2},1/{not mapped},2/{valid, PP 0},3/{on disk}} \node[draw,minimum width=2.4cm,minimum height=0.45cm] (t\i) at (4.0,-\i*0.5) {\l};
+  \foreach \i/\l in {0/PP 0,1/PP 1,2/PP 2} \node[page,fill=ok!10] (p\i) at (8.0,-\i*0.5) {\l};
+  \foreach \i in {0,...,3} \draw[-{Stealth}] (v\i.east) -- (t\i.west);
+  \draw[-{Stealth},accent] (t0.east) -- (p2.west);
+  \draw[-{Stealth},accent] (t2.east) -- (p0.west);
+  \node[draw,dashed,minimum width=1.6cm] (disk) at (8.0,-1.7) {swap / file};
+  \draw[-{Stealth},warn,dashed] (t3.east) -- (disk.west);
+\end{tikzpicture}
+\end{frame}
+
+\begin{frame}{Definition 3: the TLB and its reach}
+\begin{itemize}\small
+  \item The \textbf{TLB} is a small set-associative cache of PTEs inside the MMU, indexed by the VPN:
+        with $T = 2^t$ sets, \textbf{TLBI} = low $t$ bits of the VPN, \textbf{TLBT} = the remaining high bits.
+  \item TLB hit: no memory access for translation. TLB miss: the MMU walks the page table (reads PTEs, which may themselves hit in the data caches).
+\end{itemize}
+\begin{block}{TLB reach}
+\[ \text{reach} = \text{entries} \times \text{page size} \]
+\small Example (CS:APP Fig.~9.21, Core i7): L1 d-TLB 64 entries, 4-way $\Rightarrow$ 256 KiB; L2 unified TLB 512 entries, 4-way $\Rightarrow$ 2 MiB with 4-KiB pages.
+\end{block}
+\begin{itemize}\small
+  \item A working set larger than the reach pays translation misses even when its data sits in L2/L3. Look up your own core's TLB sizes; do not assume.
+\end{itemize}
+\end{frame}
+
+\begin{frame}{Definition 4: reserve, commit, resident}
+\begin{itemize}\small
+  \item \textbf{Reserve}: claim a range of addresses, no backing (Windows \cs{VirtualAlloc(MEM\_RESERVE)}; Linux \cs{mmap(PROT\_NONE)}).
+  \item \textbf{Commit}: promise backing store (RAM or page file) for part of the range (\cs{MEM\_COMMIT}); counts against the commit limit. Linux overcommits.
+  \item \textbf{Resident}: physically in RAM now. Pages become resident on \emph{first touch}: fault $\to$ kernel zero-fills a frame $\to$ maps it.
+  \item The .NET GC reserves a large virtual range up front and commits as the heap grows (regions since .NET 7; Kokosa ch.~5).
+\end{itemize}
+\begin{center}
+\begin{tikzpicture}[font=\scriptsize]
+  \draw[fill=ok!30] (0,0) rectangle (3.6,0.5); \node at (1.8,0.25) {committed + resident};
+  \draw[fill=accent!20] (3.6,0) rectangle (7.2,0.5); \node at (5.4,0.25) {committed, untouched};
+  \draw[fill=gray!10] (7.2,0) rectangle (12,0.5); \node at (9.6,0.25) {reserved only (addresses)};
+\end{tikzpicture}
+\end{center}
+\pitfall{``Virtual size'', ``commit / private bytes'' and ``working set'' answer different questions. A large virtual size from the GC's reservation is normal.}
+\end{frame}
+
+\begin{frame}{Definition 5: an allocator and its two goals (CS:APP \S9.9.3)}
+\begin{itemize}\small
+  \item A request sequence $R_0, R_1, \dots$ of \cs{malloc(p)} / \cs{free(ptr)}. The allocator must answer immediately, cannot move allocated blocks,
+        and must return aligned payloads.
+  \item \textbf{Throughput}: requests completed per unit time.
+  \item \textbf{Peak utilization} after $k$ requests, with $P_i$ the total live payload after request $i$ and $H_k$ the heap size:
+\[
+  U_k = \frac{\max_{i \le k} P_i}{H_k}
+\]
+  \item The goals conflict: a smarter placement search raises $U_k$ and lowers throughput.
+  \item \textbf{Internal fragmentation}: block larger than its payload (header, padding, minimum size).
+        \textbf{External fragmentation}: enough free bytes in total, but no single free block large enough.
+\end{itemize}
+\end{frame}
+
+% =================================================================== TRANSLATION THEORY
+\begin{frame}{Proposition 1: the size of a single-level page table}
+\begin{block}{Proposition}
+With $n$-bit virtual addresses, pages of $P=2^p$ bytes and PTEs of $e$ bytes, a single-level table has $2^{n-p}$ entries and occupies $e \cdot 2^{n-p}$ bytes per process,
+whatever the process actually uses.
+\end{block}
+\begin{itemize}\small
+  \item Proof: one PTE per virtual page; there are $2^n / 2^p$ pages.
+  \item CS:APP PP 9.2 (list L08 Q1): $(n,P) = (12, 1\text{K}), (16, 16\text{K}), (24, 2\text{M}), (36, 1\text{G})$ $\Rightarrow$ 4, 4, 8, 64 PTEs.
+  \item x86-64: $n=48$, $p=12$, $e=8$: $2^{36}$ PTEs $\times$ 8 B $= 2^{39}$ B $=$ \textbf{512 GiB} per process.
+\end{itemize}
+\keyidea{A flat table is impossible at 48 bits. The fix: a tree of tables, allocated only where the address space is used.}
+\end{frame}
+
+\begin{frame}{Proposition 2: bits per level of a multi-level table}
+\begin{block}{Proposition}
+If every table at every level fills exactly one page, each level holds $P/e$ entries and consumes $\log_2(P/e)$ bits of the VPN;
+a $k$-level table covers $p + k\log_2(P/e)$ virtual-address bits.
+\end{block}
+\begin{itemize}\small
+  \item x86-64: $P = 4096$, $e = 8$ $\Rightarrow$ 512 entries, 9 bits per level; $12 + 4 \cdot 9 = 48$ bits $\Rightarrow$ \textbf{4 levels}
+        (PML4, PDPT, PD, PT).
+  \item MOS 4e Problem 3.17 (list L08 Q2): 38-bit VA, 16-KB pages, 4-B entries, two levels:
+        offset 14 bits; VPN 24 bits; one table per page $= 2^{14}/4 = 2^{12}$ entries $\Rightarrow$ 12 bits per level.
+  \item Memory used: the top table plus only the lower tables whose ranges contain mapped pages.
+\end{itemize}
+\end{frame}
+
 \begin{frame}{Address translation on x86-64 (4-level paging)}
 \centering
 \begin{tikzpicture}[font=\scriptsize]
@@ -96,39 +265,68 @@ Allocation-free hot paths remove costs 2 and 3 from the loop, not just cost 1.
 
 \medskip
 \begin{itemize}\small
-  \item Page size $2^{12}=4096$ B; each table holds $2^{9}=512$ entries of 8 B, i.e.\ one 4 KiB page.
+  \item Each table holds $2^{9}=512$ entries of 8 B: exactly one 4 KiB page (Proposition 2).
   \item A full walk is up to \textbf{4 dependent memory reads} before the data read itself.
-  \item CR3 points at the top table; switching process = switching CR3 (and losing TLB contents unless tagged).
-  \item Physical address $=$ physical page number from the last level $\Vert$ the 12-bit offset.
+  \item CR3 holds the physical address of the top table; a context switch loads a new CR3 (TLB entries survive only if tagged with an address-space id).
+  \item Physical address $=$ PPN from the last level $\Vert$ the 12-bit offset.
 \end{itemize}
 \keyidea{Translation is a pointer chase. Hardware hides it with a cache of translations: the TLB.}
 \end{frame}
 
-% ---------------------------------------------------------------
-\begin{frame}{The TLB and TLB reach}
+\begin{frame}{The page walk as a chain of dependent loads}
+\centering
+\begin{tikzpicture}[font=\scriptsize,t/.style={draw,minimum width=1.5cm,minimum height=1.6cm,fill=gray!8},arr/.style={-{Stealth},thick}]
+  \node[draw,fill=warn!20,minimum width=1.0cm] (cr3) at (0,0) {CR3};
+  \node[t] (l4) at (2.2,0) {}; \node[above] at (l4.north) {PML4};
+  \node[t] (l3) at (4.4,0) {}; \node[above] at (l3.north) {PDPT};
+  \node[t] (l2) at (6.6,0) {}; \node[above] at (l2.north) {PD};
+  \node[t] (l1) at (8.8,0) {}; \node[above] at (l1.north) {PT};
+  \node[draw,fill=ok!20,minimum width=1.5cm,minimum height=1.6cm] (pg) at (11.0,0) {4 KiB page};
+  \foreach \t/\y in {l4/0.3,l3/-0.2,l2/0.1,l1/-0.4} \node[draw,fill=accent!30,minimum width=1.5cm,minimum height=0.22cm] (e\t) at ([yshift=\y cm]\t.center) {};
+  \draw[arr] (cr3.east) -- (l4.west);
+  \draw[arr] (el4.east) -- (l3.west |- el4.east);
+  \draw[arr] (el3.east) -- (l2.west |- el3.east);
+  \draw[arr] (el2.east) -- (l1.west |- el2.east);
+  \draw[arr] (el1.east) -- (pg.west |- el1.east);
+  \node[font=\tiny,below] at (l4.south) {VPN1 selects};
+  \node[font=\tiny,below] at (l3.south) {VPN2 selects};
+  \node[font=\tiny,below] at (l2.south) {VPN3 selects};
+  \node[font=\tiny,below] at (l1.south) {VPN4 selects};
+  \node[font=\tiny,below] at (pg.south) {VPO selects byte};
+\end{tikzpicture}
+
+\medskip
+\begin{itemize}\small
+  \item Each arrow is a load whose address depends on the previous load: latency adds up, nothing overlaps.
+  \item Page-table entries are ordinary cacheable data: for a small working set, the upper levels stay in L1/L2 and a walk costs a few cache hits.
+  \item Large pages stop the walk early: a 2 MiB page ends at the PD (offset $12+9 = 21$ bits), a 1 GiB page at the PDPT (offset 30 bits).
+\end{itemize}
+\end{frame}
+
+\begin{frame}{The TLB in the load path}
 \begin{columns}[T]
-\begin{column}{0.5\textwidth}
+\begin{column}{0.48\textwidth}
 \centering
 \begin{tikzpicture}[font=\scriptsize,box/.style={draw,rounded corners,minimum width=1.7cm,minimum height=0.6cm}]
   \node[box,fill=accent!10] (cpu) at (0,0) {CPU (VA)};
   \node[box,fill=ok!15] (tlb) at (0,-1.3) {TLB};
   \node[box] (walk) at (2.6,-1.3) {page walk};
   \node[box,fill=gray!10] (mem) at (0,-2.6) {L1 / L2 / L3 / DRAM};
+  \node[box,fill=warn!15] (os) at (2.6,-2.6) {kernel (fault)};
   \draw[-{Stealth}] (cpu) -- (tlb);
   \draw[-{Stealth}] (tlb) -- node[left] {hit: PA} (mem);
   \draw[-{Stealth},warn] (tlb) -- node[above] {miss} (walk);
-  \draw[-{Stealth},warn] (walk) |- (mem);
+  \draw[-{Stealth},warn] (walk) -- node[right] {invalid PTE} (os);
+  \draw[-{Stealth},warn] (walk.south west) -- (mem.north east);
 \end{tikzpicture}
 \end{column}
-\begin{column}{0.48\textwidth}
+\begin{column}{0.5\textwidth}
 \small
-\[
-  \text{TLB reach} = \text{entries} \times \text{page size}
-\]
 \begin{itemize}
-  \item Working set $>$ reach $\Rightarrow$ random accesses pay a walk (the walk itself may hit in cache).
-  \item Large pages raise reach by $512\times$ per entry ($2\,\text{MiB}/4\,\text{KiB}$).
-  \item Look up your core's TLB sizes (Fog, \emph{microarchitecture}); do not assume.
+  \item TLB hit: translation is free (in parallel with the L1 lookup, next-but-one frame).
+  \item TLB miss, valid PTE: a walk of up to 4 loads, then refill the TLB.
+  \item Invalid PTE: a page fault --- microseconds for a minor fault (map a zeroed page), milliseconds for a major one (disk).
+  \item Large pages raise the reach $512\times$ per entry ($2\,\text{MiB}/4\,\text{KiB}$).
 \end{itemize}
 \end{column}
 \end{columns}
@@ -136,45 +334,175 @@ Allocation-free hot paths remove costs 2 and 3 from the loop, not just cost 1.
 \pitfall{Pointer-rich object graphs spread over a big heap scatter accesses across pages: cache misses \emph{and} TLB misses. Dense arrays of structs (Class 07) help both.}
 \end{frame}
 
-% ---------------------------------------------------------------
-\begin{frame}{Reserve, commit, resident: three different numbers}
+\begin{frame}{Proposition 3: effective translation time}
+\begin{block}{Proposition}
+Let a reference hit the TLB with probability $h$, fault with probability $f$, and walk a resident table otherwise. With lookup times $t_{\text{TLB}}$, $t_{\text{walk}}$, $t_{\text{fault}}$
+and every reference paying the TLB lookup first:
+\[
+  \bar t = t_{\text{TLB}} + (1-h)\,t_{\text{walk}} + f\,t_{\text{fault}} .
+\]
+\end{block}
 \begin{itemize}\small
-  \item \textbf{Reserve}: claim a range of addresses, no backing (Windows \cs{VirtualAlloc(MEM\_RESERVE)}; Linux \cs{mmap(PROT\_NONE)}).
-  \item \textbf{Commit}: promise backing store (RAM or page file) for part of the range (\cs{MEM\_COMMIT}; Linux overcommits).
-  \item \textbf{Resident}: physically in RAM now. Pages become resident on \emph{first touch}: fault $\to$ OS zero-fills a frame $\to$ maps it.
-  \item The .NET GC reserves a large virtual range up front and commits memory as the heap grows (regions since .NET 7; Kokosa ch.~5).
+  \item Derivation: law of total expectation over the three disjoint cases $\{$hit$\}$, $\{$miss, resident$\}$, $\{$fault$\}$; a fault also performs the walk that discovers the invalid PTE.
+  \item Because $t_{\text{fault}}/t_{\text{TLB}}$ is around $10^6$--$10^7$ for a disk fault, $f$ dominates long before $h$ does (worked example 4).
 \end{itemize}
-\begin{center}
-\begin{tikzpicture}[font=\scriptsize]
-  \draw[fill=ok!30] (0,0) rectangle (3.6,0.5); \node at (1.8,0.25) {committed + resident};
-  \draw[fill=accent!20] (3.6,0) rectangle (7.2,0.5); \node at (5.4,0.25) {committed, untouched};
-  \draw[fill=gray!10] (7.2,0) rectangle (12,0.5); \node at (9.6,0.25) {reserved only (addresses)};
-\end{tikzpicture}
-\end{center}
-\pitfall{``Virtual size'', ``private bytes / commit'' and ``working set'' answer different questions. A large virtual size from the GC's reservation is normal; watch committed and working set.}
 \end{frame}
 
-% ---------------------------------------------------------------
-\begin{frame}{How \texttt{malloc} works: free lists and fragmentation}
+\begin{frame}{Why L1 does not wait for the TLB (CS:APP \S9.7)}
+\begin{columns}[T]
+\begin{column}{0.5\textwidth}\small
+\begin{itemize}
+  \item Core i7 L1 d-cache (CS:APP Fig.~9.21): 32 KiB, 8-way, 64-byte lines $\Rightarrow$ $32768/(8\cdot 64) = 64$ sets.
+  \item Cache index (6 bits) $+$ block offset (6 bits) $=$ 12 bits $=$ the page offset, which translation does not change.
+  \item So the L1 set can be selected from the \emph{virtual} address while the TLB translates the VPN; the tag compare uses the physical tag (virtually indexed, physically tagged).
+\end{itemize}
+\end{column}
+\begin{column}{0.47\textwidth}
 \centering
-\begin{tikzpicture}[font=\scriptsize,blk/.style={draw,minimum height=0.6cm,inner sep=1pt}]
-  \foreach \x/\w/\t/\c in {0/0.4/h/gray!30, 0.4/1.8/{used 32}/accent!20, 2.2/0.4/h/gray!30, 2.6/1.6/{free 24}/white, 4.2/0.4/h/gray!30, 4.6/2.4/{used 48}/accent!20, 7.0/0.4/h/gray!30, 7.4/1.4/{free 16}/white, 8.8/0.4/h/gray!30, 9.2/1.8/{used 32}/accent!20}
-    \node[blk,minimum width=\w cm,fill=\c,anchor=west] at (\x,0) {\t};
-  \coordinate (f1) at (3.4,0.3); \coordinate (f2) at (8.1,0.3);
-  \draw[-{Stealth},warn,thick] (f1) to[bend left=25] node[above] {explicit free list} (f2);
-  \node[align=center] at (3.4,-0.9) {header (h): size + allocated bit\\(boundary tags allow coalescing)};
+\begin{tikzpicture}[font=\scriptsize]
+  \node[draw,fill=accent!15,minimum width=3.0cm,minimum height=0.5cm] (vpn) at (0,0) {VPN (36)};
+  \node[draw,fill=ok!15,minimum width=1.6cm,minimum height=0.5cm,anchor=west] (vpo) at (vpn.east) {VPO (12)};
+  \node[draw,fill=ok!25,minimum width=0.8cm,minimum height=0.5cm] (ci) at ([xshift=-0.4cm,yshift=-1.3cm]vpo.center) {CI 6};
+  \node[draw,fill=ok!25,minimum width=0.8cm,minimum height=0.5cm,anchor=west] (co) at (ci.east) {CO 6};
+  \draw[-{Stealth}] (vpo.south) -- ([xshift=0.4cm]ci.north);
+  \node[draw,rounded corners,fill=gray!10] (tlb) at (-0.6,-1.3) {TLB};
+  \draw[-{Stealth}] (vpn.south) -- (tlb.north);
+  \node[draw,rounded corners,fill=gray!10,minimum width=3.6cm] (l1) at (0.6,-2.5) {L1: select set, compare PPN tag};
+  \draw[-{Stealth}] (tlb.south) -- (tlb.south |- l1.north);
+  \draw[-{Stealth}] (ci.south) -- (ci.south |- l1.north);
+\end{tikzpicture}
+\end{column}
+\end{columns}
+\keyidea{This is one reason L1 sizes stay at (ways $\times$ 4 KiB): more sets would need address bits that are not known until translation finishes.}
+\end{frame}
+
+\begin{frame}{Page faults and demand paging}
+\centering
+\begin{tikzpicture}[font=\scriptsize,box/.style={draw,rounded corners,minimum width=2.0cm,minimum height=0.6cm},arr/.style={-{Stealth},thick}]
+  \node[box,fill=accent!10] (a) at (0,0) {1. load VA};
+  \node[box] (b) at (3,0) {2. PTE invalid};
+  \node[box,fill=warn!15] (c) at (6,0) {3. trap to kernel};
+  \node[box,fill=warn!15] (d) at (9,0) {4. find/zero a frame};
+  \node[box,fill=warn!15] (e) at (9,-1.3) {5. (major: read disk)};
+  \node[box,fill=warn!15] (f) at (6,-1.3) {6. write PTE};
+  \node[box,fill=ok!15] (g) at (3,-1.3) {7. restart load};
+  \draw[arr] (a) -- (b); \draw[arr] (b) -- (c); \draw[arr] (c) -- (d); \draw[arr] (d) -- (e); \draw[arr] (e) -- (f); \draw[arr] (f) -- (g);
 \end{tikzpicture}
 
 \medskip
 \begin{itemize}\small
-  \item \textbf{Placement}: first fit, next fit, best fit; \textbf{segregated lists} by size class (CS:APP 9.9).
-  \item \textbf{Free}: mark block free, \textbf{coalesce} with free neighbours.
-  \item \textbf{Internal fragmentation}: padding inside a block. \textbf{External}: enough free bytes in total, no single block big enough.
-  \item A free-list search touches headers scattered across memory; a size-class lookup is better; a \textbf{bump} is best.
+  \item \textbf{Demand paging}: nothing is resident until touched. A fresh heap page costs a minor fault and the kernel's zero-fill on first touch.
+  \item \textbf{Minor fault}: the page's content is available in RAM (or is all zeros); only a mapping is created.
+  \item \textbf{Major fault}: the page must be read from the page file or a mapped file.
+  \item The 1 GiB experiment: 262{,}144 first touches $\to$ working set $+1028$ MiB; the second pass touched the same pages and faulted none.
 \end{itemize}
 \end{frame}
 
-% ---------------------------------------------------------------
+% =================================================================== ALLOCATOR THEORY
+\begin{frame}{Implicit free list: the block format (CS:APP \S9.9.6, Fig.~9.35)}
+\centering
+\begin{tikzpicture}[font=\scriptsize]
+  \node[draw,fill=gray!25,minimum width=3.0cm,minimum height=0.6cm] (h) at (0,0) {size \,|\, 0 0 \,|\, a};
+  \node[draw,fill=accent!15,minimum width=4.0cm,minimum height=0.6cm,anchor=west] (p) at (h.east) {payload (allocated only)};
+  \node[draw,fill=gray!8,minimum width=1.8cm,minimum height=0.6cm,anchor=west] (pad) at (p.east) {padding};
+  \node[font=\tiny,above] at (h.north) {header: 1 word (32 bits)};
+  \node[font=\tiny,above] at (p.north west) {\cs{malloc} returns this address};
+  \draw[decorate,decoration={brace,mirror,amplitude=4pt}] (h.south west) -- (pad.south east) node[midway,below=5pt] {block size $=$ header $+$ payload $+$ padding, a multiple of 8};
+\end{tikzpicture}
+
+\medskip
+\begin{itemize}\small
+  \item With double-word (8-byte) alignment the size's 3 low bits are always 0, so bit 0 can hold the allocated flag $a$.
+  \item The heap is a sequence of blocks; the ``list'' is implicit: next block $=$ this block $+$ size.
+  \item Finding a free block is a linear scan over \emph{all} blocks, allocated or free: $O(\text{blocks})$, touching a header in every block.
+\end{itemize}
+\end{frame}
+
+\begin{frame}{Placement and splitting}
+\centering
+\begin{tikzpicture}[font=\scriptsize,blk/.style={draw,minimum height=0.6cm,inner sep=1pt}]
+  \foreach \x/\w/\t/\c in {0/0.4/h/gray!30, 0.4/1.8/{used 32}/accent!20, 2.2/0.4/h/gray!30, 2.6/1.6/{free 24}/white, 4.2/0.4/h/gray!30, 4.6/2.4/{used 48}/accent!20, 7.0/0.4/h/gray!30, 7.4/1.4/{free 16}/white, 8.8/0.4/h/gray!30, 9.2/1.8/{used 32}/accent!20}
+    \node[blk,minimum width=\w cm,fill=\c,anchor=west] at (\x,0) {\t};
+\end{tikzpicture}
+
+\medskip
+\begin{itemize}\small
+  \item \textbf{First fit}: the first free block that fits (scan from the start). Fast to find; small leftovers pile up at the front.
+  \item \textbf{Next fit}: resume where the previous search stopped. Faster; CS:APP reports worse utilization than first fit.
+  \item \textbf{Best fit}: the smallest block that fits. Best utilization; an exhaustive search unless the free blocks are organized by size.
+  \item \textbf{Splitting}: if the chosen block is larger than needed, cut it and return the remainder as a new free block (if the remainder can be a valid block).
+  \item Request for 16 B of block above: first fit takes ``free 24'' and splits it (leaving 8); best fit takes ``free 16'' exactly.
+\end{itemize}
+\end{frame}
+
+\begin{frame}{Coalescing with boundary tags (CS:APP \S9.9.10--9.9.11)}
+\centering
+\begin{tikzpicture}[font=\tiny,b/.style={draw,minimum height=0.45cm,minimum width=1.2cm}]
+  \foreach \row/\l/\c/\r/\res in {0/A/{freed}/A/{no merge},1/A/{freed}/F/{merge with next},2/F/{freed}/A/{merge with previous},3/F/{freed}/F/{merge all three}} {
+    \node[anchor=east,font=\scriptsize] at (-0.3,-\row*0.6) {case \the\numexpr\row+1\relax};
+    \node[b,fill={\ifx\l A accent!20\else white\fi}] at (0.6,-\row*0.6) {\ifx\l A alloc\else free\fi};
+    \node[b,fill=warn!20] at (1.8,-\row*0.6) {\c};
+    \node[b,fill={\ifx\r A accent!20\else white\fi}] at (3.0,-\row*0.6) {\ifx\r A alloc\else free\fi};
+    \node[anchor=west,font=\scriptsize] at (3.8,-\row*0.6) {\res};
+  }
+\end{tikzpicture}
+
+\medskip
+\begin{itemize}\small
+  \item Freeing a block next to free neighbours must merge them, or the heap fills with small free blocks (false fragmentation).
+  \item The \emph{next} block is found from the header's size. The \emph{previous} block needs a \textbf{footer} (a copy of the header at the block end):
+        the previous block's footer sits just before this header. Then all four cases are $O(1)$.
+  \item Optimization: only free blocks need footers; an allocated block records ``previous is allocated'' in a spare header bit.
+\end{itemize}
+\end{frame}
+
+\begin{frame}{Explicit and segregated free lists (CS:APP \S9.9.13--9.9.14)}
+\begin{columns}[T]
+\begin{column}{0.5\textwidth}\small
+\textbf{Explicit list}: free blocks hold \emph{pred}/\emph{succ} pointers in their (unused) payload.
+\begin{itemize}
+  \item Search time $\propto$ free blocks, not all blocks.
+  \item Minimum block size grows: every block must be able to hold header $+$ pred $+$ succ $+$ footer when free.
+\end{itemize}
+\textbf{Segregated lists}: one free list per size class.
+\begin{itemize}
+  \item Search one class; with power-of-two classes and no splitting (``simple segregated storage'') allocate/free are $O(1)$.
+  \item First fit within a size class approximates best fit.
+\end{itemize}
+\end{column}
+\begin{column}{0.47\textwidth}
+\centering
+\begin{tikzpicture}[font=\tiny,c/.style={draw,minimum width=0.8cm,minimum height=0.4cm},arr/.style={-{Stealth}}]
+  \foreach \k/\l in {0/{16},1/{32},2/{64},3/{128}} {
+    \node[draw,fill=gray!15,minimum width=0.9cm] (s\k) at (0,-\k*0.7) {\l};
+  }
+  \node[c,fill=ok!20] (a0) at (1.5,0) {}; \node[c,fill=ok!20] (a1) at (2.7,0) {}; \node[c,fill=ok!20] (a2) at (3.9,0) {};
+  \draw[arr] (s0) -- (a0); \draw[arr] (a0) -- (a1); \draw[arr] (a1) -- (a2);
+  \node[c,fill=ok!20] (b0) at (1.5,-0.7) {}; \draw[arr] (s1) -- (b0);
+  \node[c,fill=ok!20] (c0) at (1.5,-1.4) {}; \node[c,fill=ok!20] (c1) at (2.7,-1.4) {};
+  \draw[arr] (s2) -- (c0); \draw[arr] (c0) -- (c1);
+  \node[font=\tiny] at (1.5,-2.1) {(empty)}; \draw[arr] (s3) -- (1.0,-2.1);
+\end{tikzpicture}
+
+\small \cs{ArrayPool<T>.Shared} is exactly this idea for arrays: buckets by power-of-two length.
+\end{column}
+\end{columns}
+\end{frame}
+
+\begin{frame}{Fragmentation, precisely}
+\begin{itemize}\small
+  \item \textbf{Internal}: per block, size $-$ payload. Sources: header/footer, alignment padding, minimum block size. Easy to compute: it depends only on past requests.
+  \item \textbf{External}: depends on the \emph{future} request pattern; measured, not computed. Sources: placement policy, no coalescing, objects that cannot move.
+  \item Example (CS:APP HW 9.15, worked example 5): requests of 4, 7, 19, 22 bytes get blocks of 8, 16, 24, 32: 28 of 80 bytes are overhead.
+\end{itemize}
+\begin{block}{Why a compacting GC changes the picture}
+\small A \cs{malloc} heap cannot move blocks, so it must fight external fragmentation with placement and coalescing on every call.
+The .NET GC \emph{compacts} (moves live objects together, Class 09), so the free space it hands out is one contiguous run: allocation becomes a bump.
+The large object heap is not compacted by default --- it behaves more like a free-list heap.
+\end{block}
+\end{frame}
+
+% =================================================================== .NET ALLOCATOR
 \begin{frame}{The .NET allocation context: a bump allocator per thread}
 \centering
 \begin{tikzpicture}[font=\scriptsize]
@@ -195,16 +523,105 @@ Allocation-free hot paths remove costs 2 and 3 from the loop, not just cost 1.
 \[
   p \gets \text{alloc\_ptr};\quad \text{alloc\_ptr} \gets p + \text{size}
 \]
-if $\text{alloc\_ptr} \le \text{alloc\_limit}$: write the method-table pointer, return $p$.
+if $\text{alloc\_ptr} \le \text{alloc\_limit}$: write the MT pointer at $p$, return $p$.
 \end{column}
 \begin{column}{0.48\textwidth}\small
-\textbf{Slow path}: the context is exhausted $\to$ grab a new chunk (the allocation quantum), possibly trigger a gen0 GC. Objects $\geq 85{,}000$ B go to the LOH instead (Class 09).
+\textbf{Slow path}: the context is exhausted $\to$ get a new zeroed chunk (the allocation quantum), possibly trigger a gen0 GC.
+Objects $\geq 85{,}000$ B go to the LOH instead (Class 09).
 \end{column}
 \end{columns}
-\keyidea{No search, no lock, memory pre-zeroed: \texttt{new} is cheap. The bill arrives later as GC work and as cache lines filled with short-lived garbage.}
+\keyidea{No search, no lock, memory pre-zeroed: \cs{new} is cheap. The bill arrives later as zeroing, cache lines filled with short-lived objects, and GC work.}
 \end{frame}
 
-% ---------------------------------------------------------------
+\begin{frame}[fragile]{The allocation in the machine code}
+\begin{columns}[T]
+\begin{column}{0.49\textwidth}
+\small \cs{static Point NewPoint() => new Point \{ X = 1, Y = 2 \};}
+\begin{lstlisting}[style=asm]
+  sub  rsp, 40
+  mov  rcx, 0x7FF7A3D1EA88    ; MT of Point
+  call CORINFO_HELP_NEWSFAST  ; bump-pointer helper
+  mov  rcx, 0x200000001       ; Y=2, X=1 in one qword
+  mov  qword ptr [rax+0x08], rcx
+  add  rsp, 40
+  ret
+\end{lstlisting}
+\small \cs{static int[] NewArr(int n) => new int[n];}
+\begin{lstlisting}[style=asm]
+  sub    rsp, 40
+  movsxd rdx, ecx
+  mov    rcx, 0x7FF7A3AD8D58  ; MT of int[]
+  call   CORINFO_HELP_NEWARR_1_VC
+\end{lstlisting}
+\end{column}
+\begin{column}{0.48\textwidth}\small
+\begin{itemize}
+  \item The JIT passes the MethodTable pointer; the helper does the bump (fast path) or falls into the GC (slow path).
+  \item The returned memory is already zero: the constructor only writes non-zero fields --- here both fields in one 8-byte store at \texttt{+0x08} (Class 07: fields start at offset 8).
+  \item Arrays use a separate helper that also takes the length.
+  \item The same \texttt{CORINFO\_HELP\_NEWSFAST} call appears when a value is boxed (Class 07).
+\end{itemize}
+\end{column}
+\end{columns}
+\src{\texttt{DOTNET\_JitDisasm}, .NET 10.0.1, x64, FullOpts; comments added.}
+\end{frame}
+
+\begin{frame}{Object sizes and the LOH threshold (measured)}
+\begin{columns}[T]
+\begin{column}{0.47\textwidth}\small
+Rules (64-bit): header 8 $+$ MT 8; arrays add an 8-byte length; a string stores a 4-byte length, UTF-16 chars and a 2-byte terminator;
+round up to 8, minimum 24.
+\[ \text{r8}(x) = \max(24, 8\lceil x/8\rceil) \]
+array of $n \times e$ B: $\text{r8}(24 + ne)$; string of $n$ chars: $\text{r8}(22 + 2n)$.
+
+\smallskip
+LOH: objects of $\ge 85{,}000$ B. \cs{byte[n]}: SOH iff $n \le 84{,}975$; \cs{long[n]}: iff $n \le 10{,}621$.
+\end{column}
+\begin{column}{0.5\textwidth}\footnotesize
+\begin{tabular}{@{}lrr@{}}
+\toprule
+allocation & rule & measured \\
+\midrule
+\cs{new object()} & 24 & 24 \\
+\cs{class \{ long A, B; \}} & 32 & 32 \\
+\cs{new byte[0]} / \cs{[1]} & 24 / 32 & 24 / 32 \\
+\cs{new byte[9]} & 40 & 40 \\
+\cs{new int[10]} & 64 & 64 \\
+\cs{new long[10]} & 104 & 104 \\
+10-char string & 48 & 48 \\
+\bottomrule
+\end{tabular}
+
+\smallskip
+\scriptsize \cs{GC.GetGeneration} right after allocation: 0 for \cs{byte[84975]}, \cs{long[10621]}; 2 for \cs{byte[84976]}, \cs{long[10622]}.
+\end{column}
+\end{columns}
+\src{list L08 Q9; \texttt{Listas/check/L08/AllocChecks}, .NET 10.0.1 x64.}
+\end{frame}
+
+\begin{frame}{The full cost of a managed allocation}
+\centering\footnotesize
+\begin{tabular}{@{}p{0.2\textwidth}p{0.32\textwidth}p{0.42\textwidth}@{}}
+\toprule
+Step & When & What it costs \\
+\midrule
+bump \texttt{alloc\_ptr} & at \cs{new} & a few instructions (helper call) \\
+zero the memory & when the context is refilled & bytes written: memory bandwidth, cache pollution \\
+first touch of new pages & when the GC commits / reuses & page faults, TLB misses \\
+initialize fields & at \cs{new} & stores into lines just brought in \\
+gen0 GC & every gen0 budget's worth of bytes & mark live objects, compact survivors \\
+promotion & if the object survives & copies, later gen1/gen2 work (Class 09) \\
+\bottomrule
+\end{tabular}
+
+\medskip
+\begin{itemize}\small
+  \item Only the first row is visible at the call site. A profiler attributes the rest to the GC, or to the code that happens to run next.
+  \item ``Allocation is cheap'' is true per call and false per byte: the cost scales with \emph{bytes allocated}, which is why \cs{[MemoryDiagnoser]} reports bytes.
+\end{itemize}
+\end{frame}
+
+% =================================================================== TOOLBOX
 \begin{frame}{The allocation-free toolbox}
 \small
 \begin{tabular}{@{}p{0.34\textwidth}p{0.30\textwidth}p{0.28\textwidth}@{}}
@@ -226,7 +643,6 @@ Find any of a set & \cs{SearchValues<T>} & built once, static \\
 Rule of thumb: \emph{stack for small and short, pool for large or long, heap only for what outlives the call.}
 \end{frame}
 
-% ---------------------------------------------------------------
 \begin{frame}[fragile]{\texttt{Span<T>}: a (reference, length) pair}
 \begin{columns}[T]
 \begin{column}{0.53\textwidth}
@@ -247,16 +663,42 @@ Span<byte> tmp = stackalloc byte[64];
 \end{column}
 \begin{column}{0.44\textwidth}\small
 \begin{itemize}
-  \item \cs{Span<T>} is a \cs{ref struct}: it may point into the stack, so the compiler keeps it \textbf{on the stack}.
-  \item It cannot be a field of a class, be boxed, be captured by a lambda, or live across \cs{await} / \cs{yield}.
-  \item Indexing is bounds-checked; the JIT removes the check in canonical loops (Class 04).
-  \item Need it on the heap or across \cs{await}? Use \cs{Memory<T>}.
+  \item One type for arrays, strings, \cs{stackalloc} memory and native memory: a managed pointer (\cs{ref T}) plus a length.
+  \item Slicing creates a new pair; nothing is copied or allocated.
+  \item Indexing is bounds-checked; the JIT removes the check in canonical loops (Classes 04 and 07).
+  \item Most BCL APIs since .NET Core 2.1 have span overloads: \cs{int.Parse}, \cs{TryFormat}, \cs{Stream.Read}, \cs{Encoding.GetBytes}.
 \end{itemize}
 \end{column}
 \end{columns}
 \end{frame}
 
-% ---------------------------------------------------------------
+\begin{frame}{Why \texttt{Span<T>} must stay on the stack (\texttt{ref struct})}
+\begin{columns}[T]
+\begin{column}{0.5\textwidth}
+\centering
+\begin{tikzpicture}[font=\scriptsize,arr/.style={-{Stealth},thick}]
+  \node[draw,fill=gray!10,minimum width=2.4cm,minimum height=2.4cm,anchor=north] (st) at (0,0) {};
+  \node[above] at (st.north) {stack frame};
+  \node[draw,fill=ok!20,minimum width=2.0cm] (buf) at (0,-0.5) {\cs{stackalloc} buf};
+  \node[draw,fill=accent!20,minimum width=2.0cm] (sp) at (0,-1.6) {\cs{Span}: ref, len};
+  \draw[arr] (sp.north) -- (buf.south);
+  \node[draw,fill=gray!10,minimum width=2.4cm,minimum height=1.2cm] (hp) at (3.2,-1.2) {};
+  \node[above] at (hp.north) {GC heap};
+  \node[draw,fill=warn!20,font=\tiny] (obj) at (3.2,-1.2) {object field?};
+  \draw[arr,warn,dashed] (obj.west) -- node[above,font=\tiny] {dangles} (buf.east);
+\end{tikzpicture}
+\end{column}
+\begin{column}{0.47\textwidth}\small
+\begin{itemize}
+  \item A span may point into the current stack frame. If it could be stored in a heap object, it would outlive the frame.
+  \item Hence \cs{ref struct}: no boxing, no field of a class, no capture by a lambda, no use across \cs{await} or \cs{yield}.
+  \item The GC still updates the span's \cs{ref} when it moves the array it points into (a managed pointer is reported to the GC).
+  \item Heap-storable counterpart: \cs{Memory<T>} (an object + index + length), converted to a span for synchronous work.
+\end{itemize}
+\end{column}
+\end{columns}
+\end{frame}
+
 \begin{frame}[fragile]{\texttt{stackalloc} with a pooled fallback}
 \begin{columns}[T]
 \begin{column}{0.6\textwidth}
@@ -283,8 +725,8 @@ static string FormatKey(int id, ReadOnlySpan<char> name)
 \end{column}
 \begin{column}{0.38\textwidth}\small
 \begin{itemize}
-  \item Only allocation: the result string.
-  \item \cs{stackalloc} size is a \textbf{constant} small bound; stack overflow kills the process (it cannot be caught).
+  \item Only allocation: the result. Measured: \cs{FormatKey(42, "ada")} allocates 40 B $=$ the 6-char string ($\text{r8}(22+12)$).
+  \item \cs{stackalloc} size is a \textbf{constant} small bound; a stack overflow kills the process (cannot be caught).
   \item Never \cs{stackalloc} inside a loop: the frame grows each iteration.
   \item The rented array may be \emph{longer} than asked: always slice.
 \end{itemize}
@@ -292,7 +734,37 @@ static string FormatKey(int id, ReadOnlySpan<char> name)
 \end{columns}
 \end{frame}
 
-% ---------------------------------------------------------------
+\begin{frame}[fragile]{\texttt{stackalloc} in the machine code: zeroing and the stack guard}
+\begin{columns}[T]
+\begin{column}{0.49\textwidth}
+\small \cs{Span<int> buf = stackalloc int[16];} (default)
+\begin{lstlisting}[style=asm]
+  mov     rax, 0x52D2FFEBCA7F
+  mov     qword ptr [rbp+0x08], rax ; GS cookie
+  test    dword ptr [rsp], esp      ; stack probe
+  sub     rsp, 64                   ; 16 ints
+  lea     rax, [rsp+0x20]
+  vxorps  ymm0, ymm0, ymm0
+  vmovdqu ymmword ptr [rax], ymm0      ; zero 32 B
+  vmovdqu ymmword ptr [rax+0x20], ymm0 ; zero 32 B
+  ...                                  ; the loops
+  cmp     qword ptr [rbp+0x08], r8
+  je      SHORT G_M000_IG07
+  call    CORINFO_HELP_FAIL_FAST       ; overrun
+\end{lstlisting}
+\end{column}
+\begin{column}{0.48\textwidth}\small
+\begin{itemize}
+  \item C\# guarantees \cs{stackalloc} memory starts zeroed: two 32-byte AVX stores here.
+  \item With \cs{[SkipLocalsInit]} on the method, the \texttt{vxorps}/\texttt{vmovdqu} lines disappear (code size 138 $\to$ 108 bytes in this probe). Only safe if you write before you read.
+  \item The cookie check catches a buffer overrun before \texttt{ret}: the process is terminated (fail fast), not an exception.
+  \item Allocation itself is a \texttt{sub rsp}: the cheapest allocator there is.
+\end{itemize}
+\end{column}
+\end{columns}
+\src{\texttt{DOTNET\_JitDisasm}, .NET 10.0.1, x64, FullOpts; excerpt, comments added.}
+\end{frame}
+
 \begin{frame}[fragile]{\texttt{ArrayPool<T>}: rent, slice, return}
 \begin{columns}[T]
 \begin{column}{0.55\textwidth}
@@ -313,16 +785,16 @@ finally
 \end{column}
 \begin{column}{0.42\textwidth}\small
 \begin{itemize}
-  \item \cs{Shared} keeps per-core / per-thread buckets by power-of-two size: rent and return are cheap and do not lock globally.
+  \item Buckets by power-of-two length (a segregated free list). Measured: \cs{Rent(1).Length} = 16, \cs{Rent(1000)} = 1024,
+        \cs{Rent(65536)} = 65536, \cs{Rent(100000)} = 131072.
   \item The array is \textbf{not zeroed}: it may hold a previous renter's data. Pass \cs{clearArray: true} if it held secrets.
-  \item Forgetting \cs{Return} is not a leak --- the GC collects it --- but you lose the benefit.
+  \item Forgetting \cs{Return} is not a leak, but you lose the benefit.
 \end{itemize}
 \end{column}
 \end{columns}
-\pitfall{Use after return: another renter now owns that array. This bug corrupts data silently and only under load. Keep rent/return in one method with \texttt{try/finally}.}
+\pitfall{Use after return: another renter now owns that array --- silent corruption under load. Keep rent/return in one method with \texttt{try/finally}.}
 \end{frame}
 
-% ---------------------------------------------------------------
 \begin{frame}[fragile]{Across \texttt{await}: \texttt{Memory<T>} and \texttt{MemoryPool<T>}}
 \begin{lstlisting}
 static async Task<long> CountLinesAsync(Stream stream)
@@ -343,30 +815,254 @@ static async Task<long> CountLinesAsync(Stream stream)
 \end{itemize}
 \end{frame}
 
-% ---------------------------------------------------------------
-\begin{frame}[fragile]{Worked example: a log-line parser (baseline)}
-Input lines like \cs{2026-12-11T10:15:02Z,GET,/api/items,200,1532}. Task: total bytes (field 4) of responses with status 200.
+\begin{frame}[fragile]{Strings and bytes without garbage}
 \begin{lstlisting}
-static long TotalBytesBaseline(string[] lines)
+// 1. Build a string in place: one allocation, exact length.
+string hex = string.Create(data.Length * 2, data, static (dst, src) =>
 {
-    long total = 0;
-    foreach (string line in lines)
-    {
-        string[] f = line.Split(',');   // 1 array + 5 strings per line
-        if (int.Parse(f[3]) == 200)
-            total += long.Parse(f[4]);
-    }
-    return total;
-}
+    for (int i = 0; i < src.Length; i++)
+        src[i].TryFormat(dst.Slice(i * 2, 2), out _, "x2");
+});                                   // {0xde,0xad,0xbe,0xef} -> "deadbeef"
+
+// 2. UTF-8 literal: a ReadOnlySpan<byte> over static data.
+if (request.StartsWith("GET "u8)) HandleGet(request[4..]);
+
+// 3. Set search, vectorized by the runtime, built once.
+static readonly SearchValues<char> Separators = SearchValues.Create(",;|\t");
+int cut = line.AsSpan().IndexOfAny(Separators);
 \end{lstlisting}
+\small (The BCL already has \cs{Convert.ToHexString}; example 1 shows the pattern for your own formats.) Prefer \cs{static} lambdas: a capturing lambda allocates a closure.
+\end{frame}
+
+\begin{frame}{Hidden allocations: a catalogue}
+\centering\footnotesize
+\begin{tabular}{@{}p{0.45\textwidth}p{0.5\textwidth}@{}}
+\toprule
+Construct & Allocation \\
+\midrule
+lambda capturing a local or \cs{this} & closure object $+$ delegate \\
+value type to \cs{object} / non-generic interface & box (Class 07) \\
+\cs{params T[]} call & the array (C\# 13 \cs{params ReadOnlySpan<T>} overloads avoid it) \\
+LINQ over a collection & enumerator, delegates, result buffers \\
+\cs{ToArray()}, \cs{ToList()}, \cs{Substring}, \cs{Split} & the copies \\
+string \cs{+} in a loop & a new string per iteration \\
+\cs{async} method that awaits an incomplete task & state machine box (and the \cs{Task}) \\
+\cs{foreach} over an interface (\cs{IEnumerable<T>}) & boxed struct enumerator \\
+\bottomrule
+\end{tabular}
+
+\medskip
+\small None of them contains the word \cs{new}. Detect them with the allocation counter, never by eye.
+\end{frame}
+
+% =================================================================== WORKED EXAMPLES
+\begin{frame}{Worked example 1 (CS:APP HW 9.11; list L08 Q3): problem}
+\small \textbf{Source:} CS:APP 3e, Ch.~9, Homework Problems 9.11 and 9.13, pp.~912--915 (no answer in the book; the 2nd-ed.\ Instructor's Manual has the same problems).
+
+\medskip
+Small memory system of \S9.6.4: byte-addressable, 1-byte accesses, $n = 14$, $m = 12$, $P = 64$;
+TLB 4-way, 16 entries (4 sets); L1 d-cache physically addressed, direct mapped, 4-byte lines, 16 sets.
+For \texttt{0x027c} (9.11) and \texttt{0x0040} (9.13): TLB entry, PA, cache byte; TLB miss? page fault? cache miss?
+
+\medskip
+\begin{columns}[T]
+\begin{column}{0.5\textwidth}\scriptsize
+Fig.~9.20 entries needed (hex):\\
+TLB set 1: (tag 03, PPN 2D, v 1), (02, --, 0), (04, --, 0), (0A, --, 0).\\
+PTE 01: invalid. PTE 09: PPN 17, valid.\\
+Cache set F: tag 14, valid 0.
+\end{column}
+\begin{column}{0.47\textwidth}\scriptsize
+Fields: VPN = bits 13--6, VPO = 5--0; TLBI = VPN bits 1--0, TLBT = VPN bits 7--2;
+CO = PA bits 1--0, CI = 5--2, CT = 11--6.
+\end{column}
+\end{columns}
+\end{frame}
+
+\begin{frame}{Worked example 1: steps}
+\begin{columns}[T]
+\begin{column}{0.55\textwidth}\small
+\textbf{9.11, VA = 0x027c}
+\begin{enumerate}
+  \item Bits: \texttt{00 0010 0111 1100}. VPN $=$ \texttt{0x09}, VPO $=$ \texttt{0x3c}.
+  \item TLBI $= 9 \bmod 4 = 1$, TLBT $= 9 \gg 2 = $ \texttt{0x02}. Set 1 has tag 02 but \emph{invalid}: \textbf{TLB miss}.
+  \item PTE 09: PPN \texttt{0x17}, valid: no page fault.
+  \item PA $= \texttt{0x17}\cdot 64 + \texttt{0x3c} = \texttt{0x5fc}$.
+  \item CO $=0$, CI $=$ \texttt{0xf}, CT $=$ \texttt{0x17}. Set F invalid: \textbf{cache miss}, byte ``---''.
+\end{enumerate}
+\end{column}
+\begin{column}{0.42\textwidth}\small
+\textbf{9.13, VA = 0x0040}
+\begin{enumerate}
+  \item Bits: \texttt{00 0000 0100 0000}. VPN $=$ \texttt{0x01}, VPO $= 0$.
+  \item TLBI $=1$, TLBT $=0$: no tag 00 in set 1: \textbf{TLB miss}.
+  \item PTE 01 invalid: \textbf{page fault}; PPN ``---'', the rest stays blank.
+\end{enumerate}
+\medskip
+\textbf{Method check:} the same procedure reproduces the book's own example (\texttt{0x03d4} $\to$ PA \texttt{0x354}, byte \texttt{0x36}).
+\end{column}
+\end{columns}
+\end{frame}
+
+\begin{frame}{Worked example 1: answer and interpretation}
+\centering\small
+\begin{tabular}{lcc}
+\toprule
+ & 9.11 (\texttt{0x027c}) & 9.13 (\texttt{0x0040})\\
+\midrule
+VPN / TLBI / TLBT & \texttt{0x09} / \texttt{0x1} / \texttt{0x02} & \texttt{0x01} / \texttt{0x1} / \texttt{0x00}\\
+TLB hit? / page fault? / PPN & N / N / \texttt{0x17} & N / Y / ---\\
+PA & \texttt{0x5fc} & (blank)\\
+CO / CI / CT & \texttt{0x0} / \texttt{0xf} / \texttt{0x17} & (blank)\\
+cache hit? / byte & N / --- & (blank)\\
+\bottomrule
+\end{tabular}
+
+\medskip
 \begin{itemize}\small
-  \item Per line: one \cs{string[]} plus one string per field, all dead a few instructions later.
-  \item Predict the bytes per line from the field lengths (string header + 2 B per char), then check with \cs{[MemoryDiagnoser]}.
+  \item Agrees with the CS:APP 2nd-ed.\ Instructor's Solution Manual (Problems 9.11, 9.13).
+  \item \textbf{Interpretation:} a TLB entry with the right tag but valid $=0$ is a miss; the page table, not the TLB, decides about faults.
+        The cache is indexed with PA bits 5--2, which equal VA bits 5--2: the VIPT trick of the earlier frame in miniature.
 \end{itemize}
 \end{frame}
 
-% ---------------------------------------------------------------
-\begin{frame}[fragile]{Worked example: the span version}
+\begin{frame}[fragile]{Worked example 2 (MOS 4e Problem 3.11; list L08 Q4): problem and method}
+\small \textbf{Source:} Tanenbaum \& Bos, \emph{Modern Operating Systems} 4e, Ch.~3, Problem 11, p.~255 (3rd-ed.\ manual: Problem 7).
+\begin{lstlisting}[language=C]
+int X[N];
+int step = M; /* M is some predefined constant */
+for (int i = 0; i < N; i += step) X[i] = X[i] + 1;
+\end{lstlisting}
+\begin{enumerate}[(a)]\small
+  \item With a 4-KB page size and a 64-entry TLB, what values of M and N cause a TLB miss for every execution of the inner loop?
+  \item Would the answer differ if the loop were repeated many times?
+\end{enumerate}
+\textbf{Method:} a 4-KB page holds $1024$ \cs{int}s. Consecutive accesses are $4M$ bytes apart; count distinct pages per pass and compare with
+64 entries (TLB idealized as fully associative, LRU).
+\end{frame}
+
+\begin{frame}{Worked example 2: steps and answer}
+\begin{enumerate}\small
+  \item \textbf{(a)} Two accesses can share a page only if $4M < 4096$, i.e.\ $M < 1024$. With $M \ge 1024$ every iteration touches a new page:
+        one pass misses on every access, whatever $N$ is.
+  \item \textbf{(b)} Repeated passes: if one pass touches $\lceil N/M\rceil \le 64$ pages, they stay in the TLB and later passes hit.
+        Every access misses only if LRU always evicts the page needed next: $\lceil N/M\rceil \ge 65 \iff N > 64M$.
+  \item Smallest stride $M = 1024$: $N > 65{,}536$ ints, i.e.\ \cs{X} larger than $64 \times 4\,\text{KB} = 256$ KB $=$ the TLB reach.
+\end{enumerate}
+\alertblock{Manual correction}
+\small The 3rd-ed.\ manual's ``$M$ at least 4,096'' is the page size in \emph{bytes}; in \cs{int} elements the minimum stride is 1,024 (4,096 also works). Its (b),
+``$X$ should exceed 256 KB'', agrees.
+\endalertblock
+\small\textbf{Interpretation:} the TLB is a cache with 4-KB lines; the stride and working-set rules of Class 06 apply unchanged.
+\end{frame}
+
+\begin{frame}{Worked example 3 (list L08 Q8): TLB reach with large pages}
+\small \textbf{Origin:} original exercise of list L08 on TLB reach (\texttt{rules/08} self-check question 1).
+A core has a 64-entry L1 DTLB and a 1,536-entry STLB holding 4-KiB and 2-MiB translations alike; the program works on a 4-GiB array of \cs{double}.
+\begin{enumerate}\small
+  \item \textbf{Reach:} L1 $64 \times 4$ KiB $= 256$ KiB; STLB $1536 \times 4$ KiB $= 6$ MiB; with 2-MiB pages $1536 \times 2$ MiB $= 3$ GiB.
+  \item \textbf{Streaming once:} $4\,\text{GiB}/4\,\text{KiB} = 1{,}048{,}576$ pages vs.\ 2048 pages: one STLB miss per $4096/8 = 512$ doubles vs.\ per 262{,}144.
+  \item \textbf{Uniform random reads:} hit probability $\approx$ reach / data: $6\,\text{MiB}/4\,\text{GiB} \approx 0.15\%$ vs.\ $3/4 = 75\%$.
+  \item \textbf{4 MiB in a 12-MiB L3:} exceeds the 256 KiB L1 DTLB reach, so random accesses still walk --- but the PTEs are cached data, so the walk is a few cache hits, not 4 DRAM reads.
+\end{enumerate}
+\small\textbf{Interpretation:} large pages matter for big random-access data (hash tables, graphs); the .NET GC can use them (\texttt{GCLargePages}, Class 09).
+\end{frame}
+
+\begin{frame}{Worked example 4 (MOS 4e Problem 3.16; list L08 Q5)}
+\small \textbf{Source:} MOS 4e, Ch.~3, Problem 16, p.~255 (no answer on disk).
+TLB: 1024 entries, 1 clock cycle (1 ns). A page table entry is found in 100 ns. Average page replacement time 6 ms.
+99\% of references are handled by the TLB, 0.01\% lead to a page fault. Effective address-translation time?
+
+\medskip
+\textbf{Method:} Proposition 3 with $t_{\text{TLB}} = 1$, $t_{\text{walk}} = 100$, $t_{\text{fault}} = 6\times 10^6$ ns; $h = 0.99$, $f = 10^{-4}$.
+\[
+  \bar t = 0.99(1) + 0.0099(1 + 100) + 0.0001(1 + 100 + 6\times10^{6}) = 0.99 + 0.9999 + 600.0101 \approx \mathbf{602\ ns}.
+\]
+\begin{itemize}\small
+  \item Charging each case only its own cost: $0.99 + 0.99 + 600 = 601.98$ ns --- the same to three digits.
+  \item \textbf{Interpretation:} one fault in $10^4$ references costs 300 times all the TLB hits together. Reserved-but-untouched memory is harmless;
+        touched memory that must be paged in from disk is not.
+\end{itemize}
+\end{frame}
+
+\begin{frame}{Worked example 5 (CS:APP HW 9.15; list L08 Q6): block sizes and headers}
+\small \textbf{Source:} CS:APP 3e, Ch.~9, Homework Problem 9.15, p.~915 (no answer in the book).
+Implicit free list, double-word alignment, block format of Fig.~9.35 (4-byte header, size in bits 31--3, allocated bit 0); sizes rounded up to a multiple of 8.
+Block size and header for \cs{malloc(4)}, \cs{malloc(7)}, \cs{malloc(19)}, \cs{malloc(22)}?
+
+\medskip
+\begin{columns}[T]
+\begin{column}{0.5\textwidth}\small
+\textbf{Method:} block $= \lceil (r + 4)/8 \rceil \cdot 8$; header $=$ size \texttt{|} 1.
+\begin{itemize}
+  \item $4+4 = 8 \to 8$; $7+4 = 11 \to 16$;
+  \item $19+4 = 23 \to 24$; $22+4 = 26 \to 32$.
+\end{itemize}
+\end{column}
+\begin{column}{0.47\textwidth}\small
+\begin{tabular}{lcc}
+\toprule
+request & block & header \\
+\midrule
+\cs{malloc(4)} & 8 & \texttt{0x9} \\
+\cs{malloc(7)} & 16 & \texttt{0x11} \\
+\cs{malloc(19)} & 24 & \texttt{0x19} \\
+\cs{malloc(22)} & 32 & \texttt{0x21} \\
+\bottomrule
+\end{tabular}
+\end{column}
+\end{columns}
+\medskip
+\small\textbf{Interpretation:} internal fragmentation $4+9+5+10 = 28$ of 80 bytes. The .NET equivalent: 24-byte minimum and 8-byte rounding (\cs{new byte[1]} is 32 B).
+\end{frame}
+
+\begin{frame}{Worked example 6 (CS:APP HW 9.16; list L08 Q7): minimum block size}
+\small \textbf{Source:} CS:APP 3e, Ch.~9, Homework Problem 9.16, p.~915. Explicit free list, 4-byte pred and succ pointers in each free block, zero-size payloads
+not allowed, headers and footers in 4-byte words. Minimum block size for single/double-word alignment, with and without footers in allocated blocks
+(free blocks always have header and footer)?
+
+\begin{enumerate}\small
+  \item Any block may become free: header 4 $+$ pred 4 $+$ succ 4 $+$ footer 4 $= 16$ B (the pointers reuse the free block's payload area).
+  \item Smallest allocated block (payload $\ge 1$): single word, hdr+ftr $4+4+1 \to 12$; single word, hdr only $\to 8$; double word, hdr+ftr $\to 16$; double word, hdr only $\to 8$.
+  \item Minimum $= \max(\text{allocated minimum}, 16)$ rounded to the alignment: \textbf{16 B in all four rows}.
+\end{enumerate}
+\alertblock{Manual correction}
+\small The 2nd-ed.\ manual lists 20 and 24 B for the header-and-footer rows; that would follow only if pred/succ coexisted with a payload, but a free block has none (CS:APP Fig.~9.48).
+\endalertblock
+\end{frame}
+
+\begin{frame}[fragile]{Worked example 7 (list L08 Q11): predict the parser's bytes}
+\small \textbf{Origin:} original exercise of list L08; here applied to the log line of Motivation 3.
+\begin{lstlisting}
+string[] f = "2026-12-11T10:15:02Z,GET,/api/items,200,1532".Split(',');
+\end{lstlisting}
+\begin{columns}[T]
+\begin{column}{0.5\textwidth}\small
+\textbf{Method:} size rules: \cs{string[5]} $= 24 + 5 \cdot 8 = 64$; string of $n$ chars $= \text{r8}(22+2n)$.
+\begin{tabular}{lrr}
+\toprule
+field & chars & bytes \\
+\midrule
+timestamp & 20 & 64 \\
+\texttt{GET} & 3 & 32 \\
+\texttt{/api/items} & 10 & 48 \\
+\texttt{200} & 3 & 32 \\
+\texttt{1532} & 4 & 32 \\
+\bottomrule
+\end{tabular}
+\end{column}
+\begin{column}{0.47\textwidth}\small
+\begin{itemize}
+  \item Total per line: $64 + 64 + 32 + 48 + 32 + 32 = $ \textbf{272 B}; \cs{int.Parse}/\cs{long.Parse} allocate nothing.
+  \item The second line (\texttt{POST}, \texttt{201}, \texttt{88}) also gives 272 B.
+  \item Measured: \textbf{544 B} per call over the two lines --- exactly the prediction.
+  \item List L08 Q11 does the same for \texttt{" 12, -7,300 ,4,  5"} with \cs{Trim}: 336 B predicted and measured.
+\end{itemize}
+\end{column}
+\end{columns}
+\end{frame}
+
+\begin{frame}[fragile]{Worked example 7, continued: the span version}
 \begin{columns}[T]
 \begin{column}{0.56\textwidth}
 \begin{lstlisting}
@@ -387,103 +1083,283 @@ static long TotalBytesSpan(string[] lines)
 \end{column}
 \begin{column}{0.41\textwidth}\footnotesize
 \begin{itemize}
-  \item \cs{MemoryExtensions.Split} (.NET 8) writes field \emph{ranges}; the fields are never copied.
+  \item \cs{MemoryExtensions.Split} (.NET 8) writes field \emph{ranges} into a stack buffer; the fields are never copied.
   \item Span overloads of \cs{int.Parse} parse in place.
-  \item Expected: 0 B per line in the loop. The input strings still exist --- the lab removes them too by parsing UTF-8 bytes from a pooled buffer.
+  \item Measured: \textbf{0 B} per call, same result (1532).
   \item .NET 9+ also has an enumerator: \cs{foreach (Range r in s.Split(','))}.
+  \item The input strings still exist; the lab removes them too by parsing UTF-8 bytes from a pooled buffer.
 \end{itemize}
 \end{column}
 \end{columns}
 \medskip
-\small Same algorithm, same branches: only the memory traffic changed, so the speedup you measure is the cost of allocation and GC.
+\small Same algorithm, same branches: only the memory traffic changed, so the time difference measures allocation $+$ GC (next frames).
 \end{frame}
 
-% ---------------------------------------------------------------
-\begin{frame}[fragile]{Strings and bytes without garbage}
+\begin{frame}[fragile]{Worked example 8 (list L08 Q10): the \texttt{ArrayPool} length bug}
+\small \textbf{Origin:} original exercise of list L08 (\texttt{rules/08} self-check question 5).
 \begin{lstlisting}
-// 1. Build a string in place: one allocation, exact length.
-string hex = string.Create(data.Length * 2, data, static (dst, src) =>
-{
-    for (int i = 0; i < src.Length; i++)
-        src[i].TryFormat(dst.Slice(i * 2, 2), out _, "x2");
-});
-
-// 2. UTF-8 literal: a ReadOnlySpan<byte> over static data.
-if (request.StartsWith("GET "u8)) HandleGet(request[4..]);
-
-// 3. Set search, vectorized by the runtime, built once.
-static readonly SearchValues<char> Separators = SearchValues.Create(",;|\t");
-int cut = line.AsSpan().IndexOfAny(Separators);
+byte[] first = ArrayPool<byte>.Shared.Rent(1000);
+first.AsSpan().Fill(0xFF);                 // a previous renter leaves data behind
+ArrayPool<byte>.Shared.Return(first);
+byte[] buf = ArrayPool<byte>.Shared.Rent(1000);
+for (int i = 0; i < 1000; i++) buf[i] = 1;  // the caller writes exactly 1000 bytes
+int sum = 0;
+foreach (byte b in buf) sum += b;          // (*)
 \end{lstlisting}
-\small (The BCL already has \cs{Convert.ToHexString}; example 1 shows the pattern for your own formats.) Prefer \cs{static} lambdas: a capturing lambda allocates a closure.
-\end{frame}
-
-% ---------------------------------------------------------------
-\begin{frame}{Pitfalls}
 \begin{itemize}\small
-  \item \textbf{Hidden allocations}: closures, boxing (\cs{object}, non-generic interfaces), \cs{params} arrays, LINQ iterators, \cs{ToArray()}/\cs{ToList()}, string concatenation in loops, \cs{async} state machines that do not complete synchronously.
-  \item \textbf{Large \cs{stackalloc}} or one in a loop: stack overflow is fatal. Cap it and fall back to the pool.
-  \item \textbf{Use-after-return} of pooled arrays, or returning the same array twice.
-  \item \textbf{Assuming a rented array has the requested length}: it can be longer --- slice by the count you used.
-  \item \textbf{Pooling tiny, short-lived objects}: the pool bookkeeping can cost more than gen0 allocation. Measure before pooling.
-  \item \textbf{Reading the wrong memory number}: virtual size vs committed vs working set.
+  \item \textbf{Steps:} power-of-two buckets $\Rightarrow$ \cs{buf.Length} $= 1024$; same thread gets the same array back;
+        (*) reads 1000 ones $+$ 24 stale \texttt{0xFF}: $1000 + 24 \cdot 255 = $ \textbf{7120}, not 1000.
+  \item \textbf{Fix:} \cs{foreach (byte b in buf.AsSpan(0, 1000))}; rent/use/return in \cs{try/finally}.
+  \item Measured: \cs{Rent(1000).Length} $= 1024$, same array: True, sums 7120 and 1000.
+  \item \textbf{Same family, also silent:} double return, use after return, assuming a rented array is zeroed.
 \end{itemize}
-\pitfall{Zero bytes allocated is a means, not the goal. Keep a change only if the benchmark ratio (time and bytes) improves against the baseline on your machine.}
 \end{frame}
 
-% ---------------------------------------------------------------
-\begin{frame}{Lab brief}
-\labbox{\small \textbf{Folder:} \cs{Labs/lab-08-virtual-memory-allocation/}
+% =================================================================== EMPIRICAL
+\begin{frame}[fragile]{Empirical side 1: measuring bytes with BenchmarkDotNet}
+\begin{lstlisting}
+[MemoryDiagnoser]
+public class LogParse
+{
+    string[] lines = null!;
+    [GlobalSetup] public void Setup()
+    {   /* 100,000 synthetic lines, fixed seed */
+        if (SplitParse() != SpanParse()) throw new Exception("mismatch");   // same answer
+    }
+    [Benchmark(Baseline = true)] public long SplitParse() { ... }
+    [Benchmark]                  public long SpanParse()  { ... }
+}
+\end{lstlisting}
+\begin{itemize}\small
+  \item \textbf{Allocated}: bytes per operation, from the runtime's allocation counter --- deterministic, unlike time.
+  \item \textbf{Gen0/Gen1/Gen2}: collections per 1000 operations; \textbf{Alloc Ratio}: bytes vs.\ the baseline.
+  \item Check equality of results in setup: an allocation-free version that computes something else is not an optimization.
+\end{itemize}
+\end{frame}
 
-\textbf{Task:} log-line parser. Baseline: \cs{string.Split} + \cs{int.Parse(string)}. Improved: \cs{ReadOnlySpan<char>} + \cs{MemoryExtensions.Split} + pooled buffers (then UTF-8 bytes straight from a pooled read buffer).
+\begin{frame}{Empirical side 2: results on this machine}
+\small BenchmarkDotNet 0.15.8, .NET 10.0.1, Intel Core i7-9750H, Windows 11, default job; 100{,}000 lines per operation.
+Machine shared with other jobs during the run: treat the times as one run; the byte counts are deterministic.
+\medskip
 
-\textbf{Measure:} BenchmarkDotNet, Release, .NET 10, \cs{[MemoryDiagnoser]}; baseline method in the same run. Record the CPU model.
+\centering
+\begin{tabular}{lccccc}
+\toprule
+Method & Mean & Ratio & Gen0 & Allocated & Alloc Ratio \\
+\midrule
+\cs{SplitParse} (baseline) & 30.95 ms & 1.00 & 4437.5 & 27{,}918{,}976 B & 1.00 \\
+\cs{SpanParse} & 19.76 ms & 0.64 & 0 & 0 B & 0.00 \\
+\bottomrule
+\end{tabular}
 
-\textbf{Target:} $\geq 90\%$ fewer bytes allocated per line and $\geq 2\times$ throughput vs.\ the baseline (ratios, not absolute times).}
 \medskip
 \begin{itemize}\small
-  \item Before running, write down your prediction of bytes per line for the baseline. Compare.
-  \item Optional: watch page faults / working set while parsing a large file (Task Manager, \cs{/usr/bin/time -v}) to see first-touch cost.
+  \item Baseline: 279 B per line on average (the lines have varying field lengths; worked example 7 predicts 272 B for the motivating line) and 4.4 gen0 GCs per operation. Span version: 0 B, $1.57\times$ faster (Ratio 0.64, RatioSD 0.04). Error 0.61 / 0.39 ms.
+  \item Lab target: Alloc Ratio $\le 0.10$ and Ratio $\le 0.5$.
+\end{itemize}
+\src{\texttt{.course-build/work/deck2-cs-d/bench}, full log \texttt{bdn.log}.}
+\end{frame}
+
+\begin{frame}{Empirical side 3: statistics for allocation-heavy benchmarks}
+\begin{itemize}\small
+  \item A gen0 GC runs every few MB allocated; an iteration that contains one is slower. With many invocations per iteration the GC cost is
+        \emph{amortized} into the mean --- which is the honest cost of allocating.
+  \item Watch the spread: \textbf{Error} (half of the 99.9\% confidence interval) and \textbf{StdDev}; a bimodal histogram warning means two regimes (with/without GC, or a tier change).
+  \item Compare \textbf{ratios in one run}; repeat the run; report CPU, OS, runtime, GC mode (workstation/server, concurrent) --- GC settings change the cost of allocation.
+  \item Bytes are the robust signal; time is the noisy one. Optimize bytes first, then confirm time.
+\end{itemize}
+\pitfall{A micro-benchmark that allocates little in total may never trigger a GC inside the measurement: the allocating version then looks free. Give it enough work (here $10^5$ lines per operation).}
+\end{frame}
+
+\begin{frame}{Empirical side 4: memory numbers, page faults and TLB counters}
+\begin{columns}[T]
+\begin{column}{0.5\textwidth}\small
+\textbf{Which memory number?}
+\begin{itemize}
+  \item \cs{Environment.WorkingSet}: resident pages (used in Motivation 2).
+  \item Private bytes / commit size (Task Manager ``Commit size''): committed memory.
+  \item \cs{GC.GetGCMemoryInfo()}: heap size, fragmentation, committed by the GC.
+  \item \texttt{dotnet-counters monitor System.Runtime}: allocation rate, heap size, gen0 counts, live.
+\end{itemize}
+\end{column}
+\begin{column}{0.47\textwidth}\small
+\textbf{Mechanism counters}
+\begin{itemize}
+  \item Page faults: \texttt{perf stat -e} \texttt{minor-faults,}\allowbreak\texttt{major-faults} (Linux); Performance Monitor ``Page Faults/sec'' (Windows).
+  \item TLB: \texttt{perf stat -e dTLB-load-misses}; Intel VTune memory-access analysis.
+  \item Allocation sites: Visual Studio \emph{.NET Object Allocation Tracking}, PerfView GC heap alloc stacks, \texttt{dotnet-trace}.
+\end{itemize}
+\end{column}
+\end{columns}
+\keyidea{Each claim has a counter: faults for first touch, dTLB misses for reach, allocated bytes for the parser.}
+\end{frame}
+
+\begin{frame}{Empirical side 5: threats to validity}
+\begin{itemize}\small
+  \item \textbf{Warm vs.\ cold memory}: the first run after allocation pays page faults and zeroing; BenchmarkDotNet's warmup hides it --- decide which one you want to measure.
+  \item \textbf{Pool warm-up}: the first \cs{Rent} allocates; measure after one call (list L08 Q11: 0 B after warm-up).
+  \item \textbf{Escape analysis}: since .NET 10 the JIT can stack-allocate objects that do not escape; a test that drops its result can show 0 B for code that allocates in real use.
+  \item \textbf{Input realism}: line lengths, field counts, and how many lines match change both bytes and branches.
+  \item \textbf{OS effects}: large pages, memory compression, other processes competing for RAM change fault counts and timings.
 \end{itemize}
 \end{frame}
 
-% ---------------------------------------------------------------
+% =================================================================== PITFALLS
+\begin{frame}{Pitfalls 1: hidden and unbounded}
+\begin{itemize}
+  \item \textbf{Hidden allocations}: closures, boxing, \cs{params} arrays, LINQ, \cs{ToArray()}/\cs{ToList()}, string concatenation in loops, \cs{async} state machines that do not complete synchronously.
+  \item \textbf{Large \cs{stackalloc}} or one in a loop: stack overflow is fatal (1 MB default main-thread stack on Windows). Cap it and fall back to the pool.
+  \item \textbf{\cs{stackalloc} sized by untrusted input}: a remote crash. Always a constant bound.
+  \item \textbf{Converting spans to arrays} (\cs{ToArray()}) to satisfy an API: look for the span overload first.
+\end{itemize}
+\end{frame}
+
+\begin{frame}{Pitfalls 2: pools}
+\begin{itemize}
+  \item \textbf{Use-after-return} of pooled arrays, or returning the same array twice: silent corruption under load.
+  \item \textbf{Assuming a rented array has the requested length}: it can be longer --- slice by the count you used.
+  \item \textbf{Assuming a rented array is zeroed}: it holds the previous renter's data.
+  \item \textbf{Pooling tiny, short-lived objects}: pool bookkeeping (and synchronization) can cost more than a gen0 bump. Measure before pooling.
+  \item \textbf{Renting a LOH-sized buffer per request without returning it}: back to gen2 churn.
+\end{itemize}
+\end{frame}
+
+\begin{frame}{Pitfalls 3: reading memory and results}
+\begin{itemize}
+  \item \textbf{Reading the wrong memory number}: virtual size (huge, normal) vs.\ committed vs.\ working set.
+  \item \textbf{``0 B allocated'' read as ``no memory cost''}: stack buffers and pooled arrays still occupy cache lines and pages, and pooled arrays live forever (gen2).
+  \item \textbf{Believing the page table is free}: random access over a big heap pays TLB misses even when the data is cached.
+  \item \textbf{Optimizing bytes without timing}: a version with 0 B and more instructions can be slower; keep a change only if the time ratio also improves.
+\end{itemize}
+\pitfall{Zero bytes allocated is a means, not the goal. Keep a change only if the benchmark ratios (time and bytes) improve against the baseline on your machine.}
+\end{frame}
+
+% =================================================================== IN-CLASS EXERCISES
+\begin{frame}{In-class exercise 1: page tables}
+\small A machine has 39-bit virtual addresses, 4-KiB pages and 8-byte PTEs, with every table filling one page.
+(a) How many levels? (b) How large would a single-level table be?
+\pause
+\begin{block}{Answer}
+(a) $4096/8 = 512$ entries $\Rightarrow$ 9 bits per level; VPN $= 39 - 12 = 27$ bits $= 3 \times 9$: \textbf{3 levels} (Proposition 2).\\
+(b) $2^{27}$ PTEs $\times$ 8 B $= 2^{30}$ B $=$ \textbf{1 GiB} per process (Proposition 1).
+\end{block}
+\end{frame}
+
+\begin{frame}{In-class exercise 2: TLB reach}
+\small Using the Core i7 numbers of CS:APP Fig.~9.21 (L1 d-TLB 64 entries, L2 TLB 512 entries, 4-KiB pages):
+(a) the reach of each level; (b) a hash table of 64 MiB is probed at random. Roughly what fraction of probes find their translation in the L2 TLB?
+\pause
+\begin{block}{Answer}
+(a) $64 \times 4$ KiB $= 256$ KiB; $512 \times 4$ KiB $= 2$ MiB.\\
+(b) $\approx 2/64 \approx 3\%$: almost every probe walks the page table. With 2-MiB pages the L2 reach would be $512 \times 2$ MiB $= 1$ GiB (if those entries can hold large pages --- check the core).
+\end{block}
+\end{frame}
+
+\begin{frame}{In-class exercise 3: sizes and the LOH}
+\small Bytes allocated by: (a) \cs{new char[100]}; (b) a 100-char \cs{string}; (c) \cs{new double[10\,000]}; (d) \cs{new double[11\,000]} --- and which of (c), (d) lands on the LOH?
+\pause
+\begin{block}{Answer}
+(a) $\text{r8}(24 + 200) = 224$. (b) $\text{r8}(22 + 200) = 224$.
+(c) $24 + 80{,}000 = 80{,}024$: SOH. (d) $24 + 88{,}000 = 88{,}024 \ge 85{,}000$: \textbf{LOH}.
+Check them as in list L08 Q9: $\Delta$ allocated bytes and \cs{GC.GetGeneration} right after allocation.
+\end{block}
+\end{frame}
+
+\begin{frame}{In-class exercise 4: where does the buffer come from?}
+\small Choose \cs{stackalloc}, \cs{ArrayPool<T>}, \cs{new} or \cs{Memory<T>} + \cs{MemoryPool<T>}, and justify:
+\begin{enumerate}\small
+  \item a 64-char scratch buffer to format a number;
+  \item a 1 MB buffer for a synchronous file copy;
+  \item a 16 KB buffer used across \cs{await stream.ReadAsync};
+  \item a lookup table built once at startup and read forever.
+\end{enumerate}
+\pause
+\begin{block}{Answer}
+(1) \cs{stackalloc}: small, constant, short. (2) \cs{ArrayPool<byte>}: large (LOH-sized), temporary; return in \cs{finally}.
+(3) \cs{MemoryPool<byte>} / \cs{Memory<byte>}: a span cannot cross \cs{await}. (4) \cs{new}: it outlives every call; allocate once.
+\end{block}
+\end{frame}
+
+\begin{frame}{In-class exercise 5: diagnose the memory report}
+\small A service shows 40 GB virtual size, 300 MB working set, 280 MB commit, a steady GC heap of 150 MB, and gen0 collections at 50 per second.
+(a) Is the virtual size a problem? (b) What would you measure next, and with what?
+\pause
+\begin{block}{Answer}
+(a) No: the GC reserves a large range up front; only commit and working set use real resources.\\
+(b) 50 gen0/s means a high allocation \emph{rate}: measure it (\texttt{dotnet-counters}: allocation rate), find the sites (allocation profiler), and
+confirm fixes with \cs{[MemoryDiagnoser]} on the hot method --- bytes per operation, then time.
+\end{block}
+\end{frame}
+
+% =================================================================== CLOSING
+\begin{frame}{Lab brief}
+\labbox{\small \textbf{Folder:} \cs{Labs/lab-08-virtual-memory-allocation/} (code in \cs{Labs/Bench/Lab08/})
+
+\textbf{Task:} 100{,}000 synthetic log lines; total and maximum \texttt{latency\_ms} per level. \cs{SplitParse} (baseline) $\to$ \cs{SpanParse} $\to$
+\cs{Utf8Parse} (\cs{"INFO"u8}) $\to$ \cs{PooledLines} (buffer from \cs{ArrayPool<char>.Shared}). Same aggregate checked in setup.
+
+\textbf{VM experiment:} 1 GB \cs{byte[]}, first vs.\ second pass writing one byte per 4 KB page; repeat with \cs{GC.AllocateUninitializedArray<byte>}.
+
+\textbf{Target:} \cs{SpanParse} or \cs{Utf8Parse}: Alloc Ratio $\le 0.10$ and Ratio $\le 0.5$ vs.\ the baseline.}
+\medskip
+\begin{itemize}\small
+  \item Before running, write down your prediction of bytes per line for the baseline (worked example 7). Compare.
+  \item Deliverable: \cs{REPORT.md} with the table, every allocation removed and how, and the first-touch measurements.
+\end{itemize}
+\end{frame}
+
 \begin{frame}{Readings}
 \begin{itemize}\small
-  \reading{Bryant \& O'Hallaron, \emph{CS:APP} 3e, ch.~9 ``Virtual Memory''}{\S9.1--9.10}
-  \reading{Tanenbaum \& Bos, \emph{Modern Operating Systems} 4e, ch.~3 ``Memory Management''}{whole chapter}
-  \reading{Kokosa et al., \emph{Pro .NET Memory Management} 2e, ch.~2 ``Low-Level Memory Management''}{p.~37}
-  \reading{Kokosa et al., 2e, ch.~5 ``Memory Partitioning''; ch.~6 ``Memory Allocation''}{pp.~207, 267}
-  \reading{Kokosa et al., 2e, ch.~14 ``Advanced Techniques'' (Span, Memory, pooling)}{p.~653}
-  \reading{Watson, \emph{Writing High-Performance .NET Code} 2e, ch.~2 ``Memory Management''}{}
-  \reading{Alls, \emph{High-Performance Programming in C\# and .NET}, ch.~4 ``Memory Management''}{}
-  \reading{Albahari, \emph{C\# 5.0 in a Nutshell}, ch.~12 ``Disposal and Garbage Collection''}{}
+  \reading{Bryant \& O'Hallaron, \emph{CS:APP} 3e, ch.~9 \emph{Virtual Memory}, \S9.1--9.10 (esp.\ 9.6 \emph{Address Translation}, 9.9 \emph{Dynamic Memory Allocation})}{pp.~839--906}
+  \reading{Kokosa et al., \emph{Pro .NET Memory Management} 2e, ch.~2 \emph{Low-Level Memory Management}}{p.~37}
+  \reading{Kokosa et al., 2e, ch.~5 \emph{Memory Partitioning}; ch.~6 \emph{Memory Allocation}}{pp.~207, 267}
+  \reading{Kokosa et al., 2e, ch.~14 \emph{Advanced Techniques} (Span, Memory, pooling)}{p.~653}
+  \reading{Tanenbaum \& Bos, \emph{Modern Operating Systems} 4e, ch.~3 \emph{Memory Management}}{whole chapter}
+  \reading{Watson, \emph{Writing High-Performance .NET Code} 2e, ch.~2 \emph{Memory Management}}{}
+  \reading{Alls, \emph{High-Performance Programming in C\# and .NET}, ch.~4 \emph{Memory Management}}{}
+  \reading{Albahari, \emph{C\# 5.0 in a Nutshell}, ch.~12 \emph{Disposal and Garbage Collection}}{}
 \end{itemize}
 \end{frame}
 
-% ---------------------------------------------------------------
 \begin{frame}{Self-check questions}
 \begin{enumerate}\small
-  \item How many memory reads can one load cost on a TLB miss with 4-level paging, before the data itself?
-  \item Your process shows a huge virtual size but a modest working set. Is that a leak? What would you look at?
-  \item Why is a bump allocator faster than a first-fit free list? What does it give up?
-  \item Why can a \cs{Span<T>} not be a field of a class, while a \cs{Memory<T>} can?
-  \item When should a buffer come from \cs{stackalloc}, from \cs{ArrayPool<T>}, and from \cs{new}?
-  \item Name four C\# constructs that allocate without the word \texttt{new} appearing in your code.
-  \item A pooled-array bug only appears under concurrency. What is the most likely cause?
+  \item A loop streams over a 4 GiB array with 4 KiB pages and a 1,536-entry L2 TLB. What is the TLB reach, and what changes with 2 MiB pages?
+  \item How many memory reads can one load cost on a TLB miss with 4-level paging, before the data itself? Why is it usually cheaper than that?
+  \item Why is a managed allocation cheaper than \cs{malloc} at the call site, and where does the deferred cost appear?
+  \item Define internal and external fragmentation and give one allocator design choice that reduces each.
+  \item Why can a \cs{Span<T>} not be a field of a class, and what do you use instead across an \cs{await}?
+  \item \cs{ArrayPool<byte>.Shared.Rent(1000)} returned an array of length 1024. Which bugs follow from writing \cs{buffer.Length} in the rest of the method?
+  \item Your benchmark reports 0 B allocated but more time than the allocating version. Give two architectural explanations.
 \end{enumerate}
 \end{frame}
 
-% ---------------------------------------------------------------
 \begin{frame}{Summary}
 \begin{itemize}
-  \item Virtual memory gives each process pages; the TLB caches translations, and its reach is entries $\times$ page size.
-  \item Reserve $\neq$ commit $\neq$ resident; fresh pages cost a fault on first touch.
-  \item Free-list allocators search; the .NET allocator bumps a pointer per thread --- cheap now, paid later by the GC.
+  \item Virtual memory gives each process pages; a multi-level table maps them; the TLB caches translations; reach $=$ entries $\times$ page size.
+  \item Reserve $\neq$ commit $\neq$ resident; fresh pages cost a fault on first touch (1 GiB: 0 MiB at \cs{new}, +1028 MiB on first touch).
+  \item Free-list allocators search, split and coalesce; the .NET allocator bumps a pointer per thread --- cheap now, paid later by zeroing and GC.
   \item Allocation-free C\#: \cs{Span<T>} views, \cs{stackalloc} for small buffers, pools for large ones, \cs{Memory<T>} across \cs{await}.
-  \item Prove every change with bytes/op and time ratios against a baseline, on your hardware.
+  \item Prove every change with bytes/op and time ratios against a baseline, on your hardware, and with the counter that tests the mechanism.
 \end{itemize}
-\keyidea{Next class: what the GC does with the bytes you could not avoid allocating.}
+\end{frame}
+
+\begin{frame}{Next class}
+\begin{columns}[T]
+\begin{column}{0.55\textwidth}
+\textbf{Class 09 --- Garbage collector internals and tuning}
+\begin{itemize}\small
+  \item Generations, the mark/plan/sweep/compact phases, card tables and write barriers.
+  \item The LOH and POH, pinning, GC modes and settings.
+  \item What the bytes you could not avoid allocating cost, and how to read GC traces.
+\end{itemize}
+\end{column}
+\begin{column}{0.42\textwidth}\small
+\textbf{Prepare:} Kokosa 2e ch.~7 \emph{GC Introduction}; CS:APP 3e \S9.10 \emph{Garbage Collection}.
+\medskip
+
+\textbf{Bridge question:} the baseline parser allocated 272 B per line. For $10^6$ lines, how many MB is that, and how many of those objects survive the next gen0 GC?
+\end{column}
+\end{columns}
 \end{frame}
 
 \end{document}

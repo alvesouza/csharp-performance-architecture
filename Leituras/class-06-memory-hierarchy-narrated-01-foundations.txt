@@ -1,0 +1,211 @@
+Class 06, The Memory Hierarchy and Cache-Friendly Code. Part 1 of 5: the opening, motivation and formal setup.
+
+Class 06. The Memory Hierarchy and Cache-Friendly Code. A narrated listening version.
+
+High-Performance C sharp through Computer Architecture. A self-study course.
+
+How to listen.
+
+This is the spoken version of class 06, built from the rebuilt class 06 slide deck, every frame of it, and from the unit rules file for the memory hierarchy. It carries the same content as those two sources, re-voiced for the ear. Where the deck and the rules file disagree, the narration follows the deck, which is newer, and mentions the rules-file variant once.
+
+There are twelve teaching parts, in the order of the deck. Part one places the class in the course. Part two is the motivation: the core is fast, memory is far. Part three is the formal setup: the hierarchy, the course machine, locality, cache geometry, hits and misses, and writes. Part four is the core theory of mapping: direct-mapped and set-associative lookup, which set an address uses, the critical stride, the misses of a strided scan, and average memory access time. Part five is prefetching, the translation lookaside buffer and pointer chasing. Part six is loop order, matrix multiply, tiling and the memory mountain. Part seven is C sharp array shapes and what the JIT compiler emits for them. Part eight is eight worked examples. Part nine is the empirical side: BenchmarkDotNet results on the course machine, counters and profiling. Part ten is pitfalls. Part eleven is four in-class exercises. Part twelve is the wrap-up: the lab, the readings, the self-check questions, the summary and the next class.
+
+Then come seven support parts, which are where listening beats reading: a pitfall review, a spoken formula sheet, the implementation routines, the reading route and exercises, a self-test, a glossary, and the whole topic in five lines.
+
+The file is long, so it is also available as five separate tracks. Track one holds parts one to three, the foundations. Track two holds parts four to six, the core theory. Track three holds parts seven and eight, the C sharp array shapes and the worked examples. Track four holds parts nine to twelve, the measurements, the pitfalls, the exercises and the wrap-up. Track five holds the support parts.
+
+Three conventions. First, every formula is spoken in words, the way you would dictate it to someone writing on a board, and then its meaning is said. Second, no code is ever read aloud. C sharp, C, assembly listings, benchmark attributes and shell commands are described as the order of operations they perform: what goes in, which group of instructions does what, in sequence, and the one trap. Third, every table, every address breakdown and every hit and miss trace is walked as a spoken enumeration, step by step where the point depends on it.
+
+One scope rule governs the whole course: every performance claim is a ratio against a baseline, measured in the same run, on a CPU you name. Absolute nanoseconds from someone else's machine are not evidence.
+
+When this narration quotes a measured number, it names the machine and the runtime with it. The course's reference machine is the Intel Core i7-9750H, a Coffee Lake laptop part, running dot NET 10. Numbers that come from a textbook, from its reference machine, or from an exercise, are said to come from there, not from that machine.
+
+Three book names recur. The book by Bryant and O'Hallaron, Computer Systems: A Programmer's Perspective, third edition, is called CS APP here. The book by Hennessy and Patterson, Computer Architecture: A Quantitative Approach, sixth edition, is called Hennessy and Patterson. And Agner Fog's optimisation manuals, in particular the one called microarchitecture, are called Fog.
+
+A note on units. A kilobyte here is 1,024 bytes, and the deck sometimes writes it as KiB, a kibibyte, to make that explicit. A megabyte is 1,024 kilobytes. A cache line is 64 bytes on every current x86 core.
+
+Part one. Where this class sits.
+
+This part covers the title frame, the agenda, the frame called where this sits, and the learning goals.
+
+The class title is The Memory Hierarchy and Cache-Friendly Code. The course is High-Performance C sharp through Computer Architecture.
+
+The agenda has eleven items, in two columns. One, motivation: the core is fast, memory is far. Two, the formal setup: locality, the four cache parameters S, E, B and m, hits and misses. Three, the core theory: set mapping, strides, average memory access time, and writes. Four, prefetching, the TLB, and pointer chasing. Five, loop order, matrix multiply, and tiling. Six, C sharp array shapes and what the JIT emits. Seven, worked examples, from CS APP chapter 6, from Hennessy and Patterson appendix B, and from the course exercise list L06. Eight, the empirical side: BenchmarkDotNet results on an i7-9750H, hardware counters, and profiling. Nine, pitfalls. Ten, in-class exercises. Eleven, the lab, the readings, the self-check and the summary.
+
+Where this sits. The previous classes were class 05, branch prediction, and class 04, the core's compute bounds.
+
+This class is the other half of performance: feeding the core. Caches, lines, sets, prefetching, TLBs, and how C sharp array shapes and loop orders map onto them.
+
+The next class, class 07, designs data layouts for the cache: value types, and arrays of structures versus structures of arrays.
+
+The model-course lectures behind this class are three. CMU 15-213, lecture 9, The Memory Hierarchy, and lecture 10, Cache Memories, which follow CS APP sections 6.1 to 6.7, together with the cache lab. Cornell CS 3410, fall 2025, weeks 9 and 10: Caches 1 to 3, and the Cache Simulator. And MIT 6.172, fall 2018, lecture 14, Caching and Cache-Efficient Algorithms, and lecture 15, Cache-Oblivious Algorithms.
+
+The learning goals. By the end of this class you can do six things.
+
+One. Describe the hierarchy, registers, L1, L2, L3 and DRAM, and why it works: locality.
+
+Two. Split an address into tag, set index and block offset for a cache with given S, E, B and m, and trace hits and misses.
+
+Three. Classify misses as compulsory, capacity or conflict, and derive the critical stride that causes conflicts.
+
+Four. Compute misses per iteration from a loop's strides, as in CS APP section 6.6.2, and the average memory access time for a multi-level hierarchy.
+
+Five. Choose between the three C sharp array shapes, the flat one-dimensional array of T, the rectangular two-dimensional array of T, and the jagged array of arrays of T. Order loops for stride 1, and tile.
+
+Six. Measure latency and bandwidth with BenchmarkDotNet and read the results honestly.
+
+The unit rules file states its goals a little differently: it adds rewriting C sharp data structures for locality, with contiguous structs instead of pointer chasing, and reproducing the memory mountain and reading its ridges and slopes. The deck covers both, the first in parts five and seven, the second in part six and in the lab.
+
+Checklist for part one. You should be able to say what this class adds to classes 04 and 05, name the class that follows it, and name the model-course lectures behind it.
+
+Part two. Motivation.
+
+This part covers three frames: the core is fast and memory is far; the same sum with the same instruction count in a different order; and what we will be able to predict.
+
+The core is fast, memory is far.
+
+Classes 04 and 05 assumed the operands were ready. In practice a load can take from a few cycles to hundreds.
+
+CS APP, in its figure 6.39, gives the numbers for an Intel Core i7 of the Haswell generation. The L1 data cache answers in 4 cycles. The L2 in 10 cycles. The L3 in 40 to 75 cycles. And a miss that has to be served from main memory costs on the order of 200 cycles, as CS APP section 6.4.7 puts it.
+
+So during one DRAM access the core could have issued hundreds of instructions. An out-of-order window cannot hide that if every load misses.
+
+The key idea of the frame: performance is either compute bound, which was class 04, or memory bound. Know which one your loop hits before optimising.
+
+Same sum, same instruction count, different order.
+
+The frame shows two loops over a square matrix of n by n doubles, stored row by row in one flat array, so the element in row i and column j sits at position i times n plus j.
+
+The first loop is row-wise. The outer loop runs over the rows i, the inner loop over the columns j, and each step adds the element at i times n plus j to a running sum. Consecutive steps touch consecutive elements: stride 1.
+
+The second loop is column-wise. The same two loops are swapped: the outer loop runs over the columns j, the inner loop over the rows i. The body is identical. Now consecutive steps are n elements apart: stride n.
+
+Both read every element once and add it: n squared loads and n squared additions.
+
+The row-wise loop uses all 8 doubles of each 64-byte line it loads.
+
+The column-wise loop, once a column is taller than the cache can hold, loads a whole line to use 8 bytes of it, and may evict that line before its neighbour in the next column is needed.
+
+CS APP section 6.6.2 reports that for matrix multiply, the fastest loop order ran almost 40 times faster than the slowest on a Core i7, with the same arithmetic. That is a book measurement, on the book's machine.
+
+What we will be able to predict. Four things.
+
+One. Which address bits choose where a line lives, and why rows of 4096 bytes are dangerous.
+
+Two. How many misses per iteration a loop nest has, from its strides alone.
+
+Three. The average memory access time, from hit times and miss rates.
+
+Four. Whether tiling helps, and how big a tile may be.
+
+Then we check those predictions against BenchmarkDotNet runs on the course machine, an Intel Core i7-9750H.
+
+Checklist for part two. You should be able to quote the Haswell latencies from CS APP figure 6.39: 4, 10, 40 to 75, and about 200 cycles. You should be able to explain why the row-wise and column-wise sums do the same work at very different speeds. And you should be able to say what the 40 times figure is, and whose machine it came from.
+
+Part three. Formal setup.
+
+This part covers six frames: the hierarchy, the course machine, locality and stride, cache geometry, hits and misses with the three Cs, and writes.
+
+The hierarchy. The numbers on this frame are from CS APP figure 6.39, the Haswell Core i7.
+
+The frame draws the hierarchy as a stack of bars, narrow at the top and wide at the bottom. Walk it from the top down.
+
+At the top, the registers.
+
+Then the L1 data cache: 32 kilobytes, 8-way, 4 cycles.
+
+Then the L2, a unified cache for instructions and data: 256 kilobytes, 8-way, 10 cycles.
+
+Then the L3, shared: 8 megabytes, 16-way, 40 to 75 cycles.
+
+Then DRAM: a miss penalty of about 200 cycles, an order of magnitude.
+
+And at the bottom, SSD or disk.
+
+An arrow down the side says: going down, each level is larger, slower, and cheaper per byte.
+
+Each level caches blocks of the level below it. The unit that moves between caches is a 64-byte line.
+
+L1 and L2 are private to each core. L3 is shared by all cores.
+
+The course machine: the Intel Core i7-9750H, Coffee Lake. The frame gives a table with five columns: the level, its size, its organisation, its latency according to Fog, and the source of the figure. Three rows.
+
+The L1 data cache: 32 kilobytes per core, 8-way, 64 sets, 64-byte lines, 4 cycles. Source: Fog, table 11.2.
+
+The L2: 256 kilobytes per core, 1,024 sets of 64-byte lines, which makes it 4-way. 14 cycles. Source: the Windows processor query plus Fog.
+
+The L3: 12 megabytes, shared, 64-byte lines, 34 to 85 cycles. Source: the Windows processor query plus Fog.
+
+Three notes under the table.
+
+First, Fog, in the microarchitecture manual, section 11.12, gives one table for Skylake and the cores named after lakes, Coffee Lake included. The L2 and L3 sizes vary by model.
+
+Second, the Windows query. The deck ran the PowerShell command that lists the Win32 processor object on this machine. It reports an L2 cache size of 1,536 kilobytes and an L3 cache size of 12,288 kilobytes. With 6 cores, that is 256 kilobytes of L2 per core.
+
+Third, where the 4-way comes from. The number of ways E equals the capacity C divided by the product of the number of sets S and the block size B. That is 262,144 divided by 1,024 times 64, which is 4.
+
+Definitions: locality and stride.
+
+Temporal locality: data used now is likely to be used again soon. Examples are accumulators, small tables, and the current tile of a tiled loop.
+
+Spatial locality: data near a used address is likely to be used soon. The obvious example is the rest of the 64-byte line.
+
+A stride-k reference pattern, from CS APP section 6.2, means visiting every k-th element of a contiguous array. Stride 1 is sequential.
+
+The frame shows two loops over an int array. The first adds every element, stride 1, so all 16 ints of each line are used. The second adds every sixteenth element, stride 16, so only one int of each line is used.
+
+The second loop does one sixteenth of the work, but once the array is larger than the cache it can take a similar time, because it still loads every line.
+
+Definitions: cache geometry, the four parameters S, E, B and m.
+
+Addresses have m bits. There are S sets, and S is 2 to the power s. Each set has E lines, called ways. Each block holds B bytes, and B is 2 to the power b.
+
+The capacity C equals S times E times B. That counts data bytes only: the tags and valid bits are extra storage.
+
+When E is 1, the cache is direct-mapped. When S is 1, it is fully associative. Otherwise it is E-way set-associative.
+
+The number of tag bits t equals m minus s minus b.
+
+The frame draws an address as three fields, from the high bit, bit m minus 1, on the left, down to bit 0 on the right. On the left the tag, t bits. In the middle the set index, s bits. On the right the block offset, b bits.
+
+Now the address breakdown for the real L1 data cache of the i7-9750H. Its capacity is 32 kilobytes, E is 8, B is 64 bytes, and virtual addresses are 48 bits.
+
+Step one: the number of sets. S equals 32,768 divided by 8 times 64, which is 32,768 divided by 512, which is 64 sets.
+
+Step two: the index bits. 64 is 2 to the power 6, so s is 6.
+
+Step three: the offset bits. 64 bytes is 2 to the power 6, so b is 6.
+
+Step four: the tag. t equals 48 minus 6 minus 6, which is 36 bits.
+
+So, reading the address from the bottom: bits 0 to 5 pick the byte within the line, bits 6 to 11 pick the set, and the remaining 36 bits are the tag.
+
+Definitions: hit, miss, and the three Cs.
+
+A hit: a valid line in the selected set has the matching tag. The offset then selects the bytes.
+
+A miss: no line matches. The block is fetched from the next level and placed in the set. If the set is full, a victim is evicted, chosen by least recently used, L R U, or an approximation of it.
+
+The frame classifies misses in a table with three columns: the miss class, its cause, and the typical remedy. Three rows, the three Cs.
+
+Compulsory, also called cold: the cause is the first touch of a block. The remedy is to touch fewer bytes.
+
+Capacity: the cause is a working set larger than the cache. The remedy is tiling, or smaller data.
+
+Conflict: the cause is too many hot blocks in one set. The remedy is to change the strides, or pad.
+
+The test for a conflict miss: would the miss disappear in a fully associative cache of the same size? If yes, it is a conflict miss.
+
+Definitions: writes, from CS APP section 6.4.5.
+
+On a write hit there are two policies. Write-through sends every store on to the next level. Write-back marks the line dirty and writes it to the next level only when the line is evicted.
+
+On a write miss there are two policies. Write-allocate loads the line first, then updates it. No-write-allocate writes past the cache.
+
+CS APP's advice: assume write-back with write-allocate. It is symmetric with reads, and it is the common choice at the lower levels.
+
+The consequence: writing a fresh array costs a read of each line, and later a write-back of each line.
+
+Stores enter a store buffer, and the core rarely waits for them unless the buffer fills.
+
+Checklist for part three. You should be able to walk the hierarchy with the Haswell numbers from CS APP, and quote the course machine's three levels from Fog: 32 kilobytes, 8-way, 4 cycles; 256 kilobytes, 4-way, 14 cycles; 12 megabytes shared, 34 to 85 cycles. You should be able to derive the 4-way of the L2 from 262,144 divided by 1,024 times 64. You should be able to define temporal locality, spatial locality and a stride-k pattern. You should be able to split a 48-bit address for the i7-9750H L1 into 36 tag bits, 6 index bits and 6 offset bits. You should be able to name the three Cs, their causes and remedies, and the test for a conflict miss. And you should be able to explain write-back with write-allocate, and why writing a fresh array costs a read too.

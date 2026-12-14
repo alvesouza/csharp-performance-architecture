@@ -1,0 +1,277 @@
+Class 01, Measurement and the Performance Model. Part 2 of 6: parts one to three, where the class sits, the motivation and the formal setup.
+
+Part one. Where this class sits.
+
+This part covers the title frame, the agenda, the frame called where this sits, and the learning goals.
+
+The class title is Measurement and the Performance Model. The course is High-Performance C sharp through Computer Architecture.
+
+The agenda has eight items. One, motivation: numbers that fall apart. Two, the formal setup: time, speedup, cycles per instruction, cycles per element, and samples. Three, the core theory: the iron law of processor performance, Amdahl's law, the cycles-per-element model, and the statistics of a benchmark. Four, the mechanism: how dot NET turns one method into three programs. Five, the empirical side: BenchmarkDotNet, statistics, hardware performance counters, and profiling. Six, worked examples, from the book by Bryant and O'Hallaron, from Hennessy and Patterson, and from the course exercise list L01. Seven, pitfalls and misconceptions. Eight, in-class exercises, the lab, the readings, and a summary.
+
+Where this sits. There is no previous class: this is the entry point of the course.
+
+The question this class answers is how to turn the feeling that something is faster into a number you can defend.
+
+The next class, class 02, is data representation and bit-level tricks.
+
+Every later class ends in a BenchmarkDotNet lab. The tools you learn today are used thirteen more times.
+
+The model-course lectures behind this class are three. MIT 6.172, fall 2018, lecture 1, Intro and Matrix Multiplication. MIT 6.172, fall 2018, lecture 10, Measurement and Timing. And CMU 15-213, lecture 15, Code Optimization, which is where the cycles-per-element metric comes from.
+
+The learning goals. By the end of this class you can do six things.
+
+One. State the performance model: instructions times cycles per instruction times cycle time, and the cycles-per-element measure for loops.
+
+Two. Apply Amdahl's law, and its generalisations, to decide whether an optimisation is worth doing.
+
+Three. Distinguish latency from throughput, and name the main sources of timing noise.
+
+Four. Explain, from real compiler output, why tiered compilation makes naive Stopwatch loops lie.
+
+Five. Write, run and read a BenchmarkDotNet benchmark with a baseline, parameters, and the memory diagnoser.
+
+Six. Report a result as a ratio against a baseline, with its dispersion, and with the hardware it ran on.
+
+The unit rules file adds two goals in its own words: read the BenchmarkDotNet summary columns, Mean, Error, StdDev, Median, Ratio, RatioSD, Allocated and Gen0; and identify the cache knees, the steps from level one cache to level two to level three to main memory, in a plot of nanoseconds per element against working-set size, matching them to the CPU's published cache sizes. Both are covered in this narration.
+
+Checklist for part one. You should be able to say what this class is for, name the class that follows it, and state the course rule: a ratio against a baseline, in the same run, on a named CPU.
+
+Part two. Motivation.
+
+This part covers three frames: performance is a measured quantity, a number that falls apart, and one C sharp method, three machine programs.
+
+Performance is a measured quantity.
+
+MIT 6.172 opens its course with matrix multiplication. The same algorithm is rewritten step by step: changing the language, changing the loop order, adding parallelism, adding vectorisation. Each step makes it faster, and by the end it is faster by orders of magnitude.
+
+None of those steps changes the big-O complexity. The algorithm does the same arithmetic. What changes is how the work maps onto the machine.
+
+This course is about that mapping in C sharp: what the just-in-time compiler, the JIT, emits; how the core executes it; and how the memory system feeds it.
+
+But first: if you cannot measure it, you cannot claim it.
+
+The key idea of the frame: every claim in this course is a ratio against a baseline, measured in the same run, on a CPU you name. Absolute nanoseconds from someone else's machine are not evidence.
+
+A number that falls apart. This is question 8 of exercise list L01.
+
+A colleague runs a small test from the IDE, in a Debug build with the debugger attached, and reports: Sum takes 0.42 milliseconds on one million elements.
+
+Here is what the test does, as an order of operations. It allocates an array of one million integers, which are all zeros. It starts a Stopwatch. It calls Sum on the array one hundred times in a loop, and throws each result away. Then it prints the elapsed milliseconds divided by one hundred.
+
+Three questions break that number.
+
+First, which code ran? Debug code; then, in a normal run, Tier-0 code; maybe on-stack-replacement code; maybe Tier-1 code. You will meet each of those versions in part five.
+
+Second, was the work done at all? The result is thrown away, so the compiler is free to remove the work.
+
+Third, how sure is the number? It is one sample, at millisecond resolution, with no baseline to compare against.
+
+The pitfall on this frame: the number is not wrong because the arithmetic is wrong. It is wrong because it measures a different program from the one that runs in production.
+
+One C sharp method, three machine programs.
+
+Take the simplest loop: a for loop with i going from zero while i is less than the array length, adding each element a of i into an accumulator s. This loop was compiled by dot NET 10 on the reference machine, the Intel Core i7-9750H, during one process lifetime. The JIT produced three different versions of it. The deck counts them from real JIT disassembly listings, which are shown later in the class. Walk the three versions.
+
+Version one is labelled Instrumented Tier0. Its code is 161 bytes. Its loop runs 23 instructions per element plus a call to a helper. What is in the loop: loads and stores to the stack, a profiling call, and a counter for on-stack replacement.
+
+Version two is labelled Tier1-OSR, the optimised on-stack-replacement version. Its code is 65 bytes. It runs 6 instructions per element. What is in the loop: everything in registers, but the bounds check is kept.
+
+Version three is labelled Tier1, compiled with Dynamic PGO, profile-guided optimisation. Its code is 24 bytes. It runs 4 instructions per element. What is in the loop: registers only, and the bounds check removed.
+
+So the instruction count per element ranges from 23 plus a helper call down to 4, within one process.
+
+A timer wrapped around the first calls averages over all three versions.
+
+BenchmarkDotNet exists to measure only the last one, many times, and to tell you how sure it is.
+
+Checklist for part two. You should be able to state why a big-O-preserving rewrite can still be orders of magnitude faster. You should be able to name three reasons the colleague's 0.42 milliseconds is meaningless. And you should be able to list the three versions the JIT produced for the sum loop, with their code sizes, 161, 65 and 24 bytes, and their instructions per element, 23 plus a helper call, 6, and 4.
+
+Going deeper on part two. Why the three versions differ by more than their instruction counts.
+
+Part two gave three versions of one loop: 23 instructions per element plus a helper call at Tier 0, 6 in the OSR version, 4 at Tier 1. Here is how to read those numbers with the tools of part four, before you get there.
+
+A worked example from the deck's own numbers. Sum over one million ints. At Tier 0 the loop executes 23 million instructions, plus one million calls to the profiling helper. In the OSR version it executes 6 million. At Tier 1 it executes 4 million. The ratio of instruction counts between the worst and the best is 23 divided by 4, which is 5.75, and that is before counting the helper calls.
+
+Does that mean Tier 0 is 5.75 times slower? Not necessarily, and the reason is the whole first proposition of part four. Time is instruction count times cycles per instruction times the cycle time. The Tier-0 loop stores and reloads its locals through the stack on every element. Those memory round trips are fast when they hit in the level-one cache, but each reload depends on the store just before it, so the cycles per instruction of that loop are not the same as the Tier-1 loop's. The instruction count is a strong hint about the direction, not a measurement of the size. Only the timing tells you the size, and the counters of part seven tell you why.
+
+Discussion. Why should you care which version you time, if all three compute the same sum? Because a benchmark is a question about the code that runs in production, and in a long-running service that is the Tier-1 code. Measuring a mixture of the three answers a question nobody asked. The opposite case also exists: for a command-line tool that runs for half a second, the Tier-0 code may be most of what runs, and then startup is the honest question. Class 14, on ahead-of-time compilation and startup, is about exactly that case.
+
+The common confusion. People read "the JIT optimises my code" as a single event. It is a sequence of events in time, and the program you time depends on when you look. Part five shows the time line.
+
+Where this returns. Class 03, machine code and the JIT, reads these listings instruction by instruction. Class 04 explains why the four-instruction loop cannot go below one cycle per element: its adds form a chain.
+
+Think-aloud checks for part two.
+
+First question. The colleague's test called Sum one hundred times on an array of zeros and discarded the results. Name one way in which the zeros themselves could bias the result. Pause here and answer before you go on.
+
+The answer. Data that is all zeros is unrepresentative. For this particular sum the add costs the same whatever the values, but later classes show code whose cost depends on the data: a branch on the value is perfectly predictable on all-zero data and not on random data, which is class 05. An honest benchmark uses data with the distribution of the real input, and fixes the random seed so every run sees the same data.
+
+Second question. MIT's matrix-multiply sequence keeps the same big-O complexity and gets faster by orders of magnitude. Which factor of the time equation does each of its steps attack? Pause.
+
+The answer, reasoning step by step. Changing the language and letting a compiler optimise removes instructions: it lowers the instruction count. Changing the loop order changes how memory is touched, so fewer loads miss the cache: it lowers cycles per instruction. Vectorising does several multiplications per instruction: it lowers the instruction count again, sometimes raising cycles per instruction a little. Parallelising splits the work over cores, which none of the three factors of one core describes: it is a separate axis, the subject of class 11. None of these steps changes the clock.
+
+Part three. Formal setup.
+
+This part covers seven frames: definitions of time, performance and speedup; latency versus throughput; clock, cycles and cycles per instruction; cycles per element; the setup for Amdahl's law; benchmark vocabulary; and samples and summary statistics.
+
+Definitions: time, performance, speedup.
+
+The execution time, T, of a task is the wall-clock time from its start to its end. Hennessy and Patterson, Computer Architecture: A Quantitative Approach, sixth edition, section 1.9, uses CPU time instead when it compares processors.
+
+Performance is defined as one divided by T. The statement "X is n times faster than Y" means that the time of Y divided by the time of X equals n.
+
+The speedup, S, of an enhancement is the old time divided by the new time. Equivalently, it is the performance with the enhancement divided by the performance without it.
+
+If S is greater than one, the change made things faster. If S is less than one, slower.
+
+A ratio, which we call r, is the new time divided by the old time, so r is one divided by S. This is what BenchmarkDotNet prints in its Ratio column. A ratio of 0.25 means four times faster.
+
+The source for these definitions is Hennessy and Patterson, sixth edition, section 1.9, pages 49 to 50, the definition of speedup.
+
+Latency versus throughput.
+
+Latency is the time from the start to the finish of one operation.
+
+Throughput is the number of operations completed per unit time when many are in flight.
+
+Pipelined hardware overlaps operations, so throughput is not equal to one over latency.
+
+The frame draws a picture with two rows. In the top row, labelled serial, the operations are dependent: three operations, op 0, op 1 and op 2, each three cycles long, placed one after the other, so each must wait for the previous one to finish. In the bottom row, labelled pipelined, the operations are independent: six operations, op 0 to op 5, each still three cycles long, but each starting one cycle after the previous one, so they overlap like steps of a staircase.
+
+Every operation has the same latency of three cycles. But the bottom row finishes one operation per cycle once it is full. Class 04 builds on this picture.
+
+The rules file puts it this way: pipelined and parallel hardware raises throughput without lowering latency, so how long one call takes and how many calls complete per second are different questions with different fixes.
+
+Clock, cycles, and cycles per instruction.
+
+The core advances in clock cycles. The frequency f, in gigahertz, is ten to the ninth cycles per second. The cycle time is one over f. At 4 gigahertz, one cycle takes 0.25 nanoseconds.
+
+The instruction count, written IC, is the number of instructions executed. It is a dynamic count, the instructions actually executed at run time, not lines of code.
+
+Cycles per instruction, CPI, is the clock cycles divided by the instruction count. Its reciprocal, instructions per cycle, IPC, is one over CPI.
+
+A modern out-of-order core can retire several instructions per cycle, so a CPI below one, which is the same as an IPC above one, is normal. Cache misses and branch mispredictions push CPI up.
+
+The book by Bryant and O'Hallaron, Computer Systems: A Programmer's Perspective, third edition, which this narration calls CS APP, prefers cycles to nanoseconds. Cycles describe the work; nanoseconds also describe how fast the clock happens to be running.
+
+The sources are Hennessy and Patterson, sixth edition, section 1.9, the part titled The Processor Performance Equation, pages 52 to 53; and CS APP third edition, section 5.2, page 538.
+
+Definition: cycles per element, CPE.
+
+For a procedure that processes n elements, measure the cycles T of n for several values of n and fit a straight line: T of n is approximately a plus CPE times n.
+
+The constant a is the fixed overhead: the call, the setup, the loop exit, and the timing code itself. CPE, the slope, is the cost per element.
+
+The line is fitted by least squares. For data points x i and y i, choose the slope m and the intercept b that minimise the error E of m and b, which is the sum over all points of the square of m times x i plus b minus y i. In words: the sum of squared vertical distances from the points to the line.
+
+CS APP's example is two prefix-sum routines. psum1 runs in about 368 plus 9.0 n cycles. psum2 runs in about 368 plus 6.0 n cycles. For n above about 200, the linear term dominates the total.
+
+CPE is comparable with instruction latencies and throughputs, which class 04 measures, and it does not depend on n. That is why it is the right unit for loop work.
+
+The rules file adds the conversion to time: nanoseconds per element equals CPE divided by the clock frequency f, which is only meaningful if f is stable. Part four returns to that.
+
+The source is CS APP third edition, section 5.2, pages 538 to 540, figures 5.1 and 5.2, and the aside on least squares.
+
+Setup for Amdahl's law: fractions and factors.
+
+Split the original run time, T old, into the part that an enhancement can use, and the rest.
+
+Alpha, a number between zero and one, is the fraction of T old that can use the enhancement. Hennessy and Patterson call it Fraction enhanced.
+
+k, at least one, is how much faster that part runs. Hennessy and Patterson call it Speedup enhanced.
+
+The assumption: the two parts do not interact. Speeding one up does not change the other.
+
+The frame draws two bars. The bar labelled before has a grey segment of length one minus alpha, times T old, followed by a coloured segment of length alpha times T old. The bar labelled after keeps the same grey segment, one minus alpha times T old, but the coloured segment has shrunk to alpha times T old divided by k.
+
+The pitfall: alpha is measured on the old time. A profile of the optimised program gives fractions of the new time. Hennessy and Patterson warn about exactly this confusion on page 51. Part four shows how to invert it.
+
+Benchmark vocabulary, as BenchmarkDotNet uses it. Seven terms.
+
+An operation is one call of the method marked as a benchmark. Results are reported per operation.
+
+The invocation count is how many operations one iteration runs back to back. It is chosen by the pilot stage.
+
+An iteration is one timed block of invocations. Its time divided by the invocation count is one sample.
+
+A job is one configuration: the runtime, the JIT, the garbage-collector mode, the environment variables. Each job runs in its own process.
+
+The baseline is the method marked with Baseline set to true. It adds the Ratio and RatioSD columns to the report.
+
+Params is a sweep axis. Every value of every Params attribute multiplies the number of cases.
+
+A diagnoser is an add-on that collects extra data: allocations, disassembly, hardware counters.
+
+The source is the rules file for this unit, the paragraph titled BenchmarkDotNet model, and the BenchmarkDotNet documentation.
+
+Samples and summary statistics.
+
+From n iteration samples, x 1 to x n, each a time per operation, compute four quantities.
+
+The sample mean, x bar, equals one over n times the sum of the x i.
+
+The sample standard deviation, s, equals the square root of: one over n minus one, times the sum of the squared deviations, x i minus x bar, squared.
+
+The coefficient of variation, CV, equals s divided by x bar.
+
+The standard error of the mean, SE, equals s divided by the square root of n.
+
+The median is the middle sample. It is robust to a few slow outliers.
+
+The CV is the dispersion relative to the mean. The lab target is a CV below 3 per cent.
+
+The confidence interval for the mean is x bar plus or minus a t quantile times the standard error. The quantile is the one minus gamma over two quantile of Student's t distribution with n minus one degrees of freedom, where one minus gamma is the confidence level.
+
+The assumption behind that interval: the samples are roughly independent and identically distributed. Warm-up exists to make that assumption true, because samples taken while the code is still changing tier are not identically distributed.
+
+Checklist for part three. You should be able to define speedup and ratio, and convert one into the other: a ratio of 0.25 is a speedup of four. You should be able to say why throughput is not one over latency. You should be able to define CPI and IPC, and say why a CPI below one is normal. You should be able to write the CPE line, T of n approximately a plus CPE times n, and say how it is fitted. You should be able to define alpha and k, and say on which time alpha is measured. You should be able to define operation, invocation count, iteration, job, baseline, params and diagnoser. And you should be able to write the mean, standard deviation, coefficient of variation and standard error from the samples.
+
+Going deeper on part three. The definitions, tested on small numbers.
+
+Speedup, ratio, and "per cent faster". The definitions are exact and the everyday words are not, so here they are on one example. An illustration, not from the book: the old code takes 10 milliseconds, the new code 8.
+
+The ratio, new over old, is 0.8. That is what BenchmarkDotNet prints in its Ratio column. The speedup, old over new, is 1.25. The new code is "1.25 times as fast", or "25 per cent faster". The time is "20 per cent lower". Both statements are true, and they are different numbers. A report that says "20 per cent faster" for this result is wrong by five points, and on bigger effects the gap is huge: a ratio of 0.5 is a speedup of 2, "100 per cent faster", while the time is only "50 per cent lower".
+
+The rule this course follows: say the ratio, or say the speedup, and name which one. Never say a bare percentage.
+
+Latency and throughput, on numbers. An illustration, not from the book, using the deck's picture: every operation takes three cycles from start to finish. Done one after another, three operations finish at cycle 9; the throughput is one operation per three cycles. Pipelined, a new operation starts every cycle, so after the first finishes at cycle 3, one more finishes every cycle: six operations finish at cycle 8, not at cycle 18. The latency of each operation is still three cycles. Throughput went from one third per cycle to one per cycle without any operation getting faster.
+
+Why the assumption matters. The pipelined row works only because its operations are independent. Make each operation need the result of the previous one, and the hardware can no longer overlap them: you are back on the top row. That single sentence is the whole of class 04, and it explains why the real Tier-1 Sum loop is limited by the latency of one add.
+
+Cycles per instruction, on numbers. An illustration, not from the book. A program executes one billion instructions. Half of them are simple arithmetic at one cycle each, three tenths are loads at an average of two cycles, and two tenths are branches at an average of one and a half cycles. The average cycles per instruction is the weighted sum: 0.5 times 1, plus 0.3 times 2, plus 0.2 times 1.5, which is 0.5 plus 0.6 plus 0.3, which is 1.4. At 3 gigahertz the run takes one billion times 1.4 divided by three billion, about 0.467 seconds.
+
+Now change one thing: two per cent of the instructions are loads that miss all the caches and cost 100 cycles each, taken from the loads. The weighted sum becomes 0.5 plus 0.28 times 2, plus 0.3, plus 0.02 times 100, which is 3.36. The run now takes about 1.12 seconds, and the two per cent of missing loads are about 60 per cent of all cycles. That is what the deck means when it says a rare but slow class can dominate the average. It is also why class 06 exists.
+
+A note on CPI below one. The example above has CPI above one only because it is a simple illustration. Real cores of the kind the course uses can retire several instructions per cycle, so a measured CPI of 0.3 or 0.5 is ordinary for tight loops. CS APP's reference machine, a Haswell core, has a throughput bound of 0.50 cycles per element for integer addition: two loads per cycle. That figure is in CS APP third edition, section 5.7.2, printed page 561.
+
+Cycles per element, fitted by hand. An illustration, not from the book. You time a loop at four sizes and count cycles: 100 elements take 1310 cycles, 200 take 2170, 400 take 3990, and 800 take 7610. The points nearly lie on a line. A least-squares fit gives a slope of about 9.02 cycles per element and an intercept of about 387 cycles. So the CPE is about 9, and the fixed overhead is about 387 cycles: the call, the setup, the exit, and the timing itself.
+
+Compare with CS APP's own example from the deck: psum1 at 368 plus 9.0 n cycles. The illustration was chosen to look similar on purpose. The point is the method: several sizes, a straight line, the slope is the cost per element. A single size cannot separate the overhead from the per-element cost. At n equals 100 the overhead in the illustration is almost a third of the total; at n equals 800, about five per cent.
+
+Why the slope and not the total? Because the slope does not depend on n. The total cycles divided by n does: at 100 elements it is 13.1 cycles per element, at 800 it is about 9.5. Anyone who reports "cycles per element" by dividing one total by one n is mixing overhead into the per-element cost. This mistake gets smaller as n grows, which is one more reason benchmarks sweep sizes.
+
+Amdahl's setup, and the time on which alpha is measured. Alpha is a fraction of the old time. Take the deck's road trip from part eight in advance: 15 of the 25 hours are spent in Montana, so alpha is 0.6. After the speed-up, Montana takes 10 of the 20 hours, half of the new time. A profiler run on the new program would say 0.5, not 0.6. Using 0.5 as alpha would be the error Hennessy and Patterson warn about on page 51. Part four shows the exact conversion.
+
+The vocabulary, on one example. An illustration, not from the book. BenchmarkDotNet's pilot stage finds that one call of your method takes about 2 microseconds, and picks an invocation count of 65,536, so one iteration lasts about 131 milliseconds, long enough for the timer. Each iteration then yields one sample: its time divided by 65,536. Fifteen iterations yield fifteen samples. The Params attribute with two sizes and two methods gives four cases; adding a second job, for example one with Dynamic PGO switched off, doubles it to eight, each job in its own process.
+
+Samples and statistics, continued from part zero. The five timings were 10.2, 10.0, 10.1, 10.4 and 10.3 milliseconds, with a mean of 10.2 and a standard deviation of about 0.158. The coefficient of variation is 0.158 divided by 10.2, about 1.55 per cent: below the lab's target of 3 per cent. The standard error of the mean is 0.158 divided by the square root of 5, about 0.0707 milliseconds. The median, the middle of the sorted list 10.0, 10.1, 10.2, 10.3, 10.4, is 10.2, equal to the mean because the samples are symmetric.
+
+Now the assumption behind every interval: the samples are independent and identically distributed. Break it on purpose. If the first two of those five samples had run at Tier 0 and were 30 milliseconds each, the samples come from two different programs. The mean jumps, the standard deviation explodes, and the interval describes neither program. Warm-up exists to make "identically distributed" true. "Independent" is broken by drift: a laptop that heats up and slows its clock over the run produces samples that are each a little slower than the last. A downward drift across iterations, visible in BenchmarkDotNet's per-iteration log, is that violation.
+
+Common confusions in part three. Standard deviation and standard error are different things: the first describes one sample's noise, the second describes how well the mean is known, and only the second shrinks as you add samples. The coefficient of variation has no unit, so it can compare noise across benchmarks of different size; the standard deviation cannot. And the ratio column is new over old, so smaller is better.
+
+Where part three returns. Speedup and the CPE line are the units of every lab in the course. Latency against throughput is class 04. The CPI mix with rare slow events is class 05 for branches and class 06 for caches. The statistics are used in every BenchmarkDotNet table from class 02 to class 14.
+
+Think-aloud checks for part three.
+
+First question. BenchmarkDotNet prints a ratio of 0.4. How do you say that as a speedup, and how much lower is the time? Pause here and answer before you go on.
+
+The answer. The speedup is 1 divided by 0.4, which is 2.5 times. The time is 60 per cent lower. The two statements describe the same result; "60 per cent faster" would be wrong, because 2.5 times as fast is 150 per cent faster.
+
+Second question. In the CPI illustration, the miss cost was 100 cycles and the missing loads were 2 per cent of instructions. Without computing, which change helps more: making the other 98 per cent of instructions ten per cent cheaper, or halving the miss rate? Pause.
+
+The answer. The misses were about 60 per cent of all cycles, the rest about 40 per cent. Ten per cent off the 40 per cent saves about 4 per cent of the cycles; halving the miss rate removes half of the 60 per cent, about 30 per cent of the cycles. Halving the miss rate wins by a wide margin. This is Amdahl's reasoning applied to cycles, and it is why class 06 is worth more than micro-tuning arithmetic.
+
+Third question. You time a loop once at n equals 50 and get 800 cycles. Can you state its CPE? Pause.
+
+The answer. No. 800 divided by 50 is 16 cycles per element only if the overhead is zero. With an overhead of a few hundred cycles, as in both the book's example and the illustration, the true slope could be half of that. You need at least two sizes, and better several, to separate the slope from the intercept.

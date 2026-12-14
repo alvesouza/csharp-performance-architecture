@@ -146,8 +146,13 @@ assert 8 * 4 == 32                         # padding sum[8*p] puts each partial 
 assert 4 * 8 == 32                         # long[4] slots occupy 32 B: at most two 64-B lines
 assert 4 * 128 == 512                      # PaddedLong[4]: 512 B, each slot alone in a 128-B pair of lines
 assert 64 // 8 == 8                        # up to 8 adjacent longs share one 64-B line
-ms = {"a": 4534, "b": 960, "c": 386, "d": 156}   # one observed run of FalseSharing (i7-9750H, .NET 10.0.1)
-assert round(ms["a"] / ms["c"], 1) == 11.7 and round(ms["b"] / ms["c"], 1) == 2.5 and round(ms["d"] / ms["c"], 2) == 0.40
+ms = {"a": 6744, "b": 1075, "c": 185, "d": 60}   # one observed run of FalseSharing, PaddedLong offset 64 (i7-9750H, .NET 10)
+assert round(ms["a"] / ms["c"], 1) == 36.5 and round(ms["b"] / ms["c"], 1) == 5.8 and round(ms["d"] / ms["c"], 2) == 0.32
+# Proposition 3 (offset 64): for every 8-aligned start s, the value's 64-byte line lies inside [s, s+128); offset 0 does not.
+for s0 in range(0, 512, 8):
+    for off, inside in ((64, True), (0, False)):
+        line = (s0 + off) // 64 * 64
+        assert (s0 <= line and line + 64 <= s0 + 128) == inside or (off == 0 and s0 % 64 == 0)
 assert -(-10_000_000 // 65536) == 153 and 10_000_000 // 65536 == 152
 assert 4 * 50_000_000 == 2 * 10**8
 assert round(1_074_314 / 2_000_000, 3) == 0.537            # MemoryModel litmus, one observed run

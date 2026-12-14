@@ -37,4 +37,14 @@ close(n * 0.01 * P / f_hz * 1e6, 44.56, 0.01)    # p = 1 %: microseconds
 # Q7 overflow threshold of the mask for int
 INT_MAX = 2**31 - 1
 assert 127 - INT_MAX - 1 == -2147483521
+# Q8 Bakhvalov 2e ch 10 Q1: the clamp min(v, 50) into a 51-entry table equals the if-chain
+def chain(v):
+    for k, hi in enumerate((10, 20, 30, 40, 50)):
+        if v < hi:
+            return k
+    return -1
+table51 = [v // 10 for v in range(50)] + [-1]
+for v in list(range(0, 100_000)) + [2**31, 2**32 - 2, 2**32 - 1]:
+    assert table51[min(v, 50)] == chain(v)
+close(0.3 * 17, 5.1)   # ~5 cycles/call at p = 0.3 (min(p, 1-p) * P, P = 17)
 print("L05: all checks passed")

@@ -2,7 +2,7 @@
 
 > **Class** - 01 (deck: Aula/class-01/class-01-measurement.pdf; lab: Labs/lab-01-measurement/)
 > **Main book** - CS:APP 3e §1.9 (Important Themes: Amdahl's law), §5.2 (Expressing Program Performance); Watson 2e ch 1 (Performance Measurement and Tools)
-> **Other refs** - H&P 6e ch 1 (Fundamentals of Quantitative Design); Alls ch 5 (Application Profiling and Tracing); Kokosa 2e ch 3 (Memory Measurements); Fog OC §16 (Testing speed), OA §18 (Measuring performance); BenchmarkDotNet docs <https://benchmarkdotnet.org/articles/overview.html>; dotnet/performance microbenchmark guidelines <https://github.com/dotnet/performance/blob/main/docs/microbenchmark-design-guidelines.md> **[unverified URL]**
+> **Other refs** - H&P 6e ch 1 (Fundamentals of Quantitative Design); Alls ch 5 (Application Profiling and Tracing); Kokosa 2e ch 3 (Memory Measurements); Fog OC §17 (Testing speed), OA §18 (Measuring performance); Akinshin, *Pro .NET Benchmarking* (2019) Ch. 1 (Introducing Benchmarking), Ch. 2 (Common Benchmarking Pitfalls), Ch. 3 (How Environment Affects Performance), Ch. 4 (Statistics for Performance Engineers), Ch. 9 (Hardware and Software Timers); Bakhvalov, *Performance Analysis and Tuning on Modern CPUs* 2e (2024) Ch. 2 (Measuring Performance); Gregg, *Systems Performance* 2e (2021) Ch. 2 (Methodologies), Ch. 12 (Benchmarking); BenchmarkDotNet docs <https://benchmarkdotnet.org/articles/overview.html>; dotnet/performance microbenchmark guidelines <https://github.com/dotnet/performance/blob/main/docs/microbenchmark-design-guidelines.md> **[unverified URL]**
 > **Model course** - MIT 6.172 L1 (Intro & Matrix Multiplication), L10 (Measurement and Timing); CMU 15-213 L15 (Code Optimization, the CPE part)
 
 ---
@@ -27,7 +27,7 @@ where $a$ is the fixed overhead (call, setup) and CPE is the slope. CPE is the r
 $$S = \frac{1}{(1-\alpha) + \alpha/k}, \qquad S_\infty = \frac{1}{1-\alpha}.$$
 Example: $\alpha = 0.6$, $k = 3$ gives $S = 1/(0.4 + 0.2) \approx 1.67$. Profile first; a $10\times$ win on 5% of the time buys under 5%.
 
-**Sources of noise.** Dynamic frequency (turbo, thermal throttling, power plans), SMT siblings sharing a core, other processes, interrupts, ASLR and code alignment, the GC running inside the measured interval, page faults on first touch, JIT tier changes. Fog OC §16 and OA §18 list the hardware-side ones.
+**Sources of noise.** Dynamic frequency (turbo, thermal throttling, power plans), SMT siblings sharing a core, other processes, interrupts, ASLR and code alignment, the GC running inside the measured interval, page faults on first touch, JIT tier changes. Fog OC §17 and OA §18 list the hardware-side ones; Akinshin Ch. 3 catalogues runtime, OS and hardware effects with case studies.
 
 **Tiered compilation and warm-up.** A .NET method first runs as Tier0 (fast JIT, few optimizations). After enough calls it is recompiled at Tier1 (full optimization). Since .NET 8, Dynamic PGO is on by default: an instrumented tier collects type and branch profiles that Tier1 uses (guarded devirtualization, hot/cold layout). Methods with loops can be promoted mid-loop by **on-stack replacement (OSR)**. Consequence: the first thousands of calls measure a different program. BenchmarkDotNet runs pilot and warm-up iterations before the measured ones.
 

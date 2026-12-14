@@ -1,0 +1,301 @@
+Class 02, Data Representation and Bit-Level Tricks. Part 6 of 6: the support parts for review.
+
+Support part one. Pitfall review.
+
+Each pitfall is said as the error, then the correction.
+
+The error is assuming that int overflow throws. The correction is that C sharp arithmetic is unchecked by default and wraps silently; use checked, or the project setting CheckForOverflowUnderflow, where overflow is a bug.
+
+The error is expecting 1 shifted left by 32 to be zero. The correction is that C sharp masks the count to its low 5 bits for 32-bit operands and low 6 bits for 64-bit ones, so the result is 1.
+
+The error is trusting a shift count from C reasoning. The correction is that C leaves shifts by the width or more undefined, while C sharp defines them by masking; check before porting a bit trick.
+
+The error is calling Math dot Abs on a value that may be int dot MinValue. The correction is that it throws there, and so does int dot MinValue divided by minus one; the branch-free absolute value does not throw but silently returns int dot MinValue.
+
+The error is treating shift right as division for negative ints. The correction is that the shift rounds toward minus infinity, minus 7 shifted right by 3 is minus 1, while division rounds toward zero, minus 7 divided by 8 is zero; add the bias 2 to the k minus one for negative values.
+
+The error is mixing int and uint in a comparison and expecting the one-compare trick. The correction is that C sharp promotes both to long, which is correct but is a different comparison; cast both sides to uint yourself.
+
+The error is comparing floats with equals-equals after arithmetic, or expecting NaN to equal NaN. The correction is to compare with a tolerance chosen from the problem, and to test NaN with a NaN check, because NaN compares false with everything.
+
+The error is reordering a floating-point sum and expecting identical bits. The correction is that addition is not associative, so any change of order, including multiple accumulators and SIMD, changes the last bits, and the JIT will not do it for you.
+
+The error is accumulating a long sum in float. The correction is to accumulate in double, or to use pairwise or Kahan summation, since ten million additions of 0.1 f end 8.8 per cent high.
+
+The error is assuming every int fits a float. The correction is that only integers up to 2 to the 24 are all exact; 16,777,217 becomes 16,777,216.
+
+The error is porting C reasoning about out-of-range float-to-int conversions. The correction is that dot NET, since dot NET 9, saturates: NaN becomes zero and too-large values become int dot MaxValue.
+
+The error is using decimal in a numeric hot loop for precision when the data are physical measurements. The correction is that decimal is software arithmetic, a call per operation, and buys nothing for measured data; use double.
+
+The error is using Half as a faster arithmetic type. The correction is that on this JIT each Half add is 80 instructions; use Half for storage and compute in float.
+
+The error is hand-writing a bit hack the base class library already has. The correction is to call BitOperations, which becomes one instruction.
+
+The error is copying a bit hack without its preconditions. The correction is to check the domain: the hand-written Min breaks when x minus y overflows, and a hand-written Log2 must handle x equal to zero.
+
+The error is calling BitConverter dot GetBytes in a loop. The correction is BinaryPrimitives on a Span of bytes, which allocates nothing and compiles to movbe.
+
+The error is putting checked on a hot loop where overflow is impossible. The correction is to leave it unchecked there, because checked adds a branch and a frame and blocks optimisations for nothing.
+
+Three more pitfalls, from the deep examples of this narration.
+
+The error is a loop bound computed as an unsigned count minus one. The correction is to write i less than count, because zero minus one wraps to U Max: CS APP problem 2.25.
+
+The error is testing for a power of two with x AND x minus one equals zero on a signed value without checking the sign. The correction is to require x greater than zero, because int dot MinValue passes the AND test; BitOperations dot IsPow2 already does both.
+
+The error is testing signed overflow with the sum minus x equals y. The correction is to compare signs, or to use checked, because subtraction undoes addition modulo 2 to the w even after an overflow: CS APP problem 2.31.
+
+Support part two. Spoken formula sheet.
+
+How to use it: after each formula's name, pause and say the formula yourself, then hear the answer.
+
+Formula one, unsigned decoding. B 2 U of width w of x equals the sum, for i from zero to w minus one, of x sub i times 2 to the i. U Max equals 2 to the w minus one.
+
+Formula two, two's-complement decoding. B 2 T of width w of x equals minus x sub w minus one times 2 to the w minus one, plus the sum, for i from zero to w minus two, of x sub i times 2 to the i. T Min equals minus 2 to the w minus one. T Max equals 2 to the w minus one, minus one.
+
+Formula three, casting. B 2 U minus B 2 T equals the top bit times 2 to the w. So T 2 U of x equals x plus 2 to the w for negative x, and x otherwise.
+
+Formula four, unsigned addition. The w-bit unsigned sum equals x plus y modulo 2 to the w. It overflowed if and only if the sum is less than x.
+
+Formula five, two's-complement addition. The w-bit signed sum equals x plus y minus 2 to the w on positive overflow, x plus y in the normal range, and x plus y plus 2 to the w on negative overflow. Overflow if and only if the operands share a sign and the result has the other sign.
+
+Formula six, negation. Minus x equals NOT x plus one. Minus T Min equals T Min.
+
+Formula seven, multiplication. The w-bit product is x times y modulo 2 to the w, the same low bits for signed and unsigned. x times 2 to the k equals x shifted left by k.
+
+Formula eight, division by a power of two. For unsigned x, or nonnegative x, x divided by 2 to the k equals x shifted right by k. For negative x, x divided by 2 to the k, rounding toward zero, equals x plus 2 to the k minus one, shifted right arithmetically by k.
+
+Formula nine, unsigned division by 7. With m the ceiling of 2 to the 64 over 7, the floor of x over 7 equals the floor of x times m over 2 to the 64, for every 32-bit x.
+
+Formula ten, the range check. For lo at most hi: lo at most x at most hi, if and only if the uint of x minus lo is at most the uint of hi minus lo.
+
+Formula eleven, the floating-point value. V equals minus one to the s, times M, times 2 to the E. Bias equals 2 to the k minus one, minus one. Normalised: E equals e minus bias, M equals one plus f. Denormalised: E equals one minus bias, M equals f.
+
+Formula twelve, range and precision. Largest finite value: 2 minus 2 to the minus n, times 2 to the bias. Smallest positive normal: 2 to the one minus bias. Smallest positive denormal: 2 to the minus n times 2 to the one minus bias. Precision: n plus one significant bits.
+
+Formula thirteen, spacing. In the binade from 2 to the E to 2 to the E plus one, the spacing is 2 to the E minus n. All integers up to 2 to the n plus one are exact.
+
+Formula fourteen, decimal. The value equals minus one to the sign, times the 96-bit coefficient c, divided by ten to the scale s, with s from zero to 28.
+
+Formula fifteen, the lowest set bit. x AND x minus one clears it. x AND minus x isolates it, giving 2 to the j. A positive x is a power of two if and only if x AND x minus one is zero.
+
+Formula sixteen, the SWAR first step. For a 2-bit field, 2 b 1 plus b 0, minus b 1, equals b 1 plus b 0.
+
+Formula seventeen, the branch-free absolute value. m equals x shifted right arithmetically by 31; the absolute value equals x exclusive-or m, minus m.
+
+Formula eighteen, Log2. Log2 of x equals 31 minus the leading-zero count of x OR 1.
+
+Formula nineteen, the magic reciprocal's error. With m the ceiling of 2 to the 64 over 7, 7 times m equals 2 to the 64 plus 5, and the high half of x times m is the floor of x over 7 whenever x is below 2 to the 64 divided by 5.
+
+Formula twenty, machine epsilon. The spacing just above 1 is 2 to the minus n: 2 to the minus 23 for float, 2 to the minus 52 for double, 2 to the minus 10 for Half.
+
+Formula twenty-one, the coefficient of variation. CV equals StdDev divided by Mean.
+
+Support part three. Implementation routines.
+
+No code is read. Each routine is the order of operations and its one trap.
+
+Routine one, the naive popcount. Take a ulong. Set a counter to zero. For each position i from zero to 63, shift the word right by i, AND with 1, and add to the counter. Return the counter. The trap: it always runs 64 iterations, 384 instructions, whatever the input.
+
+Routine two, Kernighan's popcount. Take a ulong. Set a counter to zero. While the word is not zero, replace it with itself AND itself minus one, which clears the lowest set bit, and increment the counter. Return the counter. The JIT compiles the clearing step to blsr. The trap: the iteration count is the number of set bits, so its cost and its loop-exit branch depend on the data.
+
+Routine three, the SWAR popcount. Take a ulong. Subtract from it the word shifted right by 1 and ANDed with the repeated hex 5 mask: now every 2-bit field holds its count. Add the word ANDed with the repeated hex 3 mask to the word shifted right by 2 and ANDed with the same mask: 4-bit counts. Add the word to itself shifted right by 4, then AND with the repeated hex 0 F mask: byte counts. Multiply by the constant with a 1 in every byte, and shift right by 56 to keep the top byte. The trap: every mask must be a ulong constant with the right suffix, and the final mask in step three is applied after the add, which is safe only because each byte count is at most 8.
+
+Routine four, the intrinsic popcount. Call BitOperations dot PopCount on the ulong. The trap: it is one pop-count instruction only when the CPU supports it; confirm it in the disassembly, or you measured the software fallback.
+
+Routine five, the lab benchmark. Allocate a ulong array of 1,048,576 elements; fill it from a Random seeded with 42 so that each bit is set with the probability given by the Density parameter, 0.1, 0.5 or 0.9. In GlobalSetup, compute the total with all four popcounts and assert that they agree. Each benchmark method loops over the array and sums the popcounts; mark the naive one as the baseline. Add the MemoryDiagnoser and the DisassemblyDiagnoser with depth 1. Record the CPU model and its POPCNT and BMI support. The trap: the helpers may be inlined, so the disassembly of the benchmark loop, not the stand-alone listing, is what you measured.
+
+Routine six, the branch-free absolute value. Compute the mask as the int shifted right arithmetically by 31. Exclusive-or the int with the mask, then subtract the mask. The trap: for int dot MinValue it returns int dot MinValue, silently.
+
+Routine seven, the range check. Subtract lo from x, cast to uint; subtract lo from hi, cast to uint; compare with at most. The trap: it requires lo at most hi, and both casts must be to uint, or C sharp promotes to long and the trick is gone.
+
+Routine eight, the next power of two. Call BitOperations dot RoundUpToPowerOf2 on a uint and cast the result to int. The trap: hand-rolling it instead is writing a bit hack the base class library already exposes.
+
+Routine nine, checked where overflow is a bug and unchecked where it is the algorithm. Multiply two values inside checked when a wrong total would be a bug, so it throws on overflow. For an FNV-style hash, multiply the running uint hash by 16777619 and exclusive-or the next character inside unchecked, because wrap-around is intended. The trap: a project-wide checked setting will make the hash throw unless it is explicitly unchecked.
+
+Routine ten, reading float bits without unsafe code. Call BitConverter dot SingleToInt32Bits on the float, which compiles to one vmovd. To get the unbiased exponent, shift the bits right by 23, AND with hex F F, and subtract 127. The trap: this is correct only for normalised values; denormals, infinities and NaN need their own cases.
+
+Routine eleven, reading a big-endian int from bytes. Call BinaryPrimitives dot ReadInt32BigEndian on the byte array or a span. The JIT emits a length check and one movbe. The trap: BitConverter dot GetBytes in a loop allocates an array per call.
+
+Support part four. Reading route and exercises.
+
+The reading route, addresses only.
+
+Start with CS APP, third edition, chapter 2, Representing and Manipulating Information. Section 2.1, Information Storage: sections 2.1.1 to 2.1.2, pages 72 to 78, for words and hexadecimal; section 2.1.3, page 78 onward, for byte ordering; sections 2.1.6 to 2.1.9 for the bit-level operators and shifts.
+
+Section 2.2, Integer Representations: section 2.2.2, equation 2.1, page 98, for the unsigned encoding; section 2.2.3 for two's complement; section 2.2.4, pages 106 to 110, for casting; sections 2.2.6 to 2.2.7, pages 112 to 119, for extension and truncation.
+
+Section 2.3, Integer Arithmetic: section 2.3.1, pages 120 to 126, unsigned addition; section 2.3.2, pages 126 to 131, two's-complement addition; section 2.3.3, page 131, negation; sections 2.3.4 to 2.3.6, pages 132 to 139, multiplication; section 2.3.7, pages 139 to 143, division by powers of two.
+
+Section 2.4, Floating Point: section 2.4.2, pages 148 to 151, the IEEE representation; sections 2.4.4 to 2.4.5, pages 156 to 160, rounding and operations; section 2.4.6 for conversions.
+
+Then Stallings, Computer Organization and Architecture, eighth edition, chapter 9, Computer Arithmetic. Then Richter, CLR via C sharp, fourth edition, chapters 5 and 15. Then Hejlsberg and others, The C sharp Programming Language, fourth edition, chapter 4. Then the MIT 6.172 lecture 3 slides, Bit Hacks. Then the BitOperations API documentation.
+
+The exercises, addresses only. From CS APP, third edition, chapter 2, the six practice problems worked in this class: practice problem 2.17, pages 101 to 102; practice problem 2.29, pages 129 to 130; practice problem 2.42, page 143; practice problem 2.44, page 144; practice problem 2.46, pages 147 to 148; and practice problem 2.54, pages 161 to 162. Each has its solution in the book. All of them are in exercise list L02, as questions 1 to 6, together with question 7 on C sharp casts and shifts, question 8 on the range check, question 9 on popcount implementations, and question 10 on encoding and accumulation.
+
+The extra practice problems used in this deep narration, addresses only, all in CS APP, third edition, chapter 2, with solutions at the chapter end. Practice problem 2.5, byte ordering, printed page 84, solution pages 180 to 181. Practice problem 2.12, masks, page 91, solution pages 182 to 183. Practice problem 2.23, extraction with zero and sign extension, page 116, solution page 186. Practice problem 2.24, truncation, page 118, solution pages 186 to 187; trust Equation 2.10 over the printed solution table. Practice problem 2.25, the unsigned length bug, page 119, solution page 187. Practice problems 2.27 and 2.28, unsigned overflow and unsigned negation, page 125, solutions on page 188. Practice problems 2.30, 2.31 and 2.32, signed overflow tests, page 130, solutions on page 189. Practice problem 2.33, two's-complement negation, page 131, solution page 189. Practice problem 2.40, multiplying by constants with shifts, page 139, solution page 192. Practice problem 2.45, fractional binary, page 147, solution page 193. Practice problem 2.47, the 5-bit floating-point format, page 153, solutions pages 194 to 195. Practice problem 2.50, round-to-even, page 157, solution page 195. Practice problem 2.51, the Patriot clock with rounding, page 158, solution page 195.
+
+Support part five. Self-test.
+
+Ten questions: the deck's eight self-check questions, then two from the deep material. Pause after each one and answer aloud before you hear the answer.
+
+Question one. What are T Min of width 8 and T Max of width 8, and what is minus 128 times minus 1, cast to sbyte, in an unchecked context?
+
+Pause here and answer before you go on.
+
+T Min of width 8 is minus 128 and T Max of width 8 is 127. The product is computed in int as 128; the cast keeps the low byte, hex 8 0, which reads as minus 128.
+
+Question two. Why does the JIT add a bias when compiling x divided by 8 for a signed int, and not for a uint?
+
+Pause here and answer before you go on.
+
+An arithmetic shift right computes the floor, which rounds toward minus infinity, while C sharp division rounds toward zero; for negative ints the two differ, so the JIT adds 2 to the 3 minus one, that is 7, before shifting, but only when the value is negative, using the sign mask. A uint is never negative, so its floor is already the answer, and one logical shift suffices.
+
+Question three. Show that the uint cast of x minus lo, at most the uint cast of hi minus lo, is equivalent to lo at most x and x at most hi, for lo at most hi.
+
+Pause here and answer before you go on.
+
+hi minus lo is between zero and 2 to the 32 minus one, so its cast is the exact difference d. If x is in range, x minus lo is between zero and d, and the test is true. If x is below lo, the difference is negative and the cast adds 2 to the 32, giving a value above d, so the test is false. If x is above hi, the difference exceeds d, so the test is false.
+
+Question four. Why can't the JIT turn a sum over a double array into four independent accumulators?
+
+Pause here and answer before you go on.
+
+Four accumulators change the order of the additions, and floating-point addition is not associative, so the result could differ; the JIT must preserve the result, so it keeps one serial chain.
+
+Question five. Which inputs make Kernighan's popcount faster than SWAR, and which make it slower?
+
+Pause here and answer before you go on.
+
+Kernighan runs one iteration per set bit, so it wins only on very sparse words, with just a few bits set. On dense or random words it runs more iterations than SWAR's 19 instructions, and its data-dependent loop exit mispredicts.
+
+Question six. How would you confirm, from the disassembly, that BitOperations dot PopCount compiled to pop-count on your machine?
+
+Pause here and answer before you go on.
+
+Run with the DisassemblyDiagnoser attribute, or set the DOTNET JitDisasm environment variable for the method, and look in the Tier-1 listing for a single pop-count instruction, usually preceded by an exclusive-or that zeroes the destination register. If you see a sequence of shifts, masks and a multiply, you measured the software fallback; also check Popcnt dot X64 dot IsSupported.
+
+Question seven. Encode minus 6.5 as an IEEE 754 single.
+
+Pause here and answer before you go on.
+
+6.5 is one point one, zero, one times 2 to the 2. The sign is 1; the biased exponent is 2 plus 127, 129, the bits one, zero, zero, zero, zero, zero, zero, one; the fraction is one, zero, one followed by twenty zeros. The pattern is hex C 0 D 0 0 0 0 0.
+
+Question eight. When is decimal the right type despite its cost?
+
+Pause here and answer before you go on.
+
+When the values are decimal fractions that must be exact in base 10, such as money that must match to the cent. Even then, a long holding cents is exact and much faster; decimal is wrong for physical measurements in a hot loop.
+
+Two more questions, from the deep material of this narration.
+
+Question nine. What are the unsigned and signed values of the byte hex 9 C, and how do they relate?
+
+Pause here and answer before you go on.
+
+156 unsigned and minus 100 signed. They differ by 256, 2 to the 8, because the top bit weighs plus 128 in one reading and minus 128 in the other.
+
+Question ten. Why does the hand-written branch-free Min fail for x equal to 2,000,000,000 and y equal to minus 2,000,000,000?
+
+Pause here and answer before you go on.
+
+x minus y is 4,000,000,000, which overflows an int and wraps to a negative number. The trick reads the sign of that difference, concludes that x is smaller, and returns the larger value. Math dot Min compiles to a compare and a cmov that read the signed condition correctly, with no overflow.
+
+Support part six. Glossary.
+
+Bit vector: a fixed-width list of bits, with the most significant bit at the top.
+
+B 2 U: the unsigned decoding, the sum of the set bits' powers of two.
+
+B 2 T: the two's-complement decoding, where the top bit has negative weight.
+
+T Min and T Max: the smallest and largest two's-complement values of a width, minus 2 to the w minus one and 2 to the w minus one, minus one.
+
+Little endian: the byte order that stores the least significant byte at the lowest address, used by x86-64 and Arm64 under dot NET.
+
+Big endian: the byte order that stores the most significant byte first, common in network protocols and file formats.
+
+Sign extension: widening a signed value by copying its top bit, which keeps the value.
+
+Zero extension: widening an unsigned value by prepending zeros.
+
+Truncation: keeping the low k bits, which reduces the value modulo 2 to the k.
+
+Unchecked context: the C sharp default, in which integer overflow wraps silently.
+
+Checked context: a C sharp context in which integer overflow throws an OverflowException, at the cost of a compare and branch per operation.
+
+Shift-count masking: the C sharp rule that a shift uses only the low 5 or 6 bits of its count, matching x86.
+
+Arithmetic shift: a right shift that copies the sign bit in, used for signed types.
+
+Logical shift: a right shift that brings zeros in, used for unsigned types and the unsigned shift right operator.
+
+Bias, in division: the value 2 to the k minus one added to a negative dividend so that a shift rounds toward zero.
+
+Magic reciprocal: a precomputed constant that turns division by a constant into a multiply and a shift.
+
+lea: the x64 load-effective-address instruction, used to compute a plus a scaled b, for example 9 times x, in one step.
+
+Bounds check: the JIT's test that an array index is in range, written as one unsigned compare.
+
+IEEE 754: the standard for binary floating point, with a sign, a biased exponent and a fraction.
+
+Normalised value: a floating-point value with an implied leading 1 in its significand.
+
+Denormalised value: a floating-point value with exponent field zero and no implied leading 1, which gives gradual underflow.
+
+NaN: not a number, an exponent of all ones with a nonzero fraction, which compares false with everything.
+
+Binade: the range of values between two consecutive powers of two.
+
+Ulp: the unit in the last place, the spacing between neighbouring representable values.
+
+Round to nearest, ties to even: the default IEEE rounding mode, which on a tie makes the last kept bit zero.
+
+Saturation: the dot NET conversion rule that clamps out-of-range floats to int dot MinValue or int dot MaxValue and maps NaN to zero.
+
+decimal: a 16-byte base-10 floating type implemented in software, exact for decimal fractions.
+
+Half: a 2-byte floating type with 11 significant bits, a storage format whose arithmetic goes through float.
+
+Popcount: the number of set bits in a word.
+
+Kernighan's popcount: the loop that clears the lowest set bit until the word is zero.
+
+SWAR: SIMD within a register, doing many narrow additions in one wide integer instruction, with masks keeping fields apart.
+
+blsr: the BMI1 instruction that resets the lowest set bit, x AND x minus one.
+
+BitOperations: the System dot Numerics class whose methods compile to single instructions such as pop-count, lzcnt, tzcnt and rol.
+
+cmov: the conditional move instruction, which selects a value without a branch.
+
+movbe: the x64 instruction that loads and byte-swaps in one step.
+
+BinaryPrimitives: the dot NET class for reading and writing integers in a chosen byte order on spans, without allocation.
+
+Carry flag: the status bit set when an unsigned result does not fit, read by unsigned conditions such as jump if below.
+
+Overflow flag: the status bit set when a signed result does not fit, read by jo and by signed conditions.
+
+Residue: the remainder left after reduction modulo m; the value a fixed-width register keeps.
+
+Machine epsilon: the spacing between 1 and the next representable value, 2 to the minus n.
+
+Gradual underflow: the property, given by denormals, that values near zero are evenly spaced, so the difference of two distinct values is never zero.
+
+Coefficient of variation: a benchmark's StdDev divided by its Mean, the per cent noise of a measurement.
+
+Support part seven. The whole topic in five lines.
+
+One. Bits mean nothing until an instruction reads them, and C sharp picks the instruction from the static type, so reinterpreting a cast is free.
+
+Two. Two's complement is arithmetic modulo 2 to the w with one adder, an asymmetric range, and silent wrap-around unless you ask for checked.
+
+Three. Division is a shift for uint, a shift plus a bias for int, a magic multiply for a constant, and a slow idiv for a variable; and the unsigned one-compare trick is the JIT's own bounds check.
+
+Four. Floating point rounds once per operation, its spacing grows with magnitude, and its addition is not associative, so the JIT keeps your order, and float is the wrong accumulator for long sums.
+
+Five. BitOperations is one instruction, SWAR is parallelism inside a register, decimal and Half arithmetic are software; predict the instruction, read the listing, and measure the ratio.

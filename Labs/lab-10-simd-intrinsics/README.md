@@ -48,7 +48,7 @@ disassembly.
 
 ## Readings
 
-H&P 6e ch 4; Kusswurm 2e ch 4, 8, 12, 15; Fog optimizing_cpp §12-13, optimizing_assembly §13;
+H&P 6e ch 4; Kusswurm 2e ch 4, 8, 12, 15; Fog optimizing_cpp §13-14, optimizing_assembly §13;
 MS Learn SIMD <https://learn.microsoft.com/en-us/dotnet/standard/simd>; vectorization
 guidelines <https://github.com/dotnet/runtime/blob/main/docs/coding-guidelines/vectorization-guidelines.md>;
 BOTR `vectors-and-intrinsics.md`; Hejlsberg 4e ch 18; Watson 2e ch 6 (SIMD).

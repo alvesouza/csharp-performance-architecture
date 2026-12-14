@@ -4,44 +4,198 @@
 \subtitle{High-Performance C\# through Computer Architecture}
 \author{Self-study course}
 \date{}
-\lstset{language=[Sharp]C,morekeywords={var,async,await,ref,readonly,stackalloc,nint,nuint,unmanaged,record,init,scoped,when,is,not,yield}}
+\lstset{language=[Sharp]C,morekeywords={var,async,await,ref,readonly,stackalloc,nint,nuint,unmanaged,record,init,scoped,when,is,not,yield,static,using}}
 \newcommand{\cs}[1]{\texttt{#1}}
+\newcommand{\src}[1]{{\par\footnotesize\color{gray}Source: #1\par}}
+\newcommand{\obs}{{\footnotesize\color{ok}\textbf{[observed]}}}
 
 \begin{document}
 
 \frame{\titlepage}
 
-% ---------------------------------------------------------------
+% =================================================================== OPENING
+\begin{frame}{Agenda}
+\begin{columns}[T]
+\begin{column}{0.48\textwidth}\raggedright
+\begin{enumerate}\small
+  \item Motivation: threads that wait
+  \item Formal setup: processes, exceptions, system calls, descriptors, I/O models, tasks, the thread pool
+  \item Mechanism, bottom-up: syscall cost, batching, Little's law, epoll vs IOCP, the async state machine, \cs{ValueTask}, starvation, Pipelines
+\end{enumerate}
+\end{column}
+\begin{column}{0.48\textwidth}
+\begin{enumerate}\small\setcounter{enumi}{3}
+  \item Worked examples: CS:APP 10.1--10.5; MOS 2.17, 5.8, 5.12, 5.15; list L13 Q7--Q10
+  \item Code: echo server, positioned file reads
+  \item Empirical side: BenchmarkDotNet, \cs{dotnet-counters}, \cs{dotnet-trace}/PerfView, load generation
+  \item Pitfalls, in-class exercises, lab, readings
+\end{enumerate}
+\end{column}
+\end{columns}
+\end{frame}
+
 \begin{frame}{Where this sits}
 \begin{itemize}
   \item \textbf{Previous:} Class 12 --- lock-free structures; threads that compute.
   \item \textbf{This class:} threads that \emph{wait} --- system calls, context switches, how the OS reports I/O completion, and how \cs{async}/\cs{await}, \cs{ValueTask} and Pipelines map onto it.
-  \item \textbf{Next:} Class 14 --- whole-program performance: AOT, startup and profiling (capstone).
+  \item \textbf{Next:} Class 14 --- whole-program performance: linking, startup, AOT and profiling (capstone).
 \end{itemize}
 \medskip
 \textbf{Model-course mapping}
-\begin{itemize}
+\begin{itemize}\small
   \item CMU 15-213 L16 \emph{Processes}, L17 \emph{Exceptional Control Flow}, L18 \emph{System-Level I/O and File Systems}, L19--20 \emph{Network Programming I--II}.
   \item Cornell CS 3410 wk 10--11 (Processes; System calls 1--2).
   \item Harvard CS 61 kernel unit (WeensyOS), process control, Shell pset.
 \end{itemize}
 \end{frame}
 
-% ---------------------------------------------------------------
 \begin{frame}{Learning goals}
 By the end of this class you can:
-\begin{enumerate}
-  \item Explain what a system call and a context switch cost, directly and indirectly.
+\begin{enumerate}\small
+  \item Classify exceptions (interrupt, trap, fault, abort) and explain what a system call and a context switch cost, directly and indirectly.
+  \item Use per-event cost $\times$ rate and Little's law to size threads, interrupts and system calls.
   \item Compare blocking, readiness-based (epoll, kqueue) and completion-based (IOCP, io\_uring) I/O.
   \item Trace an \cs{await} on a socket read from the OS completion back to your continuation.
-  \item Say where an \cs{async} method allocates, and when \cs{ValueTask} removes the allocation.
+  \item Say where an \cs{async} method allocates, and when \cs{ValueTask} or pooling removes the allocation.
   \item Detect and fix thread-pool starvation caused by sync-over-async.
-  \item Parse a byte stream with \cs{System.IO.Pipelines} and stream results with \cs{IAsyncEnumerable<T>}.
+  \item Parse a byte stream with \cs{System.IO.Pipelines} and measure all of it honestly.
 \end{enumerate}
 \end{frame}
 
-% ---------------------------------------------------------------
-\begin{frame}{User mode, kernel mode, system calls}
+% =================================================================== MOTIVATION
+\begin{frame}[fragile]{Motivation 1: one thread per connection}
+\begin{columns}[T]
+\begin{column}{0.5\textwidth}
+\begin{lstlisting}
+var l = new TcpListener(IPAddress.Any, 7000);
+l.Start();
+while (true)
+{
+    TcpClient c = l.AcceptTcpClient();
+    // one thread per client; blocks in Read
+    new Thread(() => Serve(c)).Start();
+}
+\end{lstlisting}
+\end{column}
+\begin{column}{0.47\textwidth}\small
+\begin{itemize}
+  \item Each OS thread reserves a stack (size set by the executable header on Windows, by \cs{ulimit -s} on Linux) and owns a kernel object.
+  \item If the reserve is 1 MiB, 10{,}000 connections reserve $10{,}000$ MiB $\approx 9.8$ GiB of address space (reserved, not committed --- Class 08).
+  \item Almost all of those threads are \emph{asleep}, waiting for bytes.
+\end{itemize}
+\end{column}
+\end{columns}
+\keyidea{A thread blocked on I/O does no work but still costs memory and scheduling. The question of this class: how few threads can serve many waiting operations?}
+\end{frame}
+
+\begin{frame}{Motivation 2: waiting time becomes threads}
+\begin{columns}[T]
+\begin{column}{0.52\textwidth}\small
+\begin{itemize}
+  \item A service receives $\lambda = 600$ requests/s; each waits $W = 50$ ms for a downstream call.
+  \item If the waiting holds a thread, on average $\lambda W = 30$ threads are blocked at every instant (Little's law, below).
+  \item Downstream latency doubles $\Rightarrow$ 60 blocked threads. The thread count follows the \emph{slowest dependency}, not your code.
+  \item With \cs{await}, a waiting request holds no thread; the thread count follows the CPU work.
+\end{itemize}
+\end{column}
+\begin{column}{0.45\textwidth}
+\centering
+\begin{tikzpicture}[font=\scriptsize,x=0.55cm,y=0.5cm]
+  \foreach \i in {0,...,5} {
+    \draw[fill=accent!15] (\i*1.6,4) rectangle (\i*1.6+0.4,4.6);
+    \draw[fill=warn!25] (\i*1.6+0.4,4) rectangle (\i*1.6+1.4,4.6);
+  }
+  \node[anchor=west] at (0,5.2) {blocking: thread held for CPU + wait};
+  \foreach \i in {0,...,5} {
+    \draw[fill=accent!15] (\i*1.6,1.6) rectangle (\i*1.6+0.4,2.2);
+    \draw[dashed,gray] (\i*1.6+0.4,1.9) -- (\i*1.6+1.4,1.9);
+  }
+  \node[anchor=west] at (0,2.8) {async: thread held for CPU only};
+  \draw[fill=accent!15] (0,0) rectangle (0.4,0.5); \node[anchor=west] at (0.5,0.25) {CPU};
+  \draw[fill=warn!25] (3,0) rectangle (3.4,0.5); \node[anchor=west] at (3.5,0.25) {blocked wait};
+\end{tikzpicture}
+\end{column}
+\end{columns}
+\src{numbers from list L13 Q9 (worked example 6).}
+\end{frame}
+
+\begin{frame}{Motivation 3: but \texttt{async} is not free}
+\begin{columns}[T]
+\begin{column}{0.52\textwidth}
+\small Bytes allocated per call, $10^5$ calls after warm-up:\par\smallskip\footnotesize
+\begin{tabular}{@{}lr@{}}
+\toprule
+Method & B/call \\
+\midrule
+\cs{ValueTask<int>}, completes synchronously & 0.0 \\
+\cs{Task<int>}, sync, result 5 (cached) & 0.0 \\
+\cs{Task<int>}, sync, uncached result & 72.0 \\
+\cs{Task<int>}, suspends once & 191.9 \\
+\bottomrule
+\end{tabular}
+\par\smallskip\obs{} \footnotesize\cs{Listas/check/L13/AsyncIo}, i7-9750H, Windows 11, .NET 10.0.1 (re-run for this deck; same as the L13 key).
+\end{column}
+\begin{column}{0.45\textwidth}\small
+\begin{itemize}
+  \item At $10^6$ suspensions/s the last row is $\approx 192$ MB/s of garbage, all for bookkeeping.
+  \item The \cs{async} keyword costs nothing; \emph{suspension} and \cs{Task} objects cost.
+  \item This class explains each row, and how \cs{ValueTask}, \cs{IValueTaskSource} and pooling remove them.
+\end{itemize}
+\end{column}
+\end{columns}
+\end{frame}
+
+\begin{frame}{The road map: from \texttt{await} down to the device}
+\centering
+\begin{tikzpicture}[font=\scriptsize,l/.style={draw,rounded corners,minimum width=6.2cm,minimum height=0.55cm,align=center}]
+  \node[l,fill=accent!12] (a) at (0,3.6) {C\#: \cs{await stream.ReadAsync(buf)} --- state machine, \cs{Task}/\cs{ValueTask}};
+  \node[l,fill=accent!20] (b) at (0,2.8) {thread pool: worker queues, continuations};
+  \node[l,fill=ok!15] (c) at (0,2.0) {runtime I/O engine: IOCP (Windows), epoll (Linux), kqueue (macOS)};
+  \node[l,fill=warn!12] (d) at (0,1.2) {kernel: system call, page cache, driver, interrupt handler};
+  \node[l,fill=gray!20] (e) at (0,0.4) {device: NIC, SSD controller, DMA into memory};
+  \foreach \x/\y in {a/b,b/c,c/d,d/e} \draw[-{Stealth}] (\x) -- (\y);
+  \node[anchor=west,align=left] at (3.5,3.2) {Formal setup and theory\\go bottom-up: devices and\\the kernel first, then the\\runtime, then C\#.};
+  \node[anchor=west,align=left] at (3.5,1.2) {Classes 06--08 are inside\\this box: caches, TLB, pages.};
+\end{tikzpicture}
+\end{frame}
+
+% =================================================================== FORMAL SETUP
+\begin{frame}{Setup 1: process, thread, address space}
+\begin{block}{Definitions (MOS 4e ch.~2; CS:APP 3e \S8.2)}
+\small
+\begin{itemize}
+  \item A \textbf{process} is a running program: a private virtual address space (Class 08), a table of open descriptors/handles, and one or more threads.
+  \item A \textbf{thread} is a logical control flow inside a process: its own registers, program counter and stack; it shares the address space with the other threads.
+  \item The \textbf{scheduler} time-slices runnable threads over the cores; a thread is \emph{running}, \emph{ready} (runnable, waiting for a core) or \emph{blocked} (waiting for an event).
+\end{itemize}
+\end{block}
+\small A .NET \cs{Thread} is one OS thread. A \cs{Task} is \emph{not} a thread: it is an object describing work or a future result that some thread will produce or complete.
+\end{frame}
+
+\begin{frame}{Setup 2: exceptions --- four ways to enter the kernel}
+\small
+\begin{tabular}{@{}llll@{}}
+\toprule
+Class & Cause & Async/sync & Return behaviour \\
+\midrule
+Interrupt & signal from I/O device & async & always returns to next instruction \\
+Trap & intentional exception & sync & always returns to next instruction \\
+Fault & potentially recoverable error & sync & might return to current instruction \\
+Abort & nonrecoverable error & sync & never returns \\
+\bottomrule
+\end{tabular}
+\src{CS:APP 3e \S8.1.2, Figure 8.4 ``Classes of exceptions'' (quoted).}
+\medskip
+\textbf{Seen from .NET}
+\begin{itemize}
+  \item Interrupt: the NIC signals that a packet arrived; eventually your \cs{await} resumes.
+  \item Trap: \cs{File.Read} ends in a \cs{read}/\cs{ReadFile} system call.
+  \item Fault: first touch of a freshly allocated large array $\to$ page fault, zero-filled page (Class 08).
+  \item Abort: a hardware machine-check error; the process does not continue.
+\end{itemize}
+\end{frame}
+
+\begin{frame}{Setup 3: user mode, kernel mode, system calls}
 \begin{columns}[T]
 \begin{column}{0.5\textwidth}
 \centering
@@ -57,19 +211,185 @@ By the end of this class you can:
 \end{column}
 \begin{column}{0.47\textwidth}\small
 \begin{itemize}
-  \item A system call is a controlled \emph{exception} into the kernel (CS:APP ch.~8): save state, switch privilege, run kernel code, return.
-  \item Direct cost: the mode switch and kernel work. Indirect: kernel code and data evict your cache lines and TLB entries; security mitigations add more.
-  \item Interrupts (device done, timer) take the same path without being asked.
+  \item A system call is a \emph{trap}: the program executes \cs{syscall} with the call number in a register (\cs{read} is 0, \cs{write} is 1 on Linux x86-64, CS:APP \S8.1.3).
+  \item The CPU switches privilege, runs the handler, returns to the next instruction.
+  \item Interrupts take the same path without being asked.
 \end{itemize}
 \end{column}
 \end{columns}
-\keyidea{Batch work per system call: one read of 64 KiB beats 64 reads of 1 KiB. Buffered streams, Pipelines and vectored I/O exist for this reason.}
+\keyidea{A system call is not a function call: the mode switch, the kernel's work and the cache/TLB disturbance all count. Batch work per call.}
 \end{frame}
 
-% ---------------------------------------------------------------
-\begin{frame}{Threads, scheduling, context switches}
+\begin{frame}{Setup 4: the context switch}
 \begin{columns}[T]
-\begin{column}{0.48\textwidth}
+\begin{column}{0.55\textwidth}
+\centering
+\begin{tikzpicture}[font=\scriptsize,x=0.82cm,y=0.6cm]
+  \node[anchor=east] at (0,2) {thread A}; \node[anchor=east] at (0,1) {kernel}; \node[anchor=east] at (0,0) {thread B};
+  \draw[very thick,accent] (0.1,2) -- (1.6,2);
+  \draw[-{Stealth}] (1.6,2) -- (1.8,1) node[midway,right] {\tiny read()};
+  \draw[very thick,warn] (1.8,1) -- (2.6,1);
+  \draw[-{Stealth}] (2.6,1) -- (2.8,0);
+  \draw[very thick,ok] (2.8,0) -- (4.6,0);
+  \draw[-{Stealth}] (4.6,0) -- (4.8,1) node[midway,right] {\tiny interrupt};
+  \draw[very thick,warn] (4.8,1) -- (5.4,1);
+  \draw[-{Stealth}] (5.4,1) -- (5.6,2);
+  \draw[very thick,accent] (5.6,2) -- (6.6,2);
+  \draw[decorate,decoration={brace,mirror,amplitude=3pt}] (1.8,-0.6) -- (2.8,-0.6) node[midway,below=2pt] {switch};
+  \draw[-{Stealth}] (0.1,-1.6) -- (6.8,-1.6) node[below] {time};
+\end{tikzpicture}
+\end{column}
+\begin{column}{0.42\textwidth}\small
+\begin{block}{Definition (CS:APP 3e \S8.2.5)}
+The kernel saves the context of the current thread (registers, PC, stack pointer; between processes also the page-table base), restores a saved context of another, and passes control to it.
+\end{block}
+A blocking \cs{read} on an empty socket is exactly this picture: A sleeps, B runs, the device's interrupt makes A ready again.
+\end{column}
+\end{columns}
+\end{frame}
+
+\begin{frame}{Setup 5: Unix I/O --- descriptors and short counts}
+\begin{block}{Definitions (CS:APP 3e \S10.1--10.4)}
+\small
+\begin{itemize}
+  \item \cs{open} returns a \textbf{descriptor}, a small integer: ``always the smallest descriptor that is not currently open in the process'' (\S10.3). Windows returns a \textbf{handle}; .NET wraps either in a \cs{SafeHandle}.
+  \item \cs{read(fd, buf, n)} copies \emph{at most} $n$ bytes from the current file position and returns how many it copied: $0$ means end of file, $-1$ an error.
+  \item A \textbf{short count} --- fewer than $n$ bytes --- is \emph{not} an error: it is normal at EOF, for terminals, pipes and network sockets.
+\end{itemize}
+\end{block}
+\small In .NET: \cs{Stream.Read(buffer)} has the same contract. Loop, or use \cs{ReadExactly} / \cs{ReadAtLeast} (.NET 7+).
+\end{frame}
+
+\begin{frame}{Setup 6: how the kernel represents open files}
+\centering
+\begin{tikzpicture}[font=\scriptsize,c/.style={draw,minimum width=1.3cm,minimum height=0.42cm}]
+  \node[above] at (0,2.4) {descriptor table (per process)};
+  \foreach \i/\t in {0/stdin,1/stdout,2/stderr,3/fd 3,4/fd 4} \node[c,fill=accent!10] (d\i) at (0,2-\i*0.42) {\t};
+  \node[above] at (4.2,2.4) {open file table (shared)};
+  \node[c,fill=ok!15,minimum width=2.8cm,align=center] (f1) at (4.2,1.2) {pos = 1, refcnt = 1};
+  \node[c,fill=ok!15,minimum width=2.8cm,align=center] (f2) at (4.2,0.2) {pos = 0, refcnt = 1};
+  \node[above] at (8.4,2.4) {v-node table (shared)};
+  \node[c,fill=warn!12,minimum width=2.6cm,minimum height=1.2cm,align=center] (v) at (8.4,0.7) {file \cs{foobar.txt}\\size, type, \dots};
+  \draw[-{Stealth}] (d3.east) -- (f1.west); \draw[-{Stealth}] (d4.east) -- (f2.west);
+  \draw[-{Stealth}] (f1.east) -- (v); \draw[-{Stealth}] (f2.east) -- (v);
+\end{tikzpicture}
+\begin{itemize}\small
+  \item Each \cs{open} creates a new open-file-table entry with its own \textbf{file position}.
+  \item \cs{fork} copies the descriptor table: parent and child share entries, hence the position.
+  \item \cs{dup2(old, new)} makes \cs{new} point to \cs{old}'s entry.
+\end{itemize}
+\src{CS:APP 3e \S10.8--10.9; worked example 1 runs this picture.}
+\end{frame}
+
+\begin{frame}{Setup 7: the layers a \texttt{read} goes through}
+\centering
+\begin{tikzpicture}[font=\scriptsize,b/.style={draw,rounded corners,minimum height=0.7cm,align=center,text width=2.4cm}]
+  \node[b,fill=accent!12] (u) at (0,0) {your buffer\\(\cs{byte[]}, \cs{Span})};
+  \node[b,fill=accent!20] (f) at (3.3,0) {\cs{FileStream} /\\\cs{BufferedStream} buffer};
+  \node[b,fill=warn!12] (p) at (6.6,0) {kernel page cache\\(read-ahead)};
+  \node[b,fill=gray!20] (d) at (9.9,0) {device blocks\\(DMA)};
+  \draw[{Stealth}-] (u) -- node[above] {copy} (f);
+  \draw[{Stealth}-] (f) -- node[above] {syscall} (p);
+  \draw[{Stealth}-] (p) -- node[above] {I/O} (d);
+\end{tikzpicture}
+\begin{itemize}\small
+  \item The kernel caches file pages in RAM; on sequential access it reads ahead. A second read of a file usually never touches the device.
+  \item A user-space buffer (CS:APP's Rio package, \cs{FileStream}'s \cs{bufferSize}) turns many small reads into few system calls.
+  \item Each arrow is a copy or a transition with its own cost --- which is why benchmarks must state whether the page cache was warm.
+\end{itemize}
+\src{CS:APP 3e \S10.5 (Rio); MOS 4e ch.~5; \texttt{rules/13\_os-io-async.md}, ``I/O path''.}
+\end{frame}
+
+\begin{frame}{Setup 8: four I/O models}
+\small
+\begin{tabular}{@{}p{0.15\textwidth}p{0.42\textwidth}p{0.35\textwidth}@{}}
+\toprule
+Model & How the program learns about data & Examples \\
+\midrule
+Blocking & the call returns when data is there; the thread sleeps meanwhile & \cs{read()}, \cs{Stream.Read} \\
+Non-blocking & the call returns at once; ``no data yet'' is an error code (\cs{EAGAIN}) & \cs{O\_NONBLOCK} sockets \\
+Readiness & ``this socket is ready now''; then a non-blocking call copies the data & Linux \cs{epoll}, BSD/macOS \cs{kqueue} \\
+Completion & ``your operation finished, the data is in your buffer'' & Windows IOCP, Linux \cs{io\_uring} \\
+\bottomrule
+\end{tabular}
+\medskip
+\begin{itemize}\small
+  \item Readiness: the kernel tells you \emph{when} to do the I/O. Completion: the kernel \emph{does} the I/O and tells you it is done.
+  \item Async in .NET sits on readiness or completion, depending on the OS --- the API is the same.
+\end{itemize}
+\end{frame}
+
+\begin{frame}{Setup 9: tasks, awaiters and continuations}
+\begin{block}{Definitions}
+\small
+\begin{itemize}
+  \item A \textbf{\cs{Task<T>}} is a reference object representing an operation that will complete with a \cs{T} or an exception.
+  \item An expression is \textbf{awaitable} if it has \cs{GetAwaiter()} returning an awaiter with \cs{IsCompleted}, \cs{OnCompleted(Action)} (or \cs{UnsafeOnCompleted}) and \cs{GetResult()}.
+  \item The \textbf{continuation} of an \cs{await} is the rest of the method after it.
+  \item A \textbf{\cs{SynchronizationContext}} decides where a continuation runs (UI thread, request context); with none, it runs on the thread pool.
+  \item The \textbf{\cs{ExecutionContext}} (\cs{AsyncLocal<T>} values, security context) flows across every \cs{await}.
+\end{itemize}
+\end{block}
+\small \cs{await} = ``if not done, register the continuation and return to the caller; when done, resume''.
+\end{frame}
+
+\begin{frame}{Setup 10: the thread pool}
+\begin{columns}[T]
+\begin{column}{0.52\textwidth}
+\centering
+\begin{tikzpicture}[font=\scriptsize,q/.style={draw,fill=accent!15,minimum width=0.3cm,minimum height=0.4cm}]
+  \node[anchor=west] at (-0.2,2.6) {global queue};
+  \foreach \i in {0,...,5} \node[q] at (\i*0.35,2.1) {};
+  \foreach \w in {0,1,2} {
+    \node[draw,rounded corners,fill=ok!15,minimum width=1.3cm] (w\w) at (\w*1.7,0.6) {worker \w};
+    \foreach \i in {0,1} \node[q,fill=warn!15] at (\w*1.7-0.2+\i*0.35,1.2) {};
+  }
+  \node[anchor=west] at (-0.2,-0.1) {local queues (above each worker)};
+  \draw[-{Stealth}] (1.0,1.85) -- (1.7,0.95);
+  \draw[-{Stealth},dashed] (w0) to[bend right=25] node[below] {\tiny steal} (w1);
+\end{tikzpicture}
+\end{column}
+\begin{column}{0.45\textwidth}\small
+\begin{itemize}
+  \item \textbf{Workers} take items from their local queue, then the global queue, then steal from others.
+  \item Continuations of awaits and \cs{Task.Run} work become work items.
+  \item The pool keeps at least a minimum (by default the processor count) and adds threads with a \textbf{hill-climbing} heuristic; when all are blocked it injects new ones only slowly.
+\end{itemize}
+\end{column}
+\end{columns}
+\src{\texttt{rules/13\_os-io-async.md}, ``Thread pool and starvation''; Richter 4e ch.~27--28.}
+\end{frame}
+
+% =================================================================== CORE THEORY
+\begin{frame}{Proposition 1: per-event overhead $\times$ rate = CPU share}
+\begin{block}{Proposition}
+If an event (interrupt, system call, context switch, completion) costs $c$ seconds of CPU and occurs $r$ times per second, it consumes the fraction $u = r\,c$ of one core. The machine can sustain at most $r_{\max} = 1/c$ events/s per core.
+\end{block}
+\textbf{Derivation.}
+\begin{enumerate}\small
+  \item In one second, $r$ events each take $c$ seconds: total busy time $r\,c$ seconds.
+  \item Dividing by the one second available gives the share $u = rc$; $u \le 1$ gives $r \le 1/c$.
+  \item With $k$ events batched into one (interrupt coalescing, one syscall for many bytes), the rate of events falls to $r/k$ and so does the share.
+\end{enumerate}
+\keyidea{This one line explains interrupt coalescing, buffered streams, \cs{epoll\_wait} returning many events at once, and Pipelines. Worked example 3 applies it.}
+\end{frame}
+
+\begin{frame}{Proposition 2: batching reads}
+\begin{block}{Proposition}
+Reading $N$ bytes in chunks of $b$ bytes takes $T(b) = \lceil N/b \rceil\, c_{\text{sys}} + N\, c_{\text{copy}}$, where $c_{\text{sys}}$ is the fixed cost per system call and $c_{\text{copy}}$ the cost per byte. $T$ decreases in $b$ toward the floor $N c_{\text{copy}}$.
+\end{block}
+\textbf{Derivation.} The number of calls is $\lceil N/b\rceil$; each pays $c_{\text{sys}}$; every byte is copied once whatever the chunk size. Only the first term depends on $b$.
+\medskip
+\begin{itemize}\small
+  \item 1 GiB in 1 KiB reads: $1{,}048{,}576$ calls. In 64 KiB reads: $16{,}384$ calls --- 64$\times$ fewer.
+  \item Past the point where $\lceil N/b\rceil c_{\text{sys}} \ll N c_{\text{copy}}$, larger chunks buy nothing --- and very large buffers stop fitting the caches (Class 06).
+  \item $c_{\text{sys}}$ and $c_{\text{copy}}$ are machine-specific: measure them, do not assume.
+\end{itemize}
+\end{frame}
+
+\begin{frame}{Context switches: direct and indirect cost}
+\begin{columns}[T]
+\begin{column}{0.46\textwidth}
 \centering
 \begin{tikzpicture}[font=\scriptsize,st/.style={draw,rounded corners,minimum width=1.7cm,minimum height=0.6cm}]
   \node[st,fill=ok!20] (run) at (0,1.6) {running};
@@ -81,39 +401,108 @@ By the end of this class you can:
   \draw[-{Stealth}] (blk) -- node[below] {I/O done} (rdy);
 \end{tikzpicture}
 \end{column}
-\begin{column}{0.5\textwidth}\small
+\begin{column}{0.52\textwidth}\small
 \begin{itemize}
-  \item A context switch saves one thread's registers and stack pointer and loads another's; between processes it also switches page tables (Class 08).
-  \item Indirect cost: the new thread finds caches, TLB and branch predictors full of someone else's state.
-  \item Each OS thread reserves stack memory and a kernel object; thousands of blocked threads are expensive to hold and to schedule.
+  \item \textbf{Direct:} enter the kernel, save and restore registers, run the scheduler; between processes also switch page tables (Class 08).
+  \item \textbf{Indirect:} the new thread finds the L1/L2 caches, TLB and branch predictors full of the old thread's state, and warms them up again (Classes 05--06).
+  \item Blocking I/O costs \emph{two} switches per operation: out when it sleeps, in when the data arrives.
 \end{itemize}
 \end{column}
 \end{columns}
-\keyidea{A thread blocked on I/O does no work but still costs memory and scheduling. Async frees the thread while the device works.}
+\keyidea{The indirect cost is usually larger than the direct one, and it does not show in the system-call timing --- it shows as slower user code afterwards.}
 \end{frame}
 
-% ---------------------------------------------------------------
-\begin{frame}{Three I/O models}
-\small
-\begin{tabular}{@{}p{0.17\textwidth}p{0.4\textwidth}p{0.35\textwidth}@{}}
-\toprule
-Model & How the program learns about data & Examples \\
-\midrule
-Blocking & the call returns when data is there; the thread sleeps meanwhile & \cs{read()}, \cs{Stream.Read} \\
-Readiness & ``this socket is ready now''; then a non-blocking call copies the data & Linux \cs{epoll}, BSD/macOS \cs{kqueue} \\
-Completion & ``your operation finished, the data is in your buffer'' & Windows IOCP, Linux \cs{io\_uring} \\
-\bottomrule
-\end{tabular}
-
+\begin{frame}{Theorem: Little's law}
+\begin{block}{Theorem (Little's law)}
+In a stable system observed over a long period --- arrivals equal departures on average, and the averages exist --- the mean number of items in the system $L$, the mean arrival rate $\lambda$ and the mean time an item spends in the system $W$ satisfy
+\[ L = \lambda\, W . \]
+\end{block}
+\textbf{Why (sketch).} Draw the number of items present as a function of time over $[0,T]$. The area under the curve counts item-seconds; it equals the sum of the $\lambda T$ items' residence times, $\approx \lambda T \cdot W$. Divide by $T$: the time-average count $L = \lambda W$.
 \medskip
+\small Hypotheses matter: during a traffic step the system is \emph{not} stable, and the law describes the target state, not the transient (worked example 6).
+\end{frame}
+
+\begin{frame}{Corollary: threads needed, blocking vs async}
+\small Let a request use $c$ seconds of CPU and wait $w$ seconds for I/O; arrivals at rate $\lambda$.
+\begin{block}{Corollary}
+\begin{itemize}
+  \item Blocking (a thread is held for the whole request): $N_{\text{block}} = \lambda\,(c + w)$ threads on average.
+  \item Async (a thread is held only while running): $N_{\text{async}} = \lambda\, c$ busy threads on average.
+  \item The ratio is $N_{\text{block}}/N_{\text{async}} = 1 + w/c$.
+\end{itemize}
+\end{block}
+\textbf{Derivation.} Apply $L = \lambda W$ to the set ``requests currently holding a thread''. Blocking: holding time $W = c + w$. Async: holding time $W = c$ (the wait is an incomplete \cs{await}, not a thread).
+\medskip
+\keyidea{I/O-bound services have $w \gg c$, so async needs a factor $1 + w/c$ fewer threads. CPU-bound work ($w \approx 0$) gains nothing from async.}
+\end{frame}
+
+\begin{frame}{Readiness: how \texttt{epoll} works}
+\centering
+\begin{tikzpicture}[font=\scriptsize,b/.style={draw,rounded corners,minimum height=0.65cm,align=center,text width=2.6cm}]
+  \node[b,fill=accent!12] (reg) at (0,1.6) {1. \cs{epoll\_ctl}: register interest in socket $s$};
+  \node[b,fill=warn!12] (wait) at (3.6,1.6) {2. \cs{epoll\_wait}: sleep until some fd is ready};
+  \node[b,fill=ok!15] (ev) at (7.2,1.6) {3. kernel returns a list of ready fds};
+  \node[b,fill=accent!20] (rd) at (7.2,0) {4. non-blocking \cs{recv(s)} copies the bytes};
+  \node[b,fill=gray!15] (ag) at (3.6,0) {5. \cs{EAGAIN}? wait again};
+  \draw[-{Stealth}] (reg) -- (wait); \draw[-{Stealth}] (wait) -- (ev); \draw[-{Stealth}] (ev) -- (rd); \draw[-{Stealth}] (rd) -- (ag); \draw[-{Stealth}] (ag) -- (wait);
+\end{tikzpicture}
 \begin{itemize}\small
-  \item .NET sockets use IOCP on Windows, \cs{epoll} on Linux and \cs{kqueue} on macOS, behind the same \cs{Socket}/\cs{NetworkStream} API.
-  \item With completion I/O the buffer is owned by the OS until completion: it must not move (pinned, or from the POH --- Class 09).
-  \item Regular files are always ``ready'' to \cs{epoll}, so readiness does not help for disk files; async file I/O on Unix-like systems is performed on thread-pool threads.
+  \item One thread can watch thousands of sockets; the copy happens in step 4, into a buffer chosen at that moment.
+  \item On Linux the .NET socket engine runs dedicated threads in \cs{epoll\_wait} and dispatches readiness to continuations.
+  \item Regular files are always ``ready'', so readiness does not help for disk files: .NET performs async file I/O on Linux largely as blocking calls on pool threads.
+\end{itemize}
+\src{\texttt{rules/13\_os-io-async.md}, ``I/O models''.}
+\end{frame}
+
+\begin{frame}{Completion: how IOCP (and \texttt{io\_uring}) work}
+\centering
+\begin{tikzpicture}[font=\scriptsize,b/.style={draw,rounded corners,minimum height=0.65cm,align=center,text width=2.6cm}]
+  \node[b,fill=accent!12] (iss) at (0,1.6) {1. issue overlapped \cs{WSARecv(s, buf)}};
+  \node[b,fill=warn!12] (k) at (3.6,1.6) {2. kernel + NIC fill \cs{buf} (DMA, copy)};
+  \node[b,fill=ok!15] (pkt) at (7.2,1.6) {3. completion packet queued to the port};
+  \node[b,fill=accent!20] (g) at (7.2,0) {4. a thread in \cs{GetQueued}\-\cs{CompletionStatus} wakes};
+  \node[b,fill=ok!20] (c) at (3.6,0) {5. data already in \cs{buf}: run continuation};
+  \draw[-{Stealth}] (iss) -- (k); \draw[-{Stealth}] (k) -- (pkt); \draw[-{Stealth}] (pkt) -- (g); \draw[-{Stealth}] (g) -- (c);
+\end{tikzpicture}
+\begin{itemize}\small
+  \item The buffer is handed over in step 1 and belongs to the OS until step 3.
+  \item \cs{io\_uring} has the same shape with two rings shared by user and kernel: a submission queue and a completion queue --- many operations per system call.
+  \item .NET sockets use IOCP on Windows; \cs{FileStream} opened with \cs{FileOptions.Asynchronous} uses overlapped file I/O there.
 \end{itemize}
 \end{frame}
 
-% ---------------------------------------------------------------
+\begin{frame}{Consequence: who owns the buffer, and for how long}
+\begin{block}{Proposition}
+Under completion I/O the device may write into the buffer at any time between submission and completion, so the buffer's address must not change during that interval.
+\end{block}
+\begin{itemize}\small
+  \item The .NET GC compacts and \emph{moves} objects (Class 09). A \cs{byte[]} passed to an overlapped call is therefore \textbf{pinned} for the duration of the operation.
+  \item Many long-lived pinned buffers fragment the heap; the Pinned Object Heap (\cs{GC.AllocateArray<byte>(n, pinned: true)}, Class 09) and pooled buffers keep them out of the way.
+  \item Under readiness I/O the copy happens in a short synchronous call, so the buffer is pinned only for that call.
+  \item In both models: never touch a buffer you passed to an operation that is still in flight.
+\end{itemize}
+\end{frame}
+
+\begin{frame}{What .NET uses on each OS}
+\footnotesize
+\begin{tabular}{@{}p{0.12\textwidth}p{0.36\textwidth}p{0.44\textwidth}@{}}
+\toprule
+ & Sockets (\cs{Socket}, \cs{NetworkStream}) & Files (\cs{FileStream}, \cs{RandomAccess}) \\
+\midrule
+Windows & IOCP (completion) & overlapped I/O with \cs{FileOptions.Asynchronous} \\
+Linux & epoll-based socket engine (readiness) & blocking calls on pool threads \\
+macOS & kqueue (readiness) & blocking calls on pool threads \\
+\bottomrule
+\end{tabular}
+\src{\texttt{rules/13\_os-io-async.md}, ``I/O models''; deck v1.}
+\medskip
+\begin{itemize}\small
+  \item The API hides \emph{which} model --- not the cost. A file benchmark on Linux measures pool threads doing blocking reads; on Windows, overlapped I/O.
+  \item Lab reports must state the OS for this reason.
+  \item Async does not make one operation faster; it lets few threads serve many concurrent operations.
+\end{itemize}
+\end{frame}
+
 \begin{frame}{Anatomy of \texttt{await socket.ReceiveAsync(buffer)}}
 \centering
 \begin{tikzpicture}[font=\scriptsize,s/.style={draw,rounded corners,fill=accent!12,minimum height=0.65cm,align=center,text width=2.4cm}]
@@ -126,7 +515,6 @@ Completion & ``your operation finished, the data is in your buffer'' & Windows I
   \draw[-{Stealth}] (a) -- (b); \draw[-{Stealth}] (b) -- (c); \draw[-{Stealth}] (c) -- (d);
   \draw[-{Stealth}] (d) -- (e); \draw[-{Stealth}] (e) -- (f);
 \end{tikzpicture}
-
 \medskip
 \begin{itemize}\small
   \item Between 3 and 6 \textbf{no thread is blocked} on this operation: that is the scalability win of async.
@@ -134,8 +522,7 @@ Completion & ``your operation finished, the data is in your buffer'' & Windows I
 \end{itemize}
 \end{frame}
 
-% ---------------------------------------------------------------
-\begin{frame}[fragile]{What the compiler makes of an \texttt{async} method}
+\begin{frame}[fragile]{The async state machine (1): the source}
 \begin{lstlisting}
 async Task<int> CountBytesAsync(Stream s, Memory<byte> buf)
 {
@@ -146,15 +533,127 @@ async Task<int> CountBytesAsync(Stream s, Memory<byte> buf)
 }
 \end{lstlisting}
 \begin{itemize}\small
-  \item The compiler emits a \textbf{state machine} \cs{struct}: fields for \cs{s}, \cs{buf}, \cs{total}, \cs{n}, the state number and the awaiter; \cs{MoveNext()} is a \cs{switch} on the state.
-  \item If every \cs{await} completes synchronously, it runs straight through: no heap allocation except possibly the returned \cs{Task<int>} (cached for some common values).
-  \item On the first \cs{await} that must suspend, the state machine is \textbf{moved to the heap} together with the task it will complete: one allocation per suspended call.
-  \item .NET 11 introduces \emph{runtime async} (the runtime, not the compiler, implements suspension; Toub's .NET 11 post). This course targets .NET 10; treat it as evolving and measure.
+  \item The compiler rewrites this method into a \textbf{state machine} \cs{struct} implementing \cs{IAsyncStateMachine}, and a stub that creates it and calls \cs{MoveNext()} once.
+  \item Locals that live across an \cs{await} (\cs{s}, \cs{buf}, \cs{total}) become \emph{fields}; \cs{n} too, because it is used after the await.
+  \item A \textbf{builder} (\cs{AsyncTaskMethodBuilder<int>}) creates the returned \cs{Task<int>} and completes it.
+\end{itemize}
+\src{\texttt{rules/13\_os-io-async.md}; Richter 4e ch.~28; Watson 2e ch.~4.}
+\end{frame}
+
+\begin{frame}[fragile]{The async state machine (2): the generated shape (simplified)}
+\begin{lstlisting}
+struct CountBytesSM : IAsyncStateMachine {
+    public int state; public AsyncTaskMethodBuilder<int> builder;
+    public Stream s; public Memory<byte> buf; int total, n;
+    ValueTaskAwaiter<int> awaiter;
+    public void MoveNext() {
+        if (state == 0) goto Resume;              // coming back after a suspension
+        total = 0;
+    Loop:
+        awaiter = s.ReadAsync(buf).GetAwaiter();
+        if (!awaiter.IsCompleted) {               // must suspend
+            state = 0;
+            builder.AwaitUnsafeOnCompleted(ref awaiter, ref this);  // boxes 'this' once
+            return;                               // thread goes back to the caller / pool
+        }
+    Resume:
+        n = awaiter.GetResult(); if (n > 0) { total += n; goto Loop; }
+        builder.SetResult(total);
+    } }
+\end{lstlisting}
+\small Simplified (no exception handling); inspect the real output with a decompiler (ILSpy, SharpLab).
+\end{frame}
+
+\begin{frame}{Proposition 3: when an \texttt{async} method allocates}
+\begin{block}{Proposition}
+For an \cs{async} method returning \cs{Task<T>} or \cs{ValueTask<T>}:
+\begin{enumerate}\small
+  \item If every \cs{await} finds \cs{IsCompleted == true}, the state machine stays a struct on the caller's stack: \textbf{no state-machine allocation}.
+  \item Then the result must still be returned: \cs{ValueTask<T>} carries it inline (0 B); \cs{Task<T>} needs a completed task object unless the runtime has a cached one for that value.
+  \item At the \textbf{first} incomplete \cs{await}, the builder boxes the state machine (with its fields and the captured \cs{ExecutionContext} reference) and creates the task it will complete. Later suspensions of the same call reuse the box.
+\end{enumerate}
+\end{block}
+\small\textbf{Check against the motivation table} \obs: (1)+(2) with \cs{ValueTask}: 0.0 B; \cs{Task<int>} with cached 5: 0.0 B; uncached: 72.0 B (one task); suspending: 191.9 B (box + task + scheduling).
+\end{frame}
+
+\begin{frame}{The awaiter protocol: fast path and slow path}
+\centering
+\begin{tikzpicture}[font=\scriptsize,b/.style={draw,rounded corners,minimum height=0.6cm,align=center}]
+  \node[b,fill=accent!12] (g) at (0,1.5) {\cs{awaiter = x.GetAwaiter()}};
+  \node[draw,diamond,aspect=2.2,fill=gray!10,inner sep=1pt] (q) at (4.2,1.5) {\cs{IsCompleted}?};
+  \node[b,fill=ok!15,text width=3.2cm] (fast) at (9.0,2.4) {fast path: \cs{GetResult()} now, continue on the same thread};
+  \node[b,fill=warn!15,text width=3.2cm] (slow) at (9.0,0.6) {slow path: \cs{OnCompleted}\-\cs{(continuation)}, return; resume later on another thread};
+  \draw[-{Stealth}] (g) -- (q);
+  \draw[-{Stealth}] (q) |- node[above,pos=0.75] {yes} (fast);
+  \draw[-{Stealth}] (q) |- node[below,pos=0.75] {no} (slow);
+\end{tikzpicture}
+\medskip
+\begin{itemize}\small
+  \item The fast path is an ordinary function call: no allocation, no queueing, no thread switch.
+  \item The slow path pays: box the state machine, register a callback, later queue a work item, later run it on a pool thread with cold caches.
+  \item Buffered readers, caches and ``data already arrived'' sockets make the fast path common --- that is what \cs{ValueTask} is designed around.
 \end{itemize}
 \end{frame}
 
-% ---------------------------------------------------------------
-\begin{frame}[fragile]{\texttt{ValueTask<T>}: no allocation on the synchronous path}
+\begin{frame}{Contexts: where the continuation runs}
+\begin{columns}[T]
+\begin{column}{0.5\textwidth}
+\centering
+\begin{tikzpicture}[font=\scriptsize,b/.style={draw,rounded corners,minimum height=0.55cm,align=center,text width=2.8cm}]
+  \node[b,fill=warn!12] (done) at (0,2.2) {I/O completes on an I/O thread};
+  \node[b,fill=accent!15] (ui) at (-1.6,0.6) {captured UI context: \cs{Post} to the UI thread};
+  \node[b,fill=ok!15] (pool) at (1.6,0.6) {no context or \cs{ConfigureAwait}\-\cs{(false)}: any pool thread};
+  \draw[-{Stealth}] (done) -- (ui); \draw[-{Stealth}] (done) -- (pool);
+\end{tikzpicture}
+\end{column}
+\begin{column}{0.48\textwidth}\small
+\begin{itemize}
+  \item \cs{await} captures the current \cs{SynchronizationContext} (or non-default \cs{TaskScheduler}) and posts the continuation back to it.
+  \item \cs{ConfigureAwait(false)} skips the capture: resume on any pool thread, no post.
+  \item Use it in library code (callers may be UI apps). ASP.NET Core has no \cs{SynchronizationContext}, so there it changes nothing.
+  \item \cs{ExecutionContext} flows either way.
+\end{itemize}
+\end{column}
+\end{columns}
+\pitfall{Blocking on a task (\cs{.Result}) from a UI thread whose context the continuation needs is the classic deadlock: each waits for the other.}
+\end{frame}
+
+\begin{frame}{\texttt{ValueTask<T>}: one struct, three representations}
+\centering
+\begin{tikzpicture}[font=\scriptsize,b/.style={draw,rounded corners,minimum height=0.6cm,align=center,text width=3.4cm}]
+  \node[draw,fill=accent!12,minimum width=3.2cm,minimum height=1.4cm,align=center] (vt) at (0,1) {\cs{ValueTask<T>}\\(struct)\\object? \_obj; T \_result;\\short \_token};
+  \node[b,fill=ok!15] (r) at (6,2.1) {\_obj == null: result inline\\(synchronous, 0 B)};
+  \node[b,fill=gray!15] (t) at (6,1) {\_obj is \cs{Task<T>}: behaves like the task};
+  \node[b,fill=warn!15] (s) at (6,-0.1) {\_obj is \cs{IValueTaskSource<T>}: reusable, checked by \_token};
+  \draw[-{Stealth}] (vt) -- (r); \draw[-{Stealth}] (vt) -- (t); \draw[-{Stealth}] (vt) -- (s);
+\end{tikzpicture}
+\medskip
+\begin{itemize}\small
+  \item The synchronous case costs nothing; the \cs{Task} case costs what \cs{Task} costs; the source case lets one object back many operations.
+  \item \cs{ManualResetValueTaskSourceCore<T>} implements the source; each \cs{Reset()} increments a version, and the \_token in the struct must match it.
+\end{itemize}
+\src{\texttt{rules/13\_os-io-async.md}, ``\texttt{ValueTask} / \texttt{ValueTask<T>}''.}
+\end{frame}
+
+\begin{frame}{The four \texttt{ValueTask} rules and the bug each prevents}
+\small
+\begin{tabular}{@{}p{0.36\textwidth}p{0.56\textwidth}@{}}
+\toprule
+Rule & Why: the source behind it may be reused \\
+\midrule
+Await it \textbf{once} & after the first await the source may be reset and serving the next operation; a second await reads someone else's result, throws, or hangs \\
+Never await it \textbf{concurrently} & a source supports one continuation at a time \\
+No \cs{.Result} / \cs{GetResult()} before completion & a source need not support blocking; and blocking is sync-over-async \\
+Need any of the above? Call \cs{.AsTask()} \textbf{once} & converts to a \cs{Task} that has none of these restrictions \\
+\bottomrule
+\end{tabular}
+\medskip
+\begin{itemize}\small
+  \item Return \cs{ValueTask<T>} when synchronous completion is common (buffered readers, caches). For methods that nearly always suspend it adds restrictions and saves nothing: return \cs{Task<T>}.
+\end{itemize}
+\end{frame}
+
+\begin{frame}[fragile]{\texttt{ValueTask<T>} in code: no allocation on the synchronous path}
 \begin{lstlisting}
 public ValueTask<byte> ReadByteAsync(CancellationToken ct = default)
 {
@@ -171,10 +670,9 @@ private async ValueTask<byte> RefillAndReadAsync(CancellationToken ct)
     return _buffer[0];
 }
 \end{lstlisting}
-\pitfall{A \texttt{ValueTask} may be awaited \textbf{once}. Never await it twice, never await it concurrently, never read \texttt{.Result} before it completed. Need any of that? Call \texttt{.AsTask()} once and use the \texttt{Task}.}
+\small The public method is \emph{not} \cs{async}: it has no state machine at all. Only the rare refill path builds one. Verify with \cs{[MemoryDiagnoser]}: 0 B/op when the buffer is full.
 \end{frame}
 
-% ---------------------------------------------------------------
 \begin{frame}[fragile]{Pooling the asynchronous path too}
 \begin{lstlisting}
 [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder<>))]
@@ -188,12 +686,10 @@ private async ValueTask<int> ReceiveMessageAsync(Memory<byte> buffer, Cancellati
   \item \cs{PoolingAsyncValueTaskMethodBuilder} (.NET 6+) reuses state-machine boxes from a pool instead of allocating one per suspension.
   \item The BCL does the same internally through \cs{IValueTaskSource}: \cs{Socket.ReceiveAsync(Memory<byte>, ...)} returns a \cs{ValueTask} backed by a reusable object.
   \item Pooling costs bookkeeping and only pays off on hot, frequently-suspending methods: benchmark with \cs{[MemoryDiagnoser]} before and after.
-  \item \cs{ConfigureAwait(false)} in library code: do not capture a \cs{SynchronizationContext} (UI apps) you do not need; ASP.NET Core has none.
 \end{itemize}
 \end{frame}
 
-% ---------------------------------------------------------------
-\begin{frame}[fragile]{Thread-pool starvation}
+\begin{frame}[fragile]{Thread-pool starvation: the mechanism}
 \begin{columns}[T]
 \begin{column}{0.47\textwidth}
 \centering
@@ -216,10 +712,27 @@ private async ValueTask<int> ReceiveMessageAsync(Memory<byte> buffer, Cancellati
 app.MapGet("/user/{id}", (int id) => db.GetUserAsync(id).Result);        // BAD: blocks
 app.MapGet("/user/{id}", async (int id) => await db.GetUserAsync(id));   // GOOD
 \end{lstlisting}
-\small Symptom in \cs{dotnet-counters}: thread-pool queue length rising and thread count creeping up while CPU is low.
 \end{frame}
 
-% ---------------------------------------------------------------
+\begin{frame}{Why the pool cannot rescue itself}
+\centering
+\begin{tikzpicture}[font=\scriptsize,b/.style={draw,rounded corners,minimum height=0.6cm,align=center,text width=2.7cm}]
+  \node[b,fill=warn!15] (a) at (0,1.6) {request blocks a pool thread in \cs{.Result}};
+  \node[b,fill=accent!12] (b) at (4,1.6) {I/O completes; continuation queued};
+  \node[b,fill=warn!25] (c) at (8,1.6) {no free thread: continuation waits};
+  \node[b,fill=gray!15] (d) at (4,0) {pool adds a thread slowly (hill climbing)};
+  \draw[-{Stealth}] (a) -- (b); \draw[-{Stealth}] (b) -- (c);
+  \draw[-{Stealth}] (c) |- (d); \draw[-{Stealth}] (d) -| node[below,pos=0.25] {new thread takes a new request, blocks too} (a);
+\end{tikzpicture}
+\medskip
+\begin{itemize}\small
+  \item New threads are taken by whatever is at the head of the queues --- often new requests, which block in turn.
+  \item Throughput becomes ``as fast as threads are injected''. With a cap (\cs{SetMaxThreads}, container CPU quota) the service can stall completely.
+  \item More threads (\cs{SetMinThreads}) hides the symptom at a memory cost; only removing the blocking fixes it.
+\end{itemize}
+\src{\texttt{rules/13\_os-io-async.md}, ``Thread pool and starvation''; L13 Q9.}
+\end{frame}
+
 \begin{frame}{\texttt{System.IO.Pipelines}: buffers managed for you}
 \centering
 \begin{tikzpicture}[font=\scriptsize,b/.style={draw,rounded corners,minimum height=0.7cm,align=center}]
@@ -230,61 +743,58 @@ app.MapGet("/user/{id}", async (int id) => await db.GetUserAsync(id));   // GOOD
   \draw[-{Stealth}] (sock) -- (w); \draw[-{Stealth}] (w) -- (pipe); \draw[-{Stealth}] (pipe) -- (r);
   \draw[-{Stealth},warn,dashed] (r.south) to[bend left=20] node[below] {\cs{AdvanceTo(consumed, examined)}: frees segments, backpressure} (w.south);
 \end{tikzpicture}
-
 \medskip
 \begin{itemize}\small
   \item Solves the classic stream-parsing chores: growing buffers, messages split across reads, copying leftovers, and backpressure.
   \item Buffers come from a pool; data arrives as a \cs{ReadOnlySequence<byte>} (possibly several segments) that you parse in place.
-  \item The reader says how much it \emph{consumed} and how much it \emph{examined}; the pipe does not wake it again until new data arrives beyond \emph{examined}.
   \item Kestrel (ASP.NET Core) is built on it; \cs{PipeReader.Create(stream)} adapts any \cs{Stream}.
 \end{itemize}
 \end{frame}
 
-% ---------------------------------------------------------------
-\begin{frame}[fragile]{Worked example: a line protocol with Pipelines}
-\begin{columns}[T]
-\begin{column}{0.53\textwidth}
-\begin{lstlisting}
-async Task ProcessLinesAsync(
-  Stream stream, CancellationToken ct)
-{
-  var reader = PipeReader.Create(stream);
-  while (true)
-  {
-    ReadResult res = await reader.ReadAsync(ct);
-    var buf = res.Buffer;
-    while (TryReadLine(ref buf, out var line))
-      HandleLine(line);   // parse in place
-    reader.AdvanceTo(buf.Start, buf.End);
-    if (res.IsCompleted) break;
-  }
-  await reader.CompleteAsync();
-}
-\end{lstlisting}
-\end{column}
-\begin{column}{0.45\textwidth}
-\begin{lstlisting}
-static bool TryReadLine(
-  ref ReadOnlySequence<byte> buf,
-  out ReadOnlySequence<byte> line)
-{
-  SequencePosition? nl =
-    buf.PositionOf((byte)'\n');
-  if (nl is null)
-  { line = default; return false; }
-  line = buf.Slice(0, nl.Value);
-  buf = buf.Slice(
-    buf.GetPosition(1, nl.Value));
-  return true;
-}
-\end{lstlisting}
-\end{column}
-\end{columns}
+\begin{frame}{\texttt{AdvanceTo(consumed, examined)}, precisely}
+\centering
+\begin{tikzpicture}[font=\scriptsize,x=1cm,y=1cm]
+  \draw[fill=gray!25] (0,0) rectangle (4,0.7); \node at (2,0.35) {complete messages};
+  \draw[fill=accent!15] (4,0) rectangle (7.5,0.7); \node at (5.75,0.35) {partial message};
+  \draw[fill=white,dashed] (7.5,0) rectangle (10,0.7); \node at (8.75,0.35) {not yet arrived};
+  \draw[-{Stealth}] (4,1.3) node[above] {\cs{consumed}} -- (4,0.75);
+  \draw[-{Stealth}] (7.5,1.3) node[above] {\cs{examined}} -- (7.5,0.75);
+  \node[below] at (2,-0.05) {released to the pool};
+  \node[below] at (5.75,-0.05) {kept for the next read};
+  \node[below,align=center] at (8.75,-0.05) {next \cs{ReadAsync} waits\\for bytes here};
+\end{tikzpicture}
 \medskip
-\small After the inner loop, \cs{buf.Start} marks what was \emph{consumed} (complete lines); \cs{buf.End} says everything was \emph{examined}, so an incomplete last line waits for more data instead of spinning.
+\begin{itemize}\small
+  \item Bytes before \cs{consumed} are released; you will never see them again.
+  \item Bytes up to \cs{examined} have been looked at: the next \cs{ReadAsync} does not return until \emph{more} data arrives (no busy loop on an incomplete message).
+  \item \cs{examined} too early $\Rightarrow$ the reader wakes up on the same bytes and spins; \cs{consumed} too late $\Rightarrow$ memory grows; \cs{consumed} too far $\Rightarrow$ the partial message is lost (worked example 7).
+\end{itemize}
 \end{frame}
 
-% ---------------------------------------------------------------
+\begin{frame}{Backpressure: the writer waits for the reader}
+\begin{columns}[T]
+\begin{column}{0.5\textwidth}
+\centering
+\begin{tikzpicture}[font=\scriptsize,x=0.38cm,y=0.45cm]
+  \draw[-{Stealth}] (0,0) -- (10.5,0) node[below] {time};
+  \draw[-{Stealth}] (0,0) -- (0,6) node[above] {unread bytes};
+  \draw[dashed,warn] (0,5) -- (10,5) node[right] {pause};
+  \draw[dashed,ok] (0,2.5) -- (10,2.5) node[right] {resume};
+  \draw[thick,accent] (0,0.5) -- (2.5,5) -- (4.5,2.5) -- (6.5,5) -- (8.5,2.5) -- (10,4);
+  \node at (3.3,5.6) {\tiny writer paused};
+\end{tikzpicture}
+\end{column}
+\begin{column}{0.47\textwidth}\small
+\begin{itemize}
+  \item \cs{new PipeOptions(pauseWriterThreshold: P, resumeWriterThreshold: R)}: when unread data reaches $P$, \cs{FlushAsync} does not complete until the reader brings it below $R$.
+  \item A slow consumer slows the producer instead of growing memory without bound.
+  \item The gap $P > R$ is hysteresis: it avoids waking the writer for every few bytes.
+\end{itemize}
+\end{column}
+\end{columns}
+\keyidea{Backpressure is a bounded queue between two stages --- the same idea as a bounded \cs{Channel<T>}.}
+\end{frame}
+
 \begin{frame}[fragile]{Streaming results: \texttt{IAsyncEnumerable<T>}}
 \begin{lstlisting}
 static async IAsyncEnumerable<LogRecord> ReadRecordsAsync(
@@ -306,82 +816,808 @@ await foreach (LogRecord r in ReadRecordsAsync("app.log").WithCancellation(ct))
 \end{itemize}
 \end{frame}
 
-% ---------------------------------------------------------------
 \begin{frame}{Files: the page cache and \texttt{RandomAccess}}
 \begin{itemize}\small
   \item Reads and writes normally go through the OS \textbf{page cache}: a second read of the same file is a memory copy, not a disk access. Benchmarks must say whether the cache was warm.
-  \item \cs{FileStream} adds its own user-space buffer (\cs{bufferSize}); a large \cs{bufferSize} or your own large reads cut system calls.
-  \item \cs{RandomAccess.Read/ReadAsync(handle, buffer, fileOffset)} (.NET 6+): offset-based, no shared file position, thread-safe for parallel reads of one file.
-  \item \cs{File.OpenHandle(path, ..., FileOptions.Asynchronous)} for truly asynchronous I/O on Windows; on Linux file async work runs on pool threads (previous slides).
+  \item \cs{FileStream} adds its own user-space buffer (\cs{bufferSize}); a large \cs{bufferSize} or your own large reads cut system calls (Proposition 2).
+  \item \cs{RandomAccess.Read/ReadAsync(handle, buffer, fileOffset)} (.NET 6+): offset-based, no shared file position, safe for parallel reads of one file.
+  \item \cs{File.OpenHandle(path, ..., FileOptions.Asynchronous)} for overlapped I/O on Windows; on Linux, file async work runs on pool threads.
   \item Memory-mapped files map the page cache into your address space (Class 08): no copy, but page faults on first touch.
 \end{itemize}
 \keyidea{For files, the biggest wins are usually fewer, larger reads and parsing bytes in place --- not async for its own sake.}
 \end{frame}
 
-% ---------------------------------------------------------------
-\begin{frame}{Pitfalls}
+\begin{frame}{Runtime async (.NET 11): the mechanism is moving}
 \begin{itemize}\small
-  \item \cs{.Result}/\cs{.Wait()} on a pool thread: starvation under load.
+  \item In .NET 11 the \emph{runtime} itself can implement async methods, instead of the compiler-generated state machine shown above, aiming to cut the allocation and overhead of suspended calls.
+  \item Sources: Toub, \emph{Performance Improvements in .NET 11} (section ``Runtime Async''); BOTR \cs{runtime-async-codegen.md}.
+  \item This course targets .NET 10. Treat details and defaults as \textbf{subject to change}; the measurements in this deck are for .NET 10.0.1.
+\end{itemize}
+\pitfall{An allocation count for an \cs{async} method is a property of the runtime version. Every lab result states the runtime version, and a new runtime means re-measuring.}
+\end{frame}
+
+% =================================================================== WORKED EXAMPLES
+\begin{frame}[fragile]{Worked example 1: who owns the file position? --- problem}
+\src{CS:APP 3e \S10.3 and \S10.8--10.9, Practice Problems 10.1, 10.2, 10.5, printed pp.~931, 944--946; answers in the book (pp.~951--952). List L13, Q1--Q2.}
+\begin{columns}[T]
+\begin{column}{0.32\textwidth}
+\textbf{10.1} Output?
+\begin{lstlisting}[language=C,basicstyle=\ttfamily\tiny]
+fd1 = Open("foo.txt", O_RDONLY, 0);
+Close(fd1);
+fd2 = Open("baz.txt", O_RDONLY, 0);
+printf("fd2 = %d\n", fd2);
+\end{lstlisting}
+\end{column}
+\begin{column}{0.32\textwidth}
+\textbf{10.2} File is \cs{foobar}. Output?
+\begin{lstlisting}[language=C,basicstyle=\ttfamily\tiny]
+fd1 = Open("foobar.txt", O_RDONLY, 0);
+fd2 = Open("foobar.txt", O_RDONLY, 0);
+Read(fd1, &c, 1);
+Read(fd2, &c, 1);
+printf("c = %c\n", c);
+\end{lstlisting}
+\end{column}
+\begin{column}{0.32\textwidth}
+\textbf{10.5} Same file. Output?
+\begin{lstlisting}[language=C,basicstyle=\ttfamily\tiny]
+fd1 = Open("foobar.txt", O_RDONLY, 0);
+fd2 = Open("foobar.txt", O_RDONLY, 0);
+Read(fd2, &c, 1);
+Dup2(fd2, fd1);
+Read(fd1, &c, 1);
+printf("c = %c\n", c);
+\end{lstlisting}
+\end{column}
+\end{columns}
+\small (Excerpts of the book's programs; \cs{Open}, \cs{Read}, \dots{} are CS:APP's error-checking wrappers.) \textbf{Method:} draw the three kernel tables of Setup 6 after each call.
+\end{frame}
+
+\begin{frame}{Worked example 1: solution}
+\begin{columns}[T]
+\begin{column}{0.52\textwidth}\small
+\begin{enumerate}
+  \item \textbf{10.1.} 0, 1, 2 are open at start. \cs{Open} returns 3; \cs{Close} frees it; the next \cs{Open} returns the lowest free one again: \cs{fd2 = 3}.
+  \item \textbf{10.2.} Two \cs{open} calls $\Rightarrow$ two open-file entries, two positions. \cs{fd2} reads byte 0: \cs{c = f}.
+  \item \textbf{10.5.} After reading via \cs{fd2}, its entry has pos = 1. \cs{Dup2(fd2, fd1)} points \cs{fd1} at that entry: \cs{c = o}.
+\end{enumerate}
+\end{column}
+\begin{column}{0.45\textwidth}
+\centering
+\begin{tikzpicture}[font=\scriptsize,c/.style={draw,minimum width=1.1cm,minimum height=0.42cm}]
+  \node[c,fill=accent!10] (a) at (0,1) {fd1 = 3};
+  \node[c,fill=accent!10] (b) at (0,0.4) {fd2 = 4};
+  \node[c,fill=ok!15,minimum width=1.6cm] (e1) at (2.6,1.2) {pos 0 (closed)};
+  \node[c,fill=ok!25,minimum width=1.6cm] (e2) at (2.6,0.2) {pos 1};
+  \draw[-{Stealth},dashed,gray] (a.east) -- (e1.west);
+  \draw[-{Stealth},thick] (a.east) -- (e2.west);
+  \draw[-{Stealth},thick] (b.east) -- (e2.west);
+  \node[below] at (1.3,-0.2) {10.5 after \cs{Dup2}};
+\end{tikzpicture}
+\end{column}
+\end{columns}
+\medskip
+\small\textbf{Answers} 10.1: \cs{fd2 = 3}; 10.2: \cs{c = f}; 10.5: \cs{c = o} --- as in the book, and as observed by the list's MinGW-w64 runs (\cs{Listas/check/L13/csapp-io}).
+\par\textbf{In .NET:} two \cs{FileStream}s on one file have independent positions; \cs{RandomAccess.Read(handle, buf, offset)} has no shared position at all, which is why concurrent readers use it. Leaked handles (no \cs{Dispose}) exhaust the per-process table.
+\end{frame}
+
+\begin{frame}{Worked example 2: what threads buy a server --- problem}
+\src{Tanenbaum \& Bos, MOS 4e, ch.~2, Problem 17, printed p.~175 [PDF p.~206]; no answer in the book. List L13, Q3.}
+\begin{block}{Statement (verbatim)}
+\small In this problem you are to compare reading a file using a single-threaded file server and a multithreaded server. It takes 12 msec to get a request for work, dispatch it, and do the rest of the necessary processing, assuming that the data needed are in the block cache. If a disk operation is needed, as is the case one-third of the time, an additional 75 msec is required, during which time the thread sleeps. How many requests/sec can the server handle if it is single threaded? If it is multithreaded?
+\end{block}
+\small\textbf{Method.} Single thread: the thread is held for CPU \emph{and} sleep, so throughput $= 1/\text{(mean holding time)}$. Multithreaded: sleeps overlap with other threads' CPU work, so only the CPU time limits throughput (Corollary of Little's law).
+\end{frame}
+
+\begin{frame}{Worked example 2: steps and answer}
+\begin{columns}[T]
+\begin{column}{0.5\textwidth}\small
+\begin{enumerate}
+  \item Mean time per request, single thread: $12 + \tfrac13 \cdot 75 = 37$ ms.
+  \item Throughput: $1000/37 = 27.0$ requests/s.
+  \item Multithreaded (enough threads, disk keeps up): only 12 ms of CPU per request remain: $1000/12 = 83.3$ requests/s.
+  \item Ratio $37/12 = 3.08 = 1 + w/c$ with $w = 25$ ms mean wait --- exactly the corollary.
+\end{enumerate}
+\end{column}
+\begin{column}{0.47\textwidth}
+\centering
+\begin{tikzpicture}[font=\scriptsize,x=0.048cm,y=0.5cm]
+  \node[anchor=east] at (0,2) {1 thread};
+  \draw[fill=accent!20] (0,1.8) rectangle (12,2.2); \draw[fill=warn!25] (12,1.8) rectangle (87,2.2);
+  \draw[fill=accent!20] (87,1.8) rectangle (99,2.2);
+  \node[anchor=east] at (0,1) {thread A};
+  \draw[fill=accent!20] (0,0.8) rectangle (12,1.2); \draw[fill=warn!25] (12,0.8) rectangle (87,1.2);
+  \node[anchor=east] at (0,0.3) {thread B};
+  \draw[fill=accent!20] (12,0.1) rectangle (24,0.5); \draw[fill=accent!20] (24,0.1) rectangle (36,0.5);
+  \draw[fill=accent!20] (36,0.1) rectangle (48,0.5);
+  \draw[-{Stealth}] (0,-0.4) -- (100,-0.4) node[below] {ms};
+\end{tikzpicture}
+\par\footnotesize blue: CPU (12 ms); red: disk sleep (75 ms)
+\end{column}
+\end{columns}
+\medskip
+\small\textbf{Answer.} $\approx 27$ requests/s single-threaded, $83\tfrac13$ multithreaded. The on-disk MOS 3e solutions manual solves the 3rd-edition version (15 ms, 90 ms) by the same method (40 ms; 25 and $66\tfrac23$ requests/s).
+\end{frame}
+
+\begin{frame}{Worked example 2: interpretation for .NET}
+\begin{itemize}\small
+  \item \cs{async} reaches the multithreaded figure \emph{without} one blocked thread per waiting request: the 75 ms become an incomplete \cs{await}, and the thread returns to the pool.
+  \item It does \emph{not} make the 12 ms shorter: CPU work per request is the ceiling, $1/c$ per core.
+  \item To pass $83\tfrac13$ requests/s you must cut $c$ (Classes 04--10) or add cores (Classes 11--12).
+  \item The hidden hypothesis ``the disk keeps up'' matters: if the disk serves one request at a time, it becomes the bottleneck at $1000/75 \approx 13$ misses/s, i.e.\ 40 requests/s at a 1/3 miss rate.
+\end{itemize}
+\keyidea{Async raises the throughput ceiling from $1/(c+w)$ to $1/c$ per thread of CPU. It never raises it beyond that.}
+\end{frame}
+
+\begin{frame}{Worked example 3: interrupts per second --- problem and method}
+\src{MOS 4e, ch.~5, Problems 8 and 12, printed p.~430 [PDF p.~461]; no answers in the book. List L13, Q4--Q5.}
+\begin{block}{Statements (verbatim)}
+\small\textbf{5.8} Suppose that a computer can read or write a memory word in 5 nsec. Also suppose that when an interrupt occurs, all 32 CPU registers, plus the program counter and PSW are pushed onto the stack. What is the maximum number of interrupts per second this machine can process?
+
+\textbf{5.12} A typical printed page of text contains 50 lines of 80 characters each. Imagine that a certain printer can print 6 pages per minute and that the time to write a character to the printer's output register is so short it can be ignored. Does it make sense to run this printer using interrupt-driven I/O if each character printed requires an interrupt that takes 50 $\mu$sec all-in to service?
+\end{block}
+\small\textbf{Method.} Proposition 1: cost per event $c$, rate $r$, share $rc$, ceiling $1/c$.
+\end{frame}
+
+\begin{frame}{Worked example 3: steps, answer, interpretation}
+\small
+\textbf{5.8}
+\begin{enumerate}
+  \item Entry pushes $32 + 2 = 34$ words; the return pops the same 34: $68 \times 5 = 340$ ns per interrupt.
+  \item Ceiling $1/c = 10^9/340 \approx 2.94$ million interrupts/s --- with an empty handler.
+\end{enumerate}
+\textbf{5.12}
+\begin{enumerate}\setcounter{enumi}{2}
+  \item Rate: $50 \times 80 \times 6 = 24{,}000$ characters/min $= 400$ characters/s.
+  \item Share: $400 \times 50\,\mu\text{s} = 20$ ms per second $= 2\,\%$ of the CPU. Busy-waiting would burn 100\,\%.
+\end{enumerate}
+\textbf{Answers.} $\approx 2.9\times 10^6$ interrupts/s (an upper bound); yes, interrupt-driven printing costs 2\,\% of the CPU.
+\medskip
+\par\textbf{Interpretation.} A 10\,GbE NIC sees millions of packets per second: one interrupt per packet would approach the ceiling. NICs coalesce interrupts, and IOCP/epoll hand out completions in batches --- Proposition 1 with $k > 1$.
+\end{frame}
+
+\begin{frame}{Worked example 4: copies, interrupts and wire time --- problem}
+\src{MOS 4e, ch.~5, Problem 15, printed pp.~430--431 [PDF pp.~461--462]; no answer in the book. List L13, Q6.}
+\begin{block}{Statement (verbatim)}
+\scriptsize A local area network is used as follows. The user issues a system call to write data packets to the network. The operating system then copies the data to a kernel buffer. Then it copies the data to the network controller board. When all the bytes are safely inside the controller, they are sent over the network at a rate of 10 megabits/sec. The receiving network controller stores each bit a microsecond after it is sent. When the last bit arrives, the destination CPU is interrupted, and the kernel copies the newly arrived packet to a kernel buffer to inspect it. Once it has figured out which user the packet is for, the kernel copies the data to the user space. If we assume that each interrupt and its associated processing takes 1 msec, that packets are 1024 bytes (ignore the headers), and that copying a byte takes 1 $\mu$sec, what is the maximum rate at which one process can pump data to another? Assume that the sender is blocked until the work is finished at the receiving side and an acknowledgement comes back. For simplicity, assume that the time to get the acknowledgement back is so small it can be ignored.
+\end{block}
+\small\textbf{Method.} Nothing overlaps (the sender waits): add up every stage of one packet, then rate $=$ bytes $/$ time.
+\end{frame}
+
+\begin{frame}{Worked example 4: steps}
+\begin{columns}[T]
+\begin{column}{0.5\textwidth}\small
+\begin{enumerate}
+  \item \textbf{Copies:} user$\to$kernel, kernel$\to$controller, controller$\to$kernel, kernel$\to$user: $4 \times 1024 \times 1\,\mu$s $= 4.096$ ms.
+  \item \textbf{Wire:} $8192$ bits at $10^7$ bit/s $= 0.8192$ ms, plus 1 $\mu$s for the last bit.
+  \item \textbf{Interrupts:} receiver on arrival (1 ms) + sender woken by the acknowledgement (1 ms) $= 2$ ms.
+  \item Total $6.9162$ ms per packet; rate $1024/6.9162\,\text{ms} \approx 148{,}058$ B/s $\approx 1.18$ Mbit/s.
+\end{enumerate}
+\end{column}
+\begin{column}{0.47\textwidth}
+\centering
+\begin{tikzpicture}[font=\scriptsize,x=0.6cm,y=0.6cm]
+  \draw[fill=warn!35] (0,0) rectangle (5.92,1); \node at (2.96,0.5) {copies 59.2\,\%};
+  \draw[fill=accent!25] (5.92,0) rectangle (8.81,1); \node[below] at (7.37,0) {intr.\ 28.9\,\%};
+  \draw[fill=ok!30] (8.81,0) rectangle (10,1);
+  \node[above] at (9.4,1) {wire 11.9\,\%};
+  \draw[-{Stealth}] (0,2.1) -- (10,2.1) node[above left] {one packet: 6.9162 ms};
+\end{tikzpicture}
+\par\footnotesize shares computed in \cs{deck\_numbers.py} (scratch)
+\end{column}
+\end{columns}
+\medskip
+\small\textbf{Answer.} $\approx 148$ KB/s, under 12\,\% of the 10 Mbit/s link. The on-disk MOS 3e manual (4 copies, 2 interrupts, 0.83 ms on the wire) gets 6.93 ms and 147,763 B/s: the same up to rounding. Counting only the receiver's interrupt: 173,084 B/s.
+\end{frame}
+
+\begin{frame}{Worked example 4: interpretation}
+\begin{itemize}\small
+  \item The wire is 12\,\% of the time; copies and interrupts are the other 88\,\%. Faster links make that ratio worse, not better.
+  \item Every modern fast I/O technique attacks one of the two big bars:
+  \begin{itemize}\small
+    \item \textbf{copies}: scatter/gather I/O, DMA straight into user buffers, registered buffers in \cs{io\_uring}, pooled buffers parsed in place (Pipelines);
+    \item \textbf{interrupts and transitions}: coalescing, batching many operations per system call, completion queues drained in bulk.
+  \end{itemize}
+  \item The blocked sender (stop-and-wait) is the third loss: pipelining several packets in flight would overlap the stages --- exactly what async I/O lets one thread do.
+\end{itemize}
+\keyidea{Account for time per stage before optimizing; the slowest-looking component (the wire) is often not the bottleneck.}
+\end{frame}
+
+\begin{frame}[fragile]{Worked example 5: what does an \texttt{async} method allocate? --- problem}
+\src{List L13, Q7 (original exercise on the async state machine).}
+\begin{lstlisting}
+static async ValueTask<int> VtSync(int x)      { await new ValueTask(); return x + 1000; }
+static async Task<int>      TaskSync(int x)    { await Task.CompletedTask; return x; }
+static async Task<int>      TaskSuspend(int x) { await Task.Yield(); return x + 1000; }
+\end{lstlisting}
+\small Predict, for each call, whether it allocates and what:
+(a) \cs{VtSync(i)}; (b) \cs{TaskSync(5)}; (c) \cs{TaskSync(1000 + i)}; (d) \cs{TaskSuspend(i)}.
+Then: why are the bytes per call of (d) much larger than those of (c), and how can (d) be made cheaper when it is hot?
+\medskip
+\par\textbf{Method.} Apply Proposition 3: does any \cs{await} find \cs{IsCompleted == false}? If not, what object, if any, must carry the result?
+\end{frame}
+
+\begin{frame}{Worked example 5: steps and observed answer}
+\begin{columns}[T]
+\begin{column}{0.5\textwidth}\small
+\begin{enumerate}
+  \item (a) awaits a completed \cs{ValueTask}: no suspension; result inline in the returned struct $\Rightarrow$ 0 B.
+  \item (b) no suspension; \cs{Task<int>} for 5 comes from the runtime's small-value cache $\Rightarrow$ 0 B.
+  \item (c) no suspension, but 1000 + i is not cached: one completed \cs{Task<int>} per call.
+  \item (d) \cs{Task.Yield()} always suspends: box the state machine (+ \cs{ExecutionContext} reference), allocate the task, queue the continuation.
+\end{enumerate}
+\end{column}
+\begin{column}{0.47\textwidth}
+\small\obs{} B/call, $10^5$ calls after warm-up:\par\smallskip
+\begin{tabular}{@{}lr@{}}
+\toprule
+(a) \cs{VtSync} & 0.0 \\
+(b) \cs{TaskSync(5)} & 0.0 \\
+(c) \cs{TaskSync(1000+i)} & 72.0 \\
+(d) \cs{TaskSuspend} & 191.9 \\
+\bottomrule
+\end{tabular}
+\par\footnotesize i7-9750H, .NET 10.0.1; asserted: (a), (b) $= 0$; (c) $\ge 64$; (d) $>$ (c). Bytes depend on the runtime version.
+\end{column}
+\end{columns}
+\smallskip
+\small\textbf{Reducing (d).} \cs{ValueTask<T>} over a reusable \cs{IValueTaskSource<T>}; or the pooling builder; or suspend once per buffer, not per item.
+\end{frame}
+
+\begin{frame}[fragile]{Worked example 5: how the number was measured}
+\begin{lstlisting}
+static double PerCall(Func<int, ValueTask> body)
+{
+    for (int i = 0; i < 1000; i++) body(i).AsTask().Wait();    // warm up: tier-up, caches
+    long before = GC.GetTotalAllocatedBytes(precise: true);
+    for (int i = 0; i < N; i++) { var t = body(i); if (!t.IsCompleted) t.AsTask().Wait(); }
+    return (GC.GetTotalAllocatedBytes(precise: true) - before) / (double)N;
+}
+double suspend = PerCall(async i => await TaskSuspend(i));
+\end{lstlisting}
+\begin{itemize}\small
+  \item \cs{GC.GetTotalAllocatedBytes(precise: true)} counts bytes allocated by the whole process; the lambda wrapper itself is included in every row equally.
+  \item Warm-up first: tier-0 code and first-call initialization allocate too (Class 03).
+  \item The cross-check is BenchmarkDotNet's \cs{[MemoryDiagnoser]} (Allocated column) on the same methods.
+\end{itemize}
+\src{\texttt{Listas/check/L13/AsyncIo/Program.cs} (excerpt); \cs{.Wait()} here is a test harness on a console app, not server code.}
+\end{frame}
+
+\begin{frame}{Worked example 6: quantifying starvation --- problem}
+\src{List L13, Q9 (original exercise on sync-over-async).}
+\small An ASP.NET Core service on a 6-core/12-thread machine (pool minimum: 12 worker threads) handles each request with \cs{var data = httpClient.GetStringAsync(url).Result;}; the downstream call takes $W = 50$ ms. Assume that when every worker is blocked the pool injects one extra thread every 0.5 s, and ignore CPU time.
+\begin{enumerate}[(a)]\small
+  \item By Little's law, how many workers are blocked at 200 requests/s? At 600? What rate can 12 blocked-style threads sustain?
+  \item A traffic step from 0 to 600 requests/s arrives. How long until the pool has enough threads, and how many requests queue up meanwhile (capacity grows linearly as threads are injected)?
+  \item Counters during the incident: thread count 12, 22, 32, 33; queue length 0, 1{,}380, 1{,}640, 0; CPU 3, 6, 9, 9\,\% at $t = 0, 5, 10, 15$ s. Which numbers say starvation, not CPU saturation?
+  \item Give the fix and the threads it needs at 600 requests/s.
+\end{enumerate}
+\end{frame}
+
+\begin{frame}{Worked example 6: (a) and (b)}
+\begin{columns}[T]
+\begin{column}{0.5\textwidth}\small
+\begin{enumerate}
+  \item (a) $L = \lambda W$: $200 \times 0.05 = 10$ threads (fits in 12); $600 \times 0.05 = 30$. Twelve threads sustain $12/0.05 = 240$ requests/s.
+  \item (b) 18 missing threads at 2/s: \textbf{9 s}. Capacity $c(t) = (12 + 2t)/0.05 = 240 + 40t$ requests/s.
+  \item Backlog $= \int_0^9 (600 - 240 - 40t)\,dt = 3240 - 1620 = \mathbf{1620}$ requests, $\approx 2.7$ s of extra wait at 600 requests/s --- and it still has to drain.
+\end{enumerate}
+\end{column}
+\begin{column}{0.47\textwidth}
+\centering
+\begin{tikzpicture}[font=\scriptsize,x=0.42cm,y=0.0055cm]
+  \fill[warn!25] (0,600) -- (9,600) -- (9,600) -- (0,240) -- cycle;
+  \draw[-{Stealth}] (0,0) -- (11,0) node[below] {$t$ (s)};
+  \draw[-{Stealth}] (0,0) -- (0,720) node[left] {req/s};
+  \draw[thick,warn] (0,600) -- (10.5,600) node[above left] {demand 600};
+  \draw[thick,accent] (0,240) -- (9,600) -- (10.5,600);
+  \node[accent,anchor=west] at (3.2,300) {capacity $240 + 40t$};
+  \node at (2.6,500) {1620};
+  \foreach \x in {0,3,6,9} \draw (\x,0) -- (\x,-15) node[below] {\x};
+  \draw (0,240) -- (-0.2,240) node[left] {240};
+\end{tikzpicture}
+\end{column}
+\end{columns}
+\medskip
+\small The shaded triangle is the backlog. Little's law gave the target (30 threads); the transient is a separate calculation, because the system is not stable while the pool ramps.
+\end{frame}
+
+\begin{frame}{Worked example 6: (c) reading the counters, (d) the fix}
+\small
+\begin{tabular}{@{}lrrrr@{}}
+\toprule
+Time (s) & 0 & 5 & 10 & 15 \\
+\midrule
+ThreadPool Thread Count & 12 & 22 & 32 & 33 \\
+ThreadPool Queue Length & 0 & 1,380 & 1,640 & 0 \\
+CPU Usage (\%) & 3 & 6 & 9 & 9 \\
+Requests/s served & 0 & 440 & 600 & 600 \\
+\bottomrule
+\end{tabular}
+\begin{enumerate}\small\setcounter{enumi}{3}
+  \item (c) Thread count rising $\approx 2$/s, a long queue, CPU under 10\,\%: threads exist but are \emph{blocked}. CPU saturation would show high CPU and a stable thread count. Worse: the HTTP completion's own continuation needs a pool thread, so with a thread cap the service can stall completely.
+  \item (d) \cs{var data = await httpClient.GetStringAsync(url);}. A waiting request holds no thread; the pool only needs threads for the CPU work (well under 12), and latency is $W$ again.
+\end{enumerate}
+\end{frame}
+
+\begin{frame}{Worked example 7: short reads and partial messages --- problem}
+\src{List L13, Q10 (original exercise; builds on CS:APP 3e \S10.4--10.5, short counts and Rio).}
+\begin{enumerate}[(a)]\small
+  \item A stream returns at most 3 bytes per \cs{Read} (a socket under load behaves like this). \cs{stream.Read(buf, 0, 10)} returns 3. Is that an error? How do you read exactly 10 bytes, and what if the stream ends first?
+  \item A line protocol arrives in three packets: \cs{"alpha\textbackslash nbe"}, \cs{"ta\textbackslash ngam"}, \cs{"ma\textbackslash n"}. The reader parses every complete line in \cs{result.Buffer}, then calls either \cs{AdvanceTo(buffer.Start, buffer.End)} (\cs{buffer} = what remains after the last newline) or \cs{AdvanceTo(result.Buffer.End)}. Which lines does each version produce?
+  \item Why is the Pipelines version cheaper than \cs{StreamReader.ReadLineAsync} in a server hot path?
+\end{enumerate}
+\medskip
+\small\textbf{Method.} (a) Setup 5's contract. (b) Draw the pipe's buffer after each packet with the \cs{consumed}/\cs{examined} marks.
+\end{frame}
+
+\begin{frame}{Worked example 7: the buffer, packet by packet}
+\centering
+\begin{tikzpicture}[font=\scriptsize\ttfamily,x=0.42cm,y=0.55cm]
+  \node[anchor=west,font=\scriptsize\bfseries] at (0,4.7) {correct: AdvanceTo(buffer.Start, buffer.End)};
+  \node[anchor=west] at (0,4) {pkt 1: [alpha\textbackslash n|be]   -> "alpha", keep "be"};
+  \node[anchor=west] at (0,3.3) {pkt 2: [beta\textbackslash n|gam]  -> "beta",  keep "gam"};
+  \node[anchor=west] at (0,2.6) {pkt 3: [gamma\textbackslash n|]    -> "gamma"};
+  \node[anchor=west,font=\scriptsize\bfseries,text=warn] at (0,1.6) {buggy: AdvanceTo(result.Buffer.End)};
+  \node[anchor=west] at (0,0.9) {pkt 1: [alpha\textbackslash n be]  -> "alpha", "be" released};
+  \node[anchor=west] at (0,0.2) {pkt 2: [ta\textbackslash n gam]    -> "ta",    "gam" released};
+  \node[anchor=west] at (0,-0.5) {pkt 3: [ma\textbackslash n]       -> "ma"};
+\end{tikzpicture}
+\medskip
+\begin{itemize}\small
+  \item (a) Not an error: a short count. \cs{stream.ReadExactly(buf)} (.NET 7+) loops and throws \cs{EndOfStreamException} if the stream ends; \cs{ReadAtLeast(buf, min, throwOnEndOfStream: false)} returns what it got. Observed: \cs{Read} returned 3; \cs{ReadExactly} filled all 10 bytes.
+  \item (b) Correct: \cs{alpha, beta, gamma}. Buggy: \cs{alpha, ta, ma}. Both asserted in \cs{AsyncIo} \obs.
+  \item (c) No \cs{string} per line, no copy through a decoder; pooled segments parsed in place; partial messages stay in the pipe; backpressure.
+\end{itemize}
+\end{frame}
+
+\begin{frame}[fragile]{Worked example 7: the check program}
+\begin{lstlisting}
+foreach (string c in chunks)
+{
+    await pipe.Writer.WriteAsync(Encoding.ASCII.GetBytes(c));   // one network "packet"
+    ReadResult result = await pipe.Reader.ReadAsync();
+    ReadOnlySequence<byte> buffer = result.Buffer;
+    SequencePosition? nl;
+    while ((nl = buffer.PositionOf((byte)'\n')) is not null)
+    {
+        lines.Add(Encoding.ASCII.GetString(buffer.Slice(0, nl.Value)));
+        buffer = buffer.Slice(buffer.GetPosition(1, nl.Value));  // skip the '\n'
+    }
+    if (correct) pipe.Reader.AdvanceTo(buffer.Start, buffer.End); // keep partial line
+    else         pipe.Reader.AdvanceTo(result.Buffer.End);        // bug: partial line lost
+}
+\end{lstlisting}
+\small A \cs{Pipe} in memory replays the three packets deterministically --- the way to unit-test a parser for every split point, without a socket. (\cs{GetString} here is test code; a server parses the span in place.)
+\src{\texttt{Listas/check/L13/AsyncIo/Program.cs}, method \texttt{Parse} (excerpt).}
+\end{frame}
+
+\begin{frame}[fragile]{Worked example 8: four ways to misuse a \texttt{ValueTask} --- problem}
+\src{List L13, Q8 (original exercise on the \texttt{ValueTask} rules).}
+\small \cs{socket.ReceiveAsync(Memory<byte>)} returns a \cs{ValueTask<int>} that may be backed by a single reusable \cs{IValueTaskSource} per socket. What can go wrong, and what is the fix?
+\begin{lstlisting}
+// (a)
+ValueTask<int> vt = socket.ReceiveAsync(buf);
+int n = await vt;
+if (n == 0) n = await vt;
+// (b)
+int n = socket.ReceiveAsync(buf).Result;
+// (c)
+ValueTask<int> r1 = s1.ReceiveAsync(b1), r2 = s2.ReceiveAsync(b2);
+await Task.WhenAll(r1, r2);
+// (d)
+public async ValueTask<Order> LoadOrderAsync(int id) =>   // always hits the database
+    await _db.QuerySingleAsync<Order>("...", new { id });
+\end{lstlisting}
+\end{frame}
+
+\begin{frame}{Worked example 8: answers}
+\begin{enumerate}\small
+  \item[(a)] \textbf{Double await.} After the first \cs{await} the source may have been reset and reused by the next receive: the second await can see another operation's result, throw, or hang. Await once; keep the \cs{int}.
+  \item[(b)] \textbf{\cs{.Result} before completion.} Not supported by an \cs{IValueTaskSource}, and it is sync-over-async (worked example 6). Use \cs{await}; if a blocking API is unavoidable, \cs{.AsTask()} first.
+  \item[(c)] \textbf{Does not compile:} \cs{Task.WhenAll} takes \cs{Task}s. \cs{await Task.WhenAll(r1.AsTask(), r2.AsTask())}, or await them one after the other --- each consumed exactly once.
+  \item[(d)] \textbf{Not a bug, no gain.} A method that nearly always suspends allocates its box anyway; \cs{ValueTask} only adds restrictions for callers. Return \cs{Task<Order>} unless a measured cache-hit path completes synchronously often.
+\end{enumerate}
+\keyidea{(a)--(c) are the rules of the \cs{ValueTask} slide; (d) is the cost model of Proposition 3.}
+\end{frame}
+
+% =================================================================== CODE
+\begin{frame}[fragile]{Code: a line-echo server with Pipelines (the lab's v2)}
+\begin{lstlisting}
+static async Task EchoLinesAsync(Socket socket)
+{
+    await using var stream = new NetworkStream(socket, ownsSocket: true);
+    PipeReader reader = PipeReader.Create(stream);
+    PipeWriter writer = PipeWriter.Create(stream);
+    while (true)
+    {
+        ReadResult result = await reader.ReadAsync();
+        ReadOnlySequence<byte> buffer = result.Buffer;
+        while (TryReadLine(ref buffer, out ReadOnlySequence<byte> line))
+        {   foreach (ReadOnlyMemory<byte> seg in line) writer.Write(seg.Span);
+            writer.Write("\n"u8); }
+        await writer.FlushAsync();                    // backpressure point
+        reader.AdvanceTo(buffer.Start, buffer.End);   // keep the partial line
+        if (result.IsCompleted) break;
+    }
+    await reader.CompleteAsync(); await writer.CompleteAsync();
+}
+\end{lstlisting}
+\src{\texttt{rules/13\_os-io-async.md}, ``Code patterns''; \texttt{TryReadLine} is on the next slide.}
+\end{frame}
+
+\begin{frame}[fragile]{Code: \texttt{TryReadLine} and what each step does}
+\begin{columns}[T]
+\begin{column}{0.5\textwidth}
+\begin{lstlisting}
+static bool TryReadLine(
+  ref ReadOnlySequence<byte> buf,
+  out ReadOnlySequence<byte> line)
+{
+  SequencePosition? nl =
+    buf.PositionOf((byte)'\n');
+  if (nl is null)
+  { line = default; return false; }
+  line = buf.Slice(0, nl.Value);
+  buf = buf.Slice(
+    buf.GetPosition(1, nl.Value));
+  return true;
+}
+\end{lstlisting}
+\end{column}
+\begin{column}{0.47\textwidth}\small
+\begin{itemize}
+  \item \cs{PositionOf} searches across segments (vectorized per segment, Class 10).
+  \item \cs{Slice} creates views: no bytes are copied.
+  \item \cs{buf} shrinks past each newline; what is left at the end is the partial line.
+  \item Alternative: \cs{SequenceReader<byte>.TryReadTo(out line, (byte)'\textbackslash n')}.
+\end{itemize}
+\textbf{Verify:} replay every split of a test message through an in-memory \cs{Pipe} (worked example 7); then load-test (lab).
+\end{column}
+\end{columns}
+\end{frame}
+
+\begin{frame}[fragile]{Code: positioned, parallel file reads}
+\begin{lstlisting}
+using SafeFileHandle h = File.OpenHandle(path, FileMode.Open, FileAccess.Read,
+                                         FileShare.Read, FileOptions.Asynchronous);
+long length = RandomAccess.GetLength(h);
+const int Block = 1 << 20;                                   // 1 MiB per read
+int blocks = (int)((length + Block - 1) / Block);
+long[] counts = new long[blocks];
+await Parallel.ForAsync(0, blocks, async (i, ct) =>
+{
+    byte[] buf = ArrayPool<byte>.Shared.Rent(Block);
+    try {
+        int n = await RandomAccess.ReadAsync(h, buf.AsMemory(0, Block), i * (long)Block, ct);
+        counts[i] = buf.AsSpan(0, n).Count((byte)'\n');        // vectorized count
+    } finally { ArrayPool<byte>.Shared.Return(buf); }
+});
+\end{lstlisting}
+\small No shared position (offsets are explicit), pooled 1 MiB buffers (few system calls), one slot per block (no sharing, Class 11). \textbf{Verify:} total equals a sequential \cs{File.ReadLines(path).Count()} on a test file; time it cold and warm.
+\end{frame}
+
+% =================================================================== EMPIRICAL
+\begin{frame}{Empirical side: what to measure, with what}
+\small
+\begin{tabular}{@{}p{0.34\textwidth}p{0.58\textwidth}@{}}
+\toprule
+Quantity & Tool / estimator \\
+\midrule
+Bytes allocated per operation & BenchmarkDotNet \cs{[MemoryDiagnoser]}; \cs{GC.GetTotalAllocatedBytes(true)} deltas; counters: allocation rate $\div$ request rate \\
+Work items, lock contention per op & BenchmarkDotNet \cs{[ThreadingDiagnoser]} \\
+Throughput, latency p50/p99 & a load generator (lab \cs{Lab13.LoadGen}), many runs \\
+Thread count, pool queue length, CPU & \cs{dotnet-counters monitor --counters System.Runtime} \\
+Where threads wait, and on what & \cs{dotnet-trace} thread-time profile; PerfView Thread Time \\
+System calls, context switches & OS tools (Linux \cs{perf trace}, \cs{strace -c}; Windows ETW via PerfView) \\
+\bottomrule
+\end{tabular}
+\medskip
+\par Report ratios against a baseline, with CPU, OS, runtime version and client placement.
+\end{frame}
+
+\begin{frame}[fragile]{BenchmarkDotNet for async code}
+\begin{lstlisting}
+[MemoryDiagnoser, ThreadingDiagnoser]
+public class ReadByteBench
+{
+    private readonly BufferedByteReader _r = new(new MemoryStream(new byte[1 << 20]));
+
+    [Benchmark(Baseline = true)]
+    public async Task<int> TaskVersion() {
+        _r.Reset(); int s = 0;
+        for (int i = 0; i < 1000; i++) s += await _r.ReadByteTaskAsync(); return s; }
+
+    [Benchmark]
+    public async ValueTask<int> ValueTaskVersion() {
+        _r.Reset(); int s = 0;
+        for (int i = 0; i < 1000; i++) s += await _r.ReadByteAsync(); return s; }
+}
+\end{lstlisting}
+\begin{itemize}\small
+  \item BenchmarkDotNet awaits \cs{Task}/\cs{ValueTask} benchmarks; \emph{Allocated} = bytes per invocation; \emph{Completed Work Items} counts pool items; \emph{Ratio} is vs.\ the baseline.
+  \item A \cs{MemoryStream} always has data: this measures the synchronous fast path only --- say so.
+\end{itemize}
+\src{class and method names are illustrative (lab code); measure, do not assume the ratio.}
+\end{frame}
+
+\begin{frame}[fragile]{\texttt{dotnet-counters}: live triage}
+\begin{lstlisting}[language=bash]
+dotnet-counters monitor -n Lab13.EchoServer --counters System.Runtime
+\end{lstlisting}
+\small
+\begin{tabular}{@{}p{0.3\textwidth}p{0.3\textwidth}p{0.3\textwidth}@{}}
+\toprule
+Counter & Starvation & CPU saturation \\
+\midrule
+ThreadPool Thread Count & climbing steadily & stable \\
+ThreadPool Queue Length & long, growing & short or moderate \\
+CPU usage & low & near 100\,\% \\
+Next step & find the blocking call (thread-time trace) & CPU profile (Class 14) \\
+\bottomrule
+\end{tabular}
+\begin{itemize}\small
+  \item Counter names differ by version: \cs{threadpool-queue-length} (classic \cs{System.Runtime} event counters); \cs{dotnet.thread\_pool.queue.length} in the .NET 9+ \cs{System.Runtime} meter.
+  \item Allocation rate $\div$ request rate $=$ bytes per request: the lab's allocation metric.
+\end{itemize}
+\src{MS Learn \emph{dotnet-counters}; \texttt{Labs/lab-13-os-io-async/README.md}. Not installed on the machine that built this deck: commands not run here.}
+\end{frame}
+
+\begin{frame}[fragile]{\texttt{dotnet-trace} and PerfView: where threads wait}
+\begin{lstlisting}[language=bash]
+# cross-platform EventPipe; thread-time = CPU samples + blocked time
+dotnet-trace collect -n Lab13.EchoServer --profile dotnet-sampled-thread-time \
+    --format Speedscope
+# Windows, ETW: CPU + blocked time, then the Thread Time Stacks view
+PerfView.exe /ThreadTime collect
+\end{lstlisting}
+\begin{itemize}\small
+  \item A CPU-only profile shows nothing for a thread that sleeps in \cs{.Result}. A \textbf{thread-time} view shows the blocked stacks: the \cs{Wait} under your handler is the culprit.
+  \item Look for stacks ending in \cs{Monitor.Wait}, \cs{ManualResetEventSlim.Wait} or \cs{Task.Wait} under request handlers.
+  \item ETW also records context switches and thread-pool events (thread injection, work items), so the starvation story can be read off a timeline.
+\end{itemize}
+\src{\texttt{rules/14\_aot-profiling-capstone.md} (commands); MS Learn \emph{dotnet-trace}; Class 14 covers the profilers in depth.}
+\end{frame}
+
+\begin{frame}{Load-testing methodology}
+\begin{itemize}\small
+  \item \textbf{Closed vs open loop.} A client that waits for each reply before sending the next (closed) slows down with the server and \emph{hides} latency; an open-loop generator sends at a fixed rate whatever happens. Report which.
+  \item \textbf{Coordinated omission.} A closed-loop client never measures the requests it did not send while stuck: p99 looks good exactly when the server is bad. Measure latency from the \emph{intended} send time.
+  \item \textbf{Percentiles, not means.} p50 and p99 per run; several runs; report spread.
+  \item \textbf{Placement.} Client and server on one machine compete for cores and use loopback (no NIC, no wire): the result is CPU/runtime-bound. Say so.
+  \item \textbf{Ramp and duration.} Warm up (tier-1 code, pool sized), then measure a steady window; also test a step (starvation shows in the transient).
+\end{itemize}
+\end{frame}
+
+\begin{frame}{Threats to validity for I/O and async measurements}
+\begin{columns}[T]
+\begin{column}{0.48\textwidth}\small
+\textbf{I/O}
+\begin{itemize}
+  \item Warm vs cold page cache: orders of magnitude apart. Report which; for cold runs, use a file larger than RAM or OS-specific cache flushing.
+  \item Antivirus (Windows Defender) scanning files on open.
+  \item SSD state, power plan, CPU frequency boost.
+\end{itemize}
+\end{column}
+\begin{column}{0.48\textwidth}\small
+\textbf{Async and threads}
+\begin{itemize}
+  \item Debug builds; runs too short for tier-1 code.
+  \item Runtime version (runtime async, pool heuristics).
+  \item Core count: the pool minimum and starvation thresholds scale with it.
+  \item Tool overhead: tracing slows the program; compare like with like.
+\end{itemize}
+\end{column}
+\end{columns}
+\keyidea{Every number in a report carries: CPU model, core count, OS, runtime version, build configuration, cache state, client placement.}
+\end{frame}
+
+% =================================================================== PITFALLS
+\begin{frame}{Pitfalls (1): blocking where you should wait}
+\begin{itemize}\small
+  \item \cs{.Result} / \cs{.Wait()} / \cs{GetAwaiter().GetResult()} on a pool thread: starvation under load (worked example 6).
+  \item \cs{Task.Run(() => SyncIo())} to ``make it async'': still blocks a thread, just a different one.
+  \item Blocking inside \cs{Parallel.For} bodies or lock regions while waiting for I/O.
   \item \cs{async void} outside event handlers: exceptions crash the process, callers cannot await.
-  \item Awaiting a \cs{ValueTask} twice or storing it for later.
-  \item Tiny reads and writes: one system call each. Buffer, or use Pipelines.
-  \item Converting every byte buffer to \cs{string} to parse it.
-  \item \cs{Task.Run} around synchronous I/O to ``make it async'': still blocks a thread, just a different one.
+  \item ``Fixing'' starvation with \cs{ThreadPool.SetMinThreads(1000, ...)}: memory and scheduling cost, and the next traffic spike exceeds it.
+\end{itemize}
+\pitfall{Symptoms: low CPU, rising thread count, rising pool queue, latency in seconds. Cause: a blocking call on an async path.}
+\end{frame}
+
+\begin{frame}{Pitfalls (2): \texttt{ValueTask} and allocation}
+\begin{itemize}\small
+  \item Awaiting a \cs{ValueTask} twice, storing it in a field for later, or awaiting it concurrently.
+  \item Returning \cs{ValueTask} from methods that almost always suspend: no gain, more restrictions.
+  \item Assuming \cs{async} methods ``allocate a lot'' or ``allocate nothing'': it depends on suspension and on the return type (Proposition 3). Measure.
+  \item Making every tiny helper \cs{async} with an \cs{await} at the end: each layer can add a state machine. A method that only forwards can return the inner task directly (watch \cs{using} scopes and exception stacks when you do).
+  \item Pooling builders everywhere: bookkeeping cost on cold methods.
+\end{itemize}
+\end{frame}
+
+\begin{frame}{Pitfalls (3): bytes, buffers and files}
+\begin{itemize}\small
+  \item Ignoring short reads: \cs{stream.Read(buffer)} may return fewer bytes than asked; use \cs{ReadExactly} / \cs{ReadAtLeast} or a loop.
+  \item Tiny reads and writes: one system call each (Proposition 2). Buffer, or use Pipelines.
+  \item \cs{StreamReader.ReadLineAsync} per small message in a server hot path: one \cs{string} per line and a decoder copy.
+  \item \cs{File.ReadAllText} / \cs{ReadAllLines} on multi-GB files: the whole file in memory, on the LOH.
+  \item Touching a buffer that is still owned by an in-flight operation.
   \item Benchmarking file I/O with a warm page cache and calling it disk speed.
 \end{itemize}
 \end{frame}
 
-% ---------------------------------------------------------------
-\begin{frame}{Lab brief}
-\labbox{\small \textbf{Folder:} \cs{Labs/lab-13-os-io-async/}
-
-\textbf{Task:} a TCP line-echo server, first with \cs{StreamReader} and sync-over-async, then with Pipelines and \cs{ValueTask}. Load it with a client generator (many connections, many lines each).
-
-\textbf{Measure:} requests/s at the client; \cs{dotnet-counters} thread-pool queue length and thread count; allocations per request (\cs{dotnet-counters} allocation rate $\div$ request rate, or a trace).
-
-\textbf{Target:} zero thread-pool starvation (queue length stays near 0); $\geq 2\times$ requests/s and $\geq 80\%$ fewer bytes allocated per request vs.\ the first version.
-
-\textbf{Record:} CPU, OS (IOCP vs epoll path), client and server on the same machine or not.}
-\end{frame}
-
-% ---------------------------------------------------------------
-\begin{frame}{Readings}
-\begin{itemize}\footnotesize
-  \reading{Bryant \& O'Hallaron, \emph{CS:APP} 3e, ch.~8 ``Exceptional Control Flow''; ch.~10 ``System-Level I/O''}{}
-  \reading{Tanenbaum \& Bos, \emph{MOS} 4e, ch.~2 ``Processes and Threads''; ch.~5 ``Input/Output''}{}
-  \reading{Tanenbaum \& Bos, \emph{MOS} 4e, ch.~11 ``Case Study 2: Windows 8'' (Windows I/O section)}{}
-  \reading{Stallings, \emph{COA} 8e, ch.~7 ``Input/Output''; ch.~8 ``Operating System Support''}{}
-  \reading{Richter, \emph{CLR via C\#} 4e, ch.~28 ``I/O-Bound Asynchronous Operations''}{}
-  \reading{Watson, \emph{Writing High-Performance .NET Code} 2e, ch.~4 ``Asynchronous Programming''}{}
-  \reading{Wagner, \emph{More Effective C\#} 2e, items 27--34 (async)}{}
-  \reading{Alls, ch.~8 ``File and Stream I/O''; ch.~9 (networked apps); ch.~16 ``Asynchronous Programming''}{}
-  \reading{Toub, \emph{Performance Improvements in .NET 11} (runtime async)}{devblogs.microsoft.com}
+\begin{frame}{Pitfalls (4): Pipelines and contexts}
+\begin{itemize}\small
+  \item \cs{reader.AdvanceTo(result.Buffer.End)} when the last message is incomplete: the partial message is lost (worked example 7).
+  \item Passing \cs{examined} $<$ end when you looked at everything: the reader wakes on the same bytes and spins.
+  \item Forgetting \cs{CompleteAsync} on reader and writer: the other side waits forever.
+  \item Holding a \cs{ReadOnlySequence<byte>} after \cs{AdvanceTo}: its segments are back in the pool and will be overwritten.
+  \item Forgetting \cs{ConfigureAwait(false)} in libraries used by UI apps (deadlocks with \cs{.Result}); adding it in ASP.NET Core and believing it changes throughput there.
 \end{itemize}
 \end{frame}
 
-% ---------------------------------------------------------------
-\begin{frame}{Self-check questions}
+\begin{frame}{Misconceptions}
+\small
+\begin{tabular}{@{}p{0.42\textwidth}p{0.5\textwidth}@{}}
+\toprule
+Misconception & Correction \\
+\midrule
+``Async makes I/O faster.'' & One operation takes as long as before; async serves more operations per thread. \\
+``Async runs on another thread.'' & While waiting, it runs on \emph{no} thread; before and after, on whichever thread the context chooses. \\
+``More threads fix latency.'' & Only if the bottleneck is blocked threads --- and then removing the blocking is the fix. \\
+``\cs{ValueTask} is always faster.'' & Only when synchronous completion is common. \\
+``Linux async file I/O is like sockets.'' & It runs blocking calls on pool threads. \\
+``A system call is a slow function call.'' & It is a trap: mode switch, kernel work, cache/TLB disturbance. \\
+\bottomrule
+\end{tabular}
+\end{frame}
+
+% =================================================================== IN-CLASS EXERCISES
+\begin{frame}{In-class exercise 1: how many threads?}
+\small\textit{Origin: original exercise on Little's law, built on the corollary slide.}
+\medskip
+\par A request uses 4 ms of CPU and then waits 96 ms for a database; requests arrive at 500/s.
+\begin{enumerate}
+  \item How many threads are held on average if each request blocks a thread for its whole duration?
+  \item How many are busy on average with \cs{await}?
+  \item What does the ratio tell you, and what is the ceiling of one core in requests/s?
+\end{enumerate}
+\vfill
+\small Work it out before the next slide.
+\end{frame}
+
+\begin{frame}{In-class exercise 1: answer}
 \begin{enumerate}\small
-  \item What are the direct and the indirect costs of a system call?
-  \item How do readiness-based and completion-based I/O differ, and which does .NET use on your OS?
-  \item Between which steps of an awaited socket read is no thread blocked?
-  \item When does an \cs{async Task<int>} method allocate, and what does \cs{ValueTask<int>} change?
-  \item Why does \cs{.Result} on a pool thread risk starvation even if the machine has idle cores?
-  \item In \cs{reader.AdvanceTo(consumed, examined)}, why pass \cs{buf.End} as \emph{examined} when a line is incomplete?
-  \item Why can a file benchmark be off by orders of magnitude between two runs?
+  \item Blocking: $L = \lambda (c + w) = 500 \times 0.100 = 50$ threads.
+  \item Async: $L = \lambda c = 500 \times 0.004 = 2$ busy threads on average.
+  \item Ratio $1 + w/c = 1 + 96/4 = 25$. CPU ceiling per core: $1/c = 250$ requests/s, so 500 requests/s needs at least 2 cores' worth of CPU whatever the I/O model.
+\end{enumerate}
+\keyidea{Async removes the $w$ term from the thread count; it never removes the $c$ term from the CPU budget.}
+\end{frame}
+
+\begin{frame}{In-class exercise 2: interrupt budget}
+\small\textit{Origin: original exercise on Proposition 1, built on MOS 5.8/5.12 (worked example 3).}
+\medskip
+\par A NIC receives 100{,}000 packets/s. Handling one interrupt costs 5 $\mu$s of CPU.
+\begin{enumerate}
+  \item What share of one core goes to interrupts with one interrupt per packet?
+  \item With interrupt coalescing of 32 packets per interrupt (same 5 $\mu$s per interrupt)?
+  \item What does coalescing cost in exchange?
 \end{enumerate}
 \end{frame}
 
-% ---------------------------------------------------------------
-\begin{frame}{Summary}
-\begin{itemize}
-  \item System calls and context switches cost time directly and through cold caches; batch work per call.
-  \item The OS reports I/O by readiness (epoll, kqueue) or completion (IOCP, io\_uring); .NET hides which, not the cost.
-  \item \cs{async} frees threads while devices work; a suspended call allocates a state machine; \cs{ValueTask} and pooling remove allocations on hot paths.
-  \item Never block pool threads on async work: starvation looks like low CPU and huge latency.
-  \item Pipelines parse bytes in place with pooled buffers and backpressure; \cs{IAsyncEnumerable<T>} streams results.
+\begin{frame}{In-class exercise 2: answer}
+\begin{enumerate}\small
+  \item $u = r c = 100{,}000 \times 5\,\mu\text{s} = 0.5$: half a core.
+  \item $r = 100{,}000/32 = 3{,}125$ interrupts/s; $u = 3{,}125 \times 5\,\mu\text{s} = 1.5625\,\%$ of a core.
+  \item Latency: a packet may wait until 31 more arrive (or a timer fires) before anyone looks at it. Batching trades per-event CPU for delay --- the same trade as Nagle's algorithm, \cs{FileStream} buffering and pipelined completions.
+\end{enumerate}
+\small (In reality the per-interrupt cost grows a little with the batch size; the point is the $1/k$ factor.)
+\end{frame}
+
+\begin{frame}{In-class exercise 3: another split}
+\small\textit{Origin: original exercise on \cs{AdvanceTo}, built on worked example 7.}
+\medskip
+\par The packets are \cs{"ab\textbackslash ncd"}, \cs{"\textbackslash nef"}, \cs{"g\textbackslash n"}. Using the same reader loop as worked example 7:
+\begin{enumerate}
+  \item Which lines does the correct version (\cs{AdvanceTo(buffer.Start, buffer.End)}) produce?
+  \item Which lines does the buggy version (\cs{AdvanceTo(result.Buffer.End)}) produce?
+  \item Which test would have caught the bug with the fewest packets?
+\end{enumerate}
+\end{frame}
+
+\begin{frame}{In-class exercise 3: answer}
+\begin{enumerate}\small
+  \item Correct: packet 1 gives \cs{"ab"}, keeps \cs{"cd"}; packet 2 completes \cs{"cd"} and keeps \cs{"ef"}; packet 3 completes \cs{"efg"}. Lines: \cs{ab, cd, efg}.
+  \item Buggy: packet 1 gives \cs{"ab"}, drops \cs{"cd"}; packet 2 starts with \cs{\textbackslash n}, so it yields an \emph{empty} line, drops \cs{"ef"}; packet 3 gives \cs{"g"}. Lines: \cs{ab, (empty), g}.
+  \item Any message split once mid-line: two packets, e.g.\ \cs{"a"} then \cs{"b\textbackslash n"} (buggy: \cs{b}). Test every split point of a message.
+\end{enumerate}
+\src{both outputs asserted by a small simulation in \texttt{deck\_numbers.py} (scratch).}
+\end{frame}
+
+\begin{frame}{In-class exercise 4: read the counters}
+\small\textit{Origin: original exercise on diagnosis, built on the \cs{dotnet-counters} slide.}
+\medskip
+\par Under load, a service shows: CPU 96\,\%, ThreadPool Thread Count stable at 12 on a 12-thread machine, ThreadPool Queue Length 0--3, p99 latency high and rising with load.
+\begin{enumerate}
+  \item Is this thread-pool starvation?
+  \item Which tool do you open next, and what do you look for?
+  \item Would converting the handlers to \cs{async} help?
+\end{enumerate}
+\end{frame}
+
+\begin{frame}{In-class exercise 4: answer}
+\begin{enumerate}\small
+  \item No. Starvation is \emph{low} CPU with a growing thread count and queue. Here the CPU is saturated and the pool is calm: the service is CPU-bound.
+  \item A CPU sampling profile (\cs{dotnet-trace} or PerfView CPU stacks, Class 14): find the widest frames and attack $c$ (Classes 04--10); check \% time in GC and the allocation rate.
+  \item Not by itself: async removes waiting from thread counts, not CPU work. It helps only if part of the latency is queueing behind blocked threads, which the counters rule out.
+\end{enumerate}
+\end{frame}
+
+% =================================================================== CLOSING
+\begin{frame}{Lab brief}
+\labbox{\small \textbf{Folder:} \cs{Labs/lab-13-os-io-async/} (new projects \cs{Lab13.EchoServer}, \cs{Lab13.LoadGen}).
+
+\textbf{Task:} a TCP line-echo server, first with \cs{StreamReader} and sync-over-async (v1), then with Pipelines and \cs{ValueTask} (v2). Load it with $C$ concurrent clients (e.g.\ 100, 500, 1{,}000).
+
+\textbf{Measure:} requests/s and p50/p99 at the client; \cs{dotnet-counters} thread count and pool queue length; allocations per request (allocation rate $\div$ request rate).
+
+\textbf{Target:} no starvation in v2 (queue length near 0 at the highest $C$); v2 $\geq 2\times$ the requests/s of v1; $\geq 80\,\%$ fewer bytes allocated per request.
+
+\textbf{Record:} CPU, core count, OS (IOCP vs epoll path), runtime version, client and server placement.}
+\end{frame}
+
+\begin{frame}{Readings}
+\begin{itemize}\footnotesize
+  \reading{Bryant \& O'Hallaron, \emph{CS:APP} 3e, ch.~8 ``Exceptional Control Flow''; ch.~10 ``System-Level I/O''}{main}
+  \reading{Richter, \emph{CLR via C\#} 4e, ch.~28 ``I/O-Bound Asynchronous Operations''}{main}
+  \reading{Tanenbaum \& Bos, \emph{MOS} 4e, ch.~2 ``Processes and Threads''; ch.~5 ``Input/Output''; ch.~11 ``Case Study 2: Windows 8''}{}
+  \reading{Stallings, \emph{COA} 8e, ch.~7 ``Input/Output''; ch.~8 ``Operating System Support''}{}
+  \reading{Watson, \emph{Writing High-Performance .NET Code} 2e, ch.~4 ``Asynchronous Programming''}{}
+  \reading{Wagner, \emph{More Effective C\#} 2e, items 27--34 (async)}{}
+  \reading{Alls, ch.~8 ``File and Stream I/O''; ch.~9 (networked applications); ch.~16 ``Asynchronous Programming''}{}
+  \reading{Albahari, \emph{C\# 5.0 in a Nutshell}, ch.~14 ``Concurrency \& Asynchrony''; ch.~15 ``Streams and I/O''; ch.~16 ``Networking''}{}
+  \reading{MS Learn: \emph{System.IO.Pipelines}; \emph{dotnet-counters}. BOTR \cs{runtime-async-codegen.md}; Toub, \emph{Performance Improvements in .NET 11}}{online}
 \end{itemize}
-\keyidea{Next class: put it all together --- startup, AOT, profiling, and a capstone.}
+\end{frame}
+
+\begin{frame}{Self-check questions}
+\begin{enumerate}\small
+  \item Classify interrupt, trap, fault and abort, and give a .NET-visible example of each.
+  \item Why does a context switch cost more than the register save/restore itself?
+  \item Contrast epoll and IOCP. What does .NET do on Linux for sockets, and for files?
+  \item When does an \cs{async} method allocate, and what exactly is allocated at the first incomplete \cs{await}?
+  \item State the four usage rules of \cs{ValueTask} and the bug each one prevents.
+  \item Explain step by step how \cs{.Result} in a request handler leads to starvation, and which counters show it.
+  \item In \cs{PipeReader.AdvanceTo(consumed, examined)}, what happens if \cs{examined} is too early, and if \cs{consumed} is too late?
+  \item Why must lab results state the runtime version and the cache state?
+\end{enumerate}
+\end{frame}
+
+\begin{frame}{Summary}
+\begin{itemize}\small
+  \item System calls, interrupts and context switches cost time directly and through cold caches: per-event cost $\times$ rate is the CPU share; batch work per event.
+  \item Little's law turns waiting time into threads: blocking needs $\lambda(c+w)$ threads, async $\lambda c$.
+  \item The OS reports I/O by readiness (epoll, kqueue) or completion (IOCP, io\_uring); .NET hides which, not the cost; completion I/O owns your buffer until it finishes.
+  \item An \cs{async} method allocates only when it suspends or returns an uncached \cs{Task}; \cs{ValueTask}, \cs{IValueTaskSource} and pooling remove the rest.
+  \item Never block pool threads on async work: starvation looks like low CPU and huge latency.
+  \item Pipelines parse bytes in place with pooled buffers and backpressure; \cs{AdvanceTo} marks consumed vs examined.
+\end{itemize}
+\end{frame}
+
+\begin{frame}{Next class: whole-program performance (capstone)}
+\begin{columns}[T]
+\begin{column}{0.55\textwidth}\small
+\begin{itemize}
+  \item How a program gets from disk to its first instruction: linking, loading, JIT, ReadyToRun, Native AOT.
+  \item How sampling profilers see a whole program --- including the thread-time views used today.
+  \item Amdahl's law to decide what to fix, and the capstone method: profile $\to$ hypothesis $\to$ one change $\to$ re-measure.
+\end{itemize}
+\end{column}
+\begin{column}{0.42\textwidth}
+\keyidea{Prepare: read CS:APP 3e ch.~7 (Linking) and \S5.14; install \cs{dotnet-trace} and \cs{dotnet-counters} (\cs{dotnet tool install -g}).}
+\end{column}
+\end{columns}
 \end{frame}
 
 \end{document}

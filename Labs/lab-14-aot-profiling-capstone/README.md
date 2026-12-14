@@ -57,4 +57,4 @@ CS:APP 3e ch 7, 5.14; Watson 2e ch 3, 8; Richter 4e ch 1-2; MS Learn Native AOT
 <https://learn.microsoft.com/en-us/dotnet/core/deploying/native-aot/> and dotnet-trace
 <https://learn.microsoft.com/en-us/dotnet/core/diagnostics/dotnet-trace>; BOTR
 `readytorun-overview.md`; Toub, *Performance Improvements in .NET 10* and *in .NET 11*;
-Bakhvalov, *Performance Analysis and Tuning on Modern CPUs* (free, not on disk).
+Bakhvalov, *Performance Analysis and Tuning on Modern CPUs* 2e ch 5-7, 11 (on disk); Gregg, *Systems Performance* 2e ch 6.

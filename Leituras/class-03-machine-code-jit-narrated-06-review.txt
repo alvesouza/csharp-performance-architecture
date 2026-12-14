@@ -1,0 +1,327 @@
+Class 03, Machine Code, Calling Conventions and the JIT. Part 6 of 6: the support parts for review.
+
+Support part one. Pitfall review.
+
+Each pitfall is said as the error, then the correction. They gather the deck's pitfall frames, the pitfall boxes on other frames, and the rules file's list.
+
+The error is reading Tier0 or instrumented code and concluding the JIT is bad. The correction is to check the listing header and read the last listing that says Tier1, Tier1 with Dynamic PGO, or FullOpts.
+
+The error is reading the callee's listing to decide whether it was inlined. The correction is to read the caller: inlining is visible only there.
+
+The error is copying assembly from a blog post and treating it as your code. The correction is to dump your own listing, on your CPU, your runtime version and your tier.
+
+The error is forgetting this, the hidden return buffer or the generic context when matching registers to parameters. The correction is to shift the declared arguments by one position whenever rcx carries a hidden value, as in MakeBig, where a arrives in rdx.
+
+The error is timing or profiling a method in its first calls. The correction is to run it long enough, with pauses, to reach Tier1, or to let BenchmarkDotNet's warm-up do it, and to profile the steady state.
+
+The error is measuring PGO effects with too few calls, so the method never leaves Tier0. The correction is a BenchmarkDotNet job with warm-up, compared against a PGO-off job in the same run.
+
+The error is believing that sealed makes interface calls fast. The correction: sealed helps only where the call site's static type is the sealed class; through an IShape array both sealed and open classes are called through the interface.
+
+The error is benchmarking a single receiver type and expecting production to match. The correction is to build the type mix your application has; a one-type array flatters guarded devirtualisation.
+
+The error is expecting struct-like specialisation from generics over classes. The correction: reference-type instantiations share one Canon body, which may need a runtime lookup through the generic context; use a struct constraint for specialised code.
+
+The error is putting AggressiveInlining everywhere. The correction: it is only a hint, and code growth costs instruction cache; use it where the listing shows a missed inline on a hot path.
+
+The error is writing a throw inside a small hot method. The correction is to move it into a separate helper marked DoesNotReturn. On dot NET 10 the deck observed that the throw-in-body version was still inlined but grew to 152 bytes, against 37 bytes with the helper; the rules file states the older form, that the throw prevents inlining.
+
+The error is relying on guarded devirtualisation for a megamorphic call site, with many types in equal shares. The correction is a code change: group by type, or go generic over structs.
+
+The error is turning off tiering in production because it helped a benchmark. The correction: start-up gets slower and PGO is lost; measure the configuration you ship.
+
+The error is turning off PGO to stabilise measurements, then shipping with it on. The correction: that measured a different program; measure with the production settings.
+
+The error is comparing two runs taken at different times. The correction is to compare two methods, or two jobs, in one run, as ratios.
+
+The error is comparing JIT output across runtimes without saying the version. The correction is to state it: dot NET 8, 10 and 11 differ visibly.
+
+The error is using a scale of 3, 7 or 12 in an address operand. The correction: only 1, 2, 4 and 8 exist; form 3 i with an lea first, then use scale 4.
+
+The error is using the right-shift operator to divide a signed number by a power of two. The correction: a right shift rounds down; C sharp division rounds toward zero, which is what the bias trick computes; use the shift only when you want floor semantics.
+
+Four more pitfalls from the deep material.
+
+The error is ignoring the hidden header and padding when computing an array element's address. The correction: the first element is at the reference plus 16 on x64, the Length at plus 8, and a header word sits at minus 8.
+
+The error is reading the arithmetic right shift as division for negative numbers. The correction: it rounds down; minus 17 shifted right by 3 is minus 3, while minus 17 divided by 8 in C sharp is minus 2.
+
+The error is assuming a pointer argument and a second pointer argument refer to different memory. The correction: the compiler must assume they may alias, as twiddle1 and decode1 show, and so must your reasoning about what it can reorder.
+
+The error is subtracting a stack size that leaves the stack pointer misaligned before a call. The correction: at entry it is 8 modulo 16; pushes plus the subtraction plus 8 must be a multiple of 16, which is why UseGet subtracts 40 and CallInLoop subtracts 32 after three pushes.
+
+Support part two. Spoken formula sheet.
+
+How to use it: pause after each formula's name, say the formula yourself, then hear the answer.
+
+Formula one. The general memory operand. Pause. Imm, with base r b, index r i and scale s, refers to the memory at Imm plus R of r b plus R of r i times s, with s one of 1, 2, 4 or 8; missing parts count as zero, and a missing scale as one.
+
+Formula two. lea. Pause. lea writes the effective address, Imm plus R of r b plus R of r i times s, into the destination, without touching memory and without changing the flags.
+
+Formula three. lea as a multiplier. Pause. With base and index both equal to x, lea computes x times one plus s, so 2 x, 3 x, 5 x or 9 x in one instruction.
+
+Formula four. The address of an array element on x64. Pause. The address of a of i equals a plus 16 plus w times i, where w is the element size.
+
+Formula five. The address of an array's length. Pause. a plus 8, a 4-byte value.
+
+Formula six. Signed division by two to the k. Pause. x divided by two to the k, rounding toward zero, equals x plus b, shifted arithmetically right by k, where b is 0 for x greater than or equal to zero and two to the k minus one for x negative.
+
+Formula seven. The bias as two instructions. Pause. An arithmetic right shift of x by 31 gives all ones exactly when x is negative; and-ing that with two to the k minus one gives b.
+
+Formula eight. The ceiling identity behind the bias. Pause. For negative x, the ceiling of x over two to the k equals the floor of x plus two to the k minus one, all over two to the k.
+
+Formula nine. The one-compare bounds check. Pause. i is in range exactly when i, read as unsigned, is less than the length, read as unsigned; a negative i becomes a huge unsigned number.
+
+Formula ten. The fifth argument on Windows x64. Pause. At entry it is at rsp plus 8 for the return address plus 32 for the shadow space, which is 40, hex 28; the sixth is at 48, hex 30.
+
+Formula eleven. The PP 3.37 address. Pause. P of i times 6 minus 5 for a short array is at x P plus 2 times the quantity 6 i minus 5, which is x P plus 12 i minus 10, computed legally as minus 10 plus 4 times 3 i.
+
+Formula twelve. The benchmark ratio. Pause. Ratio equals the method's time divided by the baseline's time; a ratio of 0.41 means 2.4 times faster.
+
+Formula thirteen. The coefficient of variation. Pause. CV equals sigma divided by mu, the standard deviation over the mean.
+
+Five more formulas from the deep material.
+
+Formula fourteen. Stack alignment on 64-bit systems. Pause. At every call the stack pointer is a multiple of 16; at entry it is 8 modulo 16; so pushes plus the subtracted size plus 8 must be a multiple of 16.
+
+Formula fifteen. The branch-misprediction model of CS APP section 3.6.6. Pause. The average time is T OK plus p times T MP; with random data, p is one half, so T MP is twice the random time minus the predictable time.
+
+Formula sixteen. Stack arguments on Windows x64. Pause. The argument at position k, counting hidden arguments, for k at least 5, is at rsp plus 40 plus 8 times k minus 5 at entry.
+
+Formula seventeen. Speed-up from a ratio. Pause. Speed-up is 1 divided by the ratio; 0.41 gives about 2.44.
+
+Formula eighteen. The naive guarded-devirtualisation cost model. Pause. Time per element is h times the fast-path time plus 1 minus h times the slow-path time, where h is the share of guard hits; a measurement far above it signals a cost the model omits, such as mispredicted indirect branches.
+
+Support part three. Implementation routines.
+
+Each routine is described as its order of operations, never read as code, with the one trap that breaks it.
+
+Routine one. Dump the JIT's code for one method. Set DOTNET JitDisasm to the method name, or to a class pattern; optionally set DOTNET JitStdOutFile to a file; build and run in Release; run the method enough rounds, with pauses, to reach Tier1; then read the last listing whose header says Tier1 or FullOpts. Remove the variable afterwards. The trap: reading the first listing, which is Tier0.
+
+Routine two. See the tier history. Set DOTNET JitDisasmSummary to 1, run, and read one line per compilation, with its tier and code size. The trap: lines from background tier-up can interleave; re-run if a listing looks scrambled.
+
+Routine three. A two-job PGO experiment in BenchmarkDotNet. Define a configuration with two jobs: a default job called PGO-on, and a default job called PGO-off, marked as baseline, with DOTNET TieredPGO set to 0. Attach it to the benchmark class, add DisassemblyDiagnoser, and write one benchmark method per call-site variant, each returning its sum, over the same data. Read the Ratio column as PGO-on over PGO-off. The trap: a single receiver type flatters PGO; include a mixed-type variant.
+
+Routine four. The throw-helper pattern. In a small hot method, test the index as unsigned against the length as unsigned; if it fails, call a separate static helper marked DoesNotReturn whose only job is to throw; otherwise do the access. The JIT then inlines the small method, drops its own bounds check, and keeps the hot path short. The trap: writing the throw inline, which bloats every inlined copy.
+
+Routine five. A specialised, direct call through an interface. Make the implementing type a struct; write the loop as a generic method whose type parameter is constrained to a struct implementing the interface; call the interface method on the array element. Each struct instantiation gets its own code, with a direct, inlinable call and no boxing. The trap: the same generic constrained to a class shares one Canon body and stays indirect.
+
+Routine six. Remove a bounds check from a loop. Loop the index from zero while it is less than the same array's Length, or over a span's Length; or, for a separate bound n, let the JIT clone the loop behind a one-time guard. Then confirm in the listing that the compare and jae to the range-check failure helper are gone from the loop. The trap: a bound unrelated to the array, which leaves the check in the slow path.
+
+Routine seven. Find where the arguments are. List the declared parameters; if the method is an instance method, or returns a large struct, or is shared generic code, insert the hidden argument first; assign the first four positions to rcx, rdx, r8 and r9 on Windows x64, or the first six to rdi, rsi, rdx, rcx, r8 and r9 on System V, with floating-point positions in the xmm registers; on Windows, put the remaining arguments on the stack starting at rsp plus 40 at entry. The trap: Windows counts positions, not types.
+
+Support part four. Reading route and exercises.
+
+Addresses only. The deck and the rules file give these.
+
+Core reading: CS APP, third edition, sections 3.1 to 3.8, on machine-level representation.
+
+For dot NET: Watson, Writing High-Performance dot NET Code, second edition, chapter 3, JIT Compilation; and Richter, CLR via C sharp, fourth edition, chapter 1, The CLR's Execution Model.
+
+For x86-64: Kusswurm, Modern X86 Assembly Language Programming, second edition, chapters 1 to 3.
+
+Reference: Agner Fog, optimizing assembly, section 4, ABI standards, with table 4.1 and section 4.3; and optimizing cpp, section 9, optimizations in the compiler.
+
+Runtime: the Book of the Runtime document clr-abi, in the dot NET runtime repository, under docs, design, coreclr, botr.
+
+Current: Stephen Toub, Performance Improvements in dot NET 10, the JIT section, and Performance Improvements in dot NET 11, the deabstraction section.
+
+Before class 04: CS APP section 4.4 and sections 5.1 to 5.7.
+
+Book exercises used in this class, by address. CS APP, section 3.4.1, practice problem 3.1, page 218, solution page 361. Section 3.4.3, practice problem 3.5, page 225, solution page 363. Section 3.5.1, practice problem 3.6, pages 228 to 229, solution pages 363 to 364. Section 3.7.3, practice problem 3.33, pages 282 and 284, solution pages 375 to 376. Section 3.8.2, practice problem 3.37, page 294, solution page 377. The book gives the answer to each, at the end of chapter 3.
+
+Course list L03, by question. Question 1 is practice problem 3.1. Question 2 is practice problem 3.5. Questions 3 and 5 are practice problems 3.6 and 3.37, with the two corrections about illegal scales. Question 4 is practice problem 3.33. Question 6 is the fifth argument on Windows x64. Question 7 is the observed tier history. Question 8 is the devirtualisation classification. Question 9 is bounds-check elimination. Question 10 is the throw helper.
+
+The lab: Labs, lab-03-machine-code-jit.
+
+Extra addresses used by this deep edition, all in CS APP, third edition, with the book's answers at the end of chapter 3 unless noted. The aside comparing byte movement instructions, page 222. Practice problem 3.3, page 222, solution page 362. Practice problem 3.4, page 223, solution pages 362 to 363. Practice problem 3.11, page 233, solution page 365. Practice problem 3.13, pages 240 to 241, solution page 366. The branch-penalty model, section 3.6.6, pages 251 to 252, and practice problem 3.19, page 252, solution pages 368 to 369. Practice problem 3.20, page 255, solution page 369. Practice problem 3.34, pages 288 to 289, solution page 376. Practice problem 3.36, page 292, solution page 377, with the integer-array table on page 293. In chapter 5, section 5.1: twiddle1 and twiddle2, page 535; func1 and func2, page 536; and the aside on inline substitution, page 537.
+
+From Fog's calling-conventions manual: section 5, stack alignment, pages 9 to 10; section 7, function calling conventions, with the shadow space, the four-parameter limit and returning objects, page 19, and the red zone, page 20. From Fog's instruction tables, the Skylake section, for the divide latency.
+
+Support part five. Self-test.
+
+Ten questions: the deck's eight self-check questions, then two from the deep material, each followed by a pause cue and then the answer.
+
+Question one. Under Windows x64, where are the first four integer arguments of F, which takes five longs a to e, and where is e?
+
+Pause here and answer before you go on.
+
+Answer. a, b, c and d are in rcx, rdx, r8 and r9. e is on the stack at rsp plus hex 28, which is 40 bytes, at the first instruction: 8 bytes of return address plus 32 bytes of shadow space.
+
+Question two. Which instructions make up an array bounds check, and name two loop shapes that let the JIT remove it.
+
+Pause here and answer before you go on.
+
+Answer. An unsigned compare of the index with the length, and a jae, jump if above or equal, to the range-check failure helper. The check goes away when the loop runs from zero while the index is less than the same array's Length, as in SumLen; or while it is less than that length minus 1 and the body reads i and i plus 1, as in SumPairs; or over a span's own Length, as in SumSlice. With an unrelated bound n, as in SumN, the JIT clones the loop and removes the check from the fast copy.
+
+Question three. Describe what Tier0, the instrumented tier, Tier1 and OSR each do. Which variable disables Dynamic PGO?
+
+Pause here and answer before you go on.
+
+Answer. Tier0 compiles fast with almost no optimisation, keeping every local on the stack. The instrumented tier adds counters for block counts and receiver types. Tier1 is the full optimiser, using the profile; it replaces the method for later calls. OSR, on-stack replacement, moves a call that is stuck in a long Tier0 loop into optimised code mid-loop, when its patchpoint counter runs out. DOTNET TieredPGO set to 0 disables Dynamic PGO.
+
+Question four. Why does sealed help even when the call site already sees only one type at run time, and when does it not help at all?
+
+Pause here and answer before you go on.
+
+Answer. Sealed lets the JIT prove the target statically, so the call is direct and inlined with no guard, no fallback, and no callee-saved registers kept for a possible call: 61 bytes against 124 for the guarded version. It does not help at all when the call site's static type is the interface, for example an IShape array, because the JIT reasons about the static type, not about what is in the array.
+
+Question five. What does guarded devirtualisation emit when the profile shows 90 per cent Circle and 10 per cent Square?
+
+Pause here and answer before you go on.
+
+Answer. A compare of the object's MethodTable pointer with Circle's; on a match, the inlined body of Circle's Area; otherwise the original interface call. When the profile says the fallback is rare, the JIT places it outside the loop as a cold block, as in the all-Circle listing.
+
+Question six. Why does SumAreas of T over a struct produce a direct call, while the same generic over a class may not?
+
+Pause here and answer before you go on.
+
+Answer. Each value-type instantiation gets its own compiled copy, so inside it T is a known type and the call target is fixed. Reference-type instantiations share one Canon body, in which T is unknown, so the call goes through the interface unless PGO adds a guard.
+
+Question seven. Why can inlining a small method speed up its caller by much more than the saved call and return?
+
+Pause here and answer before you go on.
+
+Answer. Because inlining comes early in the JIT, and every later phase then sees caller and callee as one body: constants propagate into displacements, redundant checks disappear, values stay in registers with no pushes or shadow space, and a loop containing the call becomes a plain loop again. A call's price is mostly the optimisations it blocks.
+
+Question eight. You read a JitDisasm listing with many loads and stores relative to rbp in the loop. What should you check first?
+
+Pause here and answer before you go on.
+
+Answer. The tier in the header. That stack traffic is the signature of Tier0 or instrumented code; look for the Tier1 or FullOpts listing before drawing any conclusion. Only if the Tier1 listing still spills should you look at too many live values or a call in the loop.
+
+Two more questions from the deep material.
+
+Question nine. At the entry of a Windows x64 method, what is the stack pointer modulo 16, and how does that constrain a method that pushes three registers and then calls another method?
+
+Pause here and answer before you go on.
+
+Answer. It is 8 modulo 16, because the caller's stack pointer was a multiple of 16 and the call pushed 8 bytes. Three pushes make 32 bytes in total with the return address, so the method must subtract a multiple of 16 that holds the 32-byte shadow space: 32 is enough, as in CallInLoop, where 8 plus 24 plus 32 is 64.
+
+Question ten. A branch costs 25 cycles when predicted and 45 when the data are random. What is the misprediction penalty, and what does the model predict at a 10 per cent misprediction rate?
+
+Pause here and answer before you go on.
+
+Answer. The penalty is twice 45 minus 25, which is 40 cycles, CS APP practice problem 3.19. At p equal to 0.1, the average is 25 plus 0.1 times 40, which is 29 cycles.
+
+Support part six. Glossary.
+
+ISA, instruction-set architecture: the program-visible state, meaning program counter, registers, flags, vector registers and memory, plus the instructions that change it.
+
+Register view: a narrower name for part of a register, such as eax for the low 32 bits of rax; writing the 32-bit view zeroes the upper half.
+
+Condition codes, or flags: bits set by arithmetic and compare instructions and read by conditional jumps and conditional moves.
+
+Immediate: a constant encoded in the instruction.
+
+Effective address: the address computed from displacement, base, index and scale.
+
+Scale: the multiplier of the index in an address, limited to 1, 2, 4 or 8.
+
+lea, load effective address: an instruction that computes an address form into a register without reading memory, used for cheap arithmetic.
+
+AT and T syntax: the source-first assembly notation used by gcc and CS APP.
+
+Intel syntax: the destination-first notation used by the JIT and Visual Studio.
+
+cmov, conditional move: copies a value only if the flags satisfy a condition, with no branch.
+
+Calling convention, or ABI: the contract that fixes where arguments and results go, which registers survive a call, and stack layout.
+
+Callee-saved register: a register a called method must restore before it returns, also called non-volatile.
+
+Caller-saved register: a register a called method may destroy, also called volatile.
+
+Shadow space: the 32 bytes a Windows x64 caller reserves on the stack for the callee's four register arguments.
+
+Red zone: the 128 bytes below the stack pointer that System V code may use without moving it.
+
+Stack frame: the stack region a method owns between entry and return.
+
+Prologue and epilogue: the instructions that set up and tear down a frame.
+
+Leaf method: a method that calls nothing, which may need no frame.
+
+GC info: the JIT's record of which registers and stack slots hold object references at each safepoint.
+
+Hidden return buffer: caller-owned memory, passed as a hidden first argument, into which a method writes a large struct result.
+
+Generic context: a hidden argument that tells shared generic code which instantiation it is running for.
+
+Canon: the placeholder type in the name of shared generic code compiled once for all reference types.
+
+IL, intermediate language: the stack-machine bytecode Roslyn writes into the assembly.
+
+RyuJIT: the dot NET just-in-time compiler.
+
+Tier0: the quick, barely optimised compilation of a method.
+
+Instrumented Tier0: Tier0 plus counters that feed Dynamic PGO.
+
+Tier1: the fully optimised compilation that later calls run.
+
+FullOpts: optimised compilation without tiering.
+
+OSR, on-stack replacement: switching a running Tier0 call into optimised code in the middle of a loop.
+
+Patchpoint: the counter and helper call in Tier0 loop code that trigger on-stack replacement.
+
+Dynamic PGO: profile-guided optimisation using counts collected in the same process, on by default since dot NET 8.
+
+Value numbering: the JIT analysis that proves expressions equal, the basis of bounds-check removal.
+
+Strength reduction: replacing index arithmetic with a walking pointer.
+
+Loop cloning: making a check-free fast copy of a loop selected by a one-time guard, with a slow copy that keeps the checks.
+
+Bounds check: an unsigned compare of index and length followed by a jump to a failure helper.
+
+Inlining: replacing a call by a copy of the callee's body.
+
+Throw helper: a separate method, marked DoesNotReturn, that holds a throw so the hot method stays small.
+
+MethodTable: the per-type runtime structure that every object's first field points to.
+
+Virtual dispatch: calling through the MethodTable, a vtable chunk and a slot.
+
+Dispatch cell: a per-call-site cell through which an interface call reaches a runtime stub.
+
+Devirtualisation: replacing an indirect call with a direct one when the target is known.
+
+Guarded devirtualisation, GDV: a type test against the dominant type from the profile, followed by an inlined body, with the indirect call as fallback.
+
+Monomorphic and megamorphic: a call site that sees one receiver type, versus one that sees many types in similar shares.
+
+DisassemblyDiagnoser: the BenchmarkDotNet attribute that exports the measured code's listing.
+
+Job: in BenchmarkDotNet, a runtime plus JIT settings plus environment variables, run in its own process.
+
+RatioSD: the standard deviation of the per-run ratio against the baseline.
+
+PMU, performance-monitoring unit: the CPU hardware that counts cycles, instructions, mispredictions and cache misses.
+
+Six more terms from the deep material.
+
+Zero-extension: filling the upper bits of a wider register with zeros, which every 32-bit register write does on x86-64.
+
+Sign-extension: filling the upper bits with copies of the sign bit, so a negative value keeps its value in a wider register.
+
+Program counter: the register, rip on x86-64, that holds the address of the next instruction; a jump writes it.
+
+Aliasing: two pointers or references that may refer to the same memory, which forbids reordering their loads and stores.
+
+Stack alignment: the rule that the stack pointer is a multiple of 16 at every call instruction on 64-bit systems.
+
+Misprediction penalty: the time lost when the processor guessed a branch wrongly and must discard the work it did on the wrong path.
+
+Support part seven. The whole topic in five lines.
+
+One. C sharp becomes IL at build time and machine code at run time, tier by tier, so the only reliable view of cost is the Tier1 listing.
+
+Two. An x64 memory operand is displacement plus base plus index times a scale of 1, 2, 4 or 8, so an array element at a plus 16 plus w times i is one operand, and lea is cheap arithmetic.
+
+Three. Calls follow the platform convention plus this, the return buffer and the generic context, and their real price is the optimisations they block.
+
+Four. Inlining is the enabling optimisation, and virtual or interface calls get it only when devirtualised by sealed or exact types, struct generics, or PGO guards; on the i7-9750H under dot NET 10, PGO's guard took the monomorphic interface loop to a ratio of 0.41.
+
+Five. Evidence, not belief: JitDisasm for the code, BenchmarkDotNet ratios against a baseline in the same run on a named CPU for the effect, and counters and profilers for the why and the where.

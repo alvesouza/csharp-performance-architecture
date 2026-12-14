@@ -671,7 +671,7 @@ preferred fix).
 \questao{Four ways to count from four threads, measured.}
 \origem{original exercise on false sharing and per-thread accumulation, built on \texttt{rules/11\_multicore-memory-model.md}
 ``False sharing'', ``True sharing / contention'', ``Partitioning'' and deck slides ``False sharing: different variables,
-same line'', ``Fixing it: padding, or not sharing at all'', ``Four ways to count from $N$ threads''; program
+same line'', ``The fix: give each hot value its own line'', ``Worked example 5 (list L11 Q8, re-measured)''; program
 \texttt{Listas/check/L11/FalseSharing}.}
 Four dedicated threads ($T=4$) each add $N = 5\times10^7$ to a total, in four variants:
 \begin{lstlisting}[language=CSharp]
@@ -681,15 +681,15 @@ Four dedicated threads ($T=4$) each add $N = 5\times10^7$ to a total, in four va
 // (d) long local = 0; ... local++; Interlocked.Add(ref total, local)   -- once per thread
 
 [StructLayout(LayoutKind.Explicit, Size = 128)]
-struct PaddedLong { [FieldOffset(0)] public long Value; }
+struct PaddedLong { [FieldOffset(64)] public long Value; }
 \end{lstlisting}
 \begin{enumerate}[label=(\alph*)]
 \item How many bytes do the four \texttt{long} slots of (b) occupy, and how many 64-byte lines can they touch? Trace the
 MESI state of the line in two cores when thread 0 and thread 1 alternately increment \texttt{slots[0]} and \texttt{slots[1]}.
-\item Why is \texttt{PaddedLong} 128 bytes and not 64? What does the deck's variant \texttt{[FieldOffset(64)]} add?
+\item Why is \texttt{PaddedLong} 128 bytes and not 64? Why is the value at \texttt{[FieldOffset(64)]} and not at offset 0?
 \item Predict the ranking of (a)--(d) and justify it. Why does padding not help (a)?
 \item On an i7-9750H (6 cores/12 threads, .NET 10, Release) the program printed
-(a) 4534 ms, (b) 960 ms, (c) 386 ms, (d) 156 ms. Compute each variant's time relative to (c) and say whether the data
+(a) 6744 ms, (b) 1075 ms, (c) 185 ms, (d) 60 ms. Compute each variant's time relative to (c) and say whether the data
 support your prediction.
 \item The program also sums $10^7$ \texttt{int}s with
 \texttt{Parallel.ForEach(Partitioner.Create(0, n, 1 << 16), () => 0L, body, local => Interlocked.Add(ref par, local))}.
@@ -707,16 +707,22 @@ one). Trace: thread 0 writes \texttt{slots[0]}: core A takes the line in M (core
 \texttt{slots[1]}: B issues an RFO, A supplies the dirty line and goes to I, B goes to M. Thread 0's next write: RFO
 again, B $\to$ I, A $\to$ M. Every increment is a coherence miss: the line ping-pongs between the cores and the
 ``independent'' counters serialize.}
-\passo{2}{(b) Two values 128 bytes apart can never share a 64-byte line nor an aligned 128-byte pair of lines. 128
-covers Intel's adjacent-line (spatial) prefetcher, which fetches lines in pairs, and Arm64 cores with 128-byte lines;
-the BCL pads its concurrent structures the same way. With the value at offset 64 (deck version), slot 0 is also at
-least 64 bytes away from the array header and from whatever object precedes the array.}
+\passo{2}{(b) Size: two values 128 bytes apart can never share a 64-byte line nor an aligned 128-byte pair of lines.
+128 covers Intel's adjacent-line (spatial) prefetcher, which fetches lines in pairs, and Arm64 cores with 128-byte lines.
+(The BCL is not uniform here: on .NET 10 x64, CoreLib pads to 64-byte lines and \texttt{System.Threading.Channels} to
+128.) Offset: let the struct start at an 8-aligned address $s$ and the value at $v=s+64$. The value's line
+$[\ell,\ell+64)$ has $v-56\le\ell\le v$, so it lies inside $[s+8,\,s+128)$: every other byte of that line is the
+struct's own padding, wherever the array lands. With offset 0 the same argument gives $[s-56,\,s+64)$: up to 56 bytes
+\emph{before} the struct share the value's line. For slot 0 those bytes are the array's method-table pointer and length,
+and the bounds check of \texttt{padded[t]} reads the length on every iteration of every thread, so thread 0's writes
+invalidate the other threads' copy of that line. The offset-0 version of this program measured (c) at 386 ms on the
+same machine, against 157--185 ms with offset 64 (deck class 11 measures the same effect, about $2.7\times$).}
 \passo{3}{(c) Prediction: (a) slowest: every increment is a \texttt{lock}-prefixed read-modify-write on one line that all
 four cores want in M (true sharing); padding cannot help because there is only one variable --- the fix is not to share
 (d). (b) next: no atomics, but false sharing makes every store an RFO. (c) no sharing: each core keeps its line in M, a
 plain load--add--store per iteration in L1. (d) fastest: the counter lives in a register; one atomic per thread at the
 end.}
-\passo{4}{(d) Relative to (c) $=386$ ms: (a) $4534/386 = 11.7$; (b) $960/386 = 2.5$; (d) $156/386 = 0.40$. The order
+\passo{4}{(d) Relative to (c) $=185$ ms: (a) $6744/185 = 36.5$; (b) $1075/185 = 5.8$; (d) $60/185 = 0.32$. The order
 (a) $>$ (b) $>$ (c) $>$ (d) matches the prediction. These are single-run times on this machine (machine-dependent;
 re-run before quoting), and the program asserts that all four totals equal $T N = 2\times10^8$, so the speed of (b) is
 not bought with lost updates.}
@@ -725,10 +731,12 @@ contiguous range (sequential access, no delegate call per element), keeps its pa
 (\texttt{localInit}), and touches the shared total once per range (\texttt{localFinally}): 153 atomics instead of
 $10^7$ contended ones. The program asserts that the result equals the serial sum.}
 \par\textbf{Answer.} (a) 32 bytes in one or two lines; the line alternates M/I between the two cores on every write.
-(b) 128 B rules out adjacent-line-pair and 128-byte-line sharing; offset 64 also isolates slot 0 from the array header.
-(c) (a) $>$ (b) $>$ (c) $>$ (d) in time; padding cannot fix a single truly shared counter. (d) 11.7, 2.5, 1, 0.40 relative
+(b) 128 B rules out adjacent-line-pair and 128-byte-line sharing between slots; offset 64 keeps every byte of the
+value's line inside the struct's own padding, so slot 0 no longer shares a line with the array header.
+(c) (a) $>$ (b) $>$ (c) $>$ (d) in time; padding cannot fix a single truly shared counter. (d) 36.5, 5.8, 1, 0.32 relative
 to (c): consistent with the prediction. (e) 153 ranges; one atomic per range instead of per element.
 \refbib{\texttt{rules/11\_multicore-memory-model.md} ``False sharing'', ``True sharing / contention'', ``Partitioning'';
+deck class 11, ``Proposition 3: offset 64 isolates the value wherever the struct lands'', ``What the BCL does'';
 program \texttt{Listas/check/L11/FalseSharing/Program.cs}.}
 \end{sol}
 

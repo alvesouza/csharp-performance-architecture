@@ -1,0 +1,209 @@
+Class 11, Multicore, coherence, and the dot net memory model, part 1 of 5: motivation, the formal setup, and MESI coherence. A narrated script for listening, one track of the full class narration.
+
+How to listen.
+
+This is the listening version of class 11 of the course High-Performance C sharp through Computer Architecture. It follows the rebuilt slide deck frame by frame, together with the unit rules file for unit 11. Every definition, proposition, proof, worked example and measured number on the slides is here.
+
+Formulas are spoken in words. Tables are read as enumerations. Code and assembly are never read aloud: you hear the order of operations, and for machine code, the instructions named as words with what each one does.
+
+Every measured number comes from the course machine, an Intel Core i7-9750H laptop processor with 6 physical cores and 12 hardware threads, running Windows 11 and dot net 10, release 10.0.1, in release builds. Several of the timings are medians of three rounds on one machine: the deck itself says to re-run them before quoting them.
+
+The class has nine teaching parts. Part one, motivation: three surprises on one laptop. Part two, the formal setup: caches, coherence, consistency, races, fences and speedup. Part three, coherence: MESI, step by step. Part four, false sharing and the padded long layout. Part five, atomics and what they cost. Part six, memory consistency: sequential consistency, total store order, Arm, and the JIT. Part seven, the dot net memory model and locks. Part eight, parallel speedup: Amdahl, work and span, partitioning. Part nine, seven worked examples. Then the empirical side, and the support parts: pitfalls, in-class exercises with pauses, a spoken formula sheet, the implementation routines, the lab brief, the reading route, a self-test, a glossary, and the whole topic in five lines.
+
+A word on vocabulary before we start. MESI names four cache-line states: Modified, Exclusive, Shared and Invalid, said by their full names. Sequential consistency is S C. Total store order is T S O. A read for ownership is an R F O. Simultaneous multithreading, which Intel calls hyper-threading, is S M T. The litmus test where each thread stores one variable and loads the other is the store-buffering test, S B. The test where one thread publishes data and then a flag is the message-passing test, M P. Interlocked, Volatile and Lock are dot net class names, said as words. The book Computer Architecture by Hennessy and Patterson, sixth edition, is H and P; Computer Systems, A Programmer's Perspective, is CS APP.
+
+Part one. Where this sits, and three surprises.
+
+The previous class, class 10, was SIMD: parallelism inside one core. This class is parallelism across cores: how caches stay coherent, what that costs, and which orderings another thread may observe. The next class, class 12, builds lock-free synchronisation and concurrent data structures on today's atomics and acquire and release.
+
+The model courses: Carnegie Mellon 15-213, lecture 21, Concurrent Programming, lectures 22 and 23, Synchronization, Basic and Advanced, and lecture 24, Thread-Level Parallelism. Cornell CS 3410, weeks 13 and 14: threads, atomicity and synchronisation, parallel programming. MIT 6.172, lecture 6, Multicore Programming, lecture 7, Races and Parallelism, and lecture 8, Analysis of Multithreaded Algorithms. And the Harvard CS 61 synchronisation unit.
+
+The learning goals. By the end of this class you can do six things. One: draw a multicore cache hierarchy and explain why coherence works per cache line. Two: trace MESI states and count coherence transactions for a sequence of reads and writes. Three: recognise false sharing, prove that a padded layout removes it, and choose the right padded long. Four: define sequential consistency and total store order, prove which litmus outcomes each allows, and say what Arm64 and the JIT add. Five: use Volatile, Interlocked, fences and locks for exactly what each guarantees. Six: compute speedup and efficiency, bound them with Amdahl and work and span, and measure them honestly.
+
+Motivation one. Four ways to count, on one laptop.
+
+Four threads each add 50 million to a total. This is question 8 of list L11. Same work, and the same result, which is asserted. Four variants, with what each thread does per step and the median time in milliseconds with four threads.
+
+Variant a, a shared atomic: each step is an Interlocked Increment of one shared variable. 6173 milliseconds.
+
+Variant b, adjacent slots: each step increments the thread's own element of a long array. 898 milliseconds.
+
+Variant c, padded slots: each step increments the Value of the thread's own padded struct, 128 bytes apart. 131 milliseconds.
+
+Variant d, local and merge: each step increments a local variable, and one Interlocked Add merges it at the end. 41 milliseconds.
+
+That is a factor of about 150 between a and d, with no algorithmic difference. And b has no data race, since each thread writes its own element, and is still 7 times slower than c.
+
+These are three rounds timed with a stopwatch on the i7-9750H, 6 cores and 12 threads, dot net 10.0.1, release. One machine: re-run before quoting.
+
+Motivation two. A loop that never stops.
+
+A sealed class Flag has a plain boolean field Stop and a long field Spins. Its method SpinPlain sets a counter to zero, increments the counter while Stop is false, and then stores the counter into Spins. The main program starts a worker running SpinPlain, sleeps 500 milliseconds, sets Stop to true, and waits up to 2 seconds for the worker to finish.
+
+The real JIT output, dot net 10.0.1, x64, on the i7-9750H, fully optimised: zero a register; load the Stop byte once; test it; if it is zero, jump to a block that jumps to itself forever; otherwise store the zero into Spins and return.
+
+So Stop is read once. If it was false, the code jumps to itself forever, and the counter was deleted too.
+
+Observed, with the program of question 3 of list L11, in three runs: the plain-flag worker never stopped; the one using Volatile Read always did. The CPU did nothing wrong: the compiler was allowed to do this.
+
+Motivation three. An outcome "impossible" by interleaving.
+
+Two shared variables x and y start at 0 before each trial. Thread 1 sets x to 1 and then reads y into r1. Thread 2 sets y to 1 and then reads x into r2.
+
+In any interleaving some store comes first, so at least one load sees 1. The outcome r1 equals 0 and r2 equals 0 looks impossible.
+
+Measured, with the same list L11 program, 2 million trials per run. Run 1: the both-zero outcome 1,790,694 times without a fence, and 0 times with a fence. Run 2: 1,918,213 and 0. Run 3: 1,884,620 and 0.
+
+Around 90 per cent of trials on an x86 laptop show the "impossible" result. One call to Interlocked MemoryBarrier removes it. The program is the MemoryModel check of list L11, run on the i7-9750H with dot net 10.0.1 in release.
+
+Today's three culprits: cache lines, in motivation one; the compiler, in motivation two; the store buffer, in motivation three; and the rules that tame them.
+
+Checklist for part one. You should be able to quote the four counter timings with their machine and rank them. You should be able to explain, in a sentence, why the plain stop flag hangs. You should be able to state the store-buffering test and the measured both-zero counts.
+
+Part two. The formal setup.
+
+Definition one. A shared-memory multicore.
+
+The picture: four cores, each with its own level-one data and instruction caches and its own level-two cache, all connected to a shared level-three cache with the coherence machinery, a snoop filter or directory, and then the memory controller and DRAM.
+
+P cores share one physical address space. Each core has private level one and level two, so one address can be cached in several places at once. With S M T, two hardware threads share one core's level one, level two and execution units; the i7-9750H has 6 cores and 12 threads. Multi-socket machines add NUMA: memory attached to the other socket is slower to reach. The sources are H and P chapter 5, section 5.2, and Stallings, eighth edition, chapter 18, Multicore Computers.
+
+Definition two. The cache line is the unit of sharing.
+
+A cache line, or block, is the aligned unit the hierarchy moves and tracks: 64 bytes on typical x64, and 128 bytes on some Arm64 cores.
+
+Address a lies in line number floor of a over 64. Bytes a and b share a line if and only if floor of a over 64 equals floor of b over 64.
+
+Coherence state is kept per line, per cache: not per variable, not per object.
+
+The consequence: two variables are shared by the hardware whenever they sit in one line, whether or not the program shares them. The slide shows a line holding a and b, with core 0 writing a and core 1 writing b: one line, two writers.
+
+Definition three. Coherence. H and P section 5.2, printed page 378.
+
+The book's definition, quoted. "A memory system is coherent if
+
+1. A read by processor P to location X that follows a write by P to X, with no writes of X by another processor occurring between the write and the read by P, always returns the value written by P.
+
+2. A read by a processor to location X that follows a write by another processor to X returns the written value if the read and write are sufficiently separated in time and no other writes to X occur between the two accesses.
+
+3. Writes to the same location are serialized; that is, two writes to the same location by any two processors are seen in the same order by all processors."
+
+The key idea: coherence is about one location: program order, write propagation, write serialisation. It says nothing about the order in which writes to different locations become visible.
+
+Definition four. A memory consistency model.
+
+A consistency model is the set of results a multithreaded program may legally produce: which value each read may return, given all the writes.
+
+Sequential consistency, H and P section 5.6, printed page 417, quoted: "the result of any execution is the same as though the memory accesses executed by each processor were kept in order and the accesses among different processors were arbitrarily interleaved."
+
+Relaxed models drop some of the four orders between accesses of the same thread to different addresses: read then read, read then write, write then read, and write then write. Relaxing only write then read gives total store order, which is x86. Relaxing all four gives weak or release consistency, which is Arm64 and RISC-V; H and P printed page 420.
+
+A language adds its own model on top, as C sharp and dot net, C plus plus and Java do. It constrains the compiler and hides the CPU.
+
+Definition five. Data race, atomicity, tearing.
+
+Two accesses conflict if they touch the same location from different threads and at least one is a write.
+
+A data race is two conflicting accesses not ordered by synchronisation: a lock, Volatile, Interlocked, Thread Join, and so on.
+
+An access is atomic if no other thread can observe it half done. In dot net, aligned reads and writes of primitives up to pointer size are atomic: there are no torn values.
+
+A read-modify-write such as x plus plus is three accesses, a load, an add and a store. It is never atomic unless made so, with Interlocked.
+
+A long or a double in a 32-bit process, and any struct larger than a pointer, may tear.
+
+The pitfall: atomic is not ordered. An atomic plain write can still become visible before or after neighbouring writes, as motivation three showed.
+
+Definition six. Acquire, release, full fence.
+
+An acquire read: no later read or write of the same thread may be performed before it.
+
+A release write: no earlier read or write of the same thread may be performed after it.
+
+A full fence: nothing moves across it in either direction.
+
+In dot net: Volatile Read is an acquire; Volatile Write is a release; every Interlocked operation and Thread MemoryBarrier is a full fence; entering a lock is an acquire and exiting it is a release.
+
+The diagram stacks five rows: earlier accesses, a release write, middle accesses, an acquire read, later accesses. Earlier accesses may not sink below the release. Later accesses may not rise above the acquire. But the middle accesses may move up past the release, or down past the acquire.
+
+The key idea: acquire and release are one-way barriers. A release followed by an acquire may still be swapped, which is exactly the store-buffer outcome.
+
+Definition seven. Speedup and efficiency.
+
+The speedup S of n equals T 1 divided by T n. The efficiency E of n equals S of n divided by n.
+
+T n is the wall time with n worker threads, and T 1 is the same parallel program on one thread. CS APP section 12.6 distinguishes absolute and relative speedup; report which one you use.
+
+For an efficiency claim, n counts physical cores; S M T threads are reported separately.
+
+Strong scaling keeps the total work fixed and adds threads. Weak scaling keeps the work per thread fixed, as in the counter benchmark; there the ideal is a constant T n, and the efficiency is T 1 over T n.
+
+Efficiency 1 is perfect. Efficiency below 1 has causes, and this class names them: the serial fraction, coherence traffic, shared bandwidth, frequency, and S M T.
+
+Checklist for part two. You should be able to draw the hierarchy and say where a line can be cached. You should be able to say when two addresses share a line. You should be able to recite the three coherence conditions and say what coherence does not promise. You should be able to define sequential consistency, total store order and the weaker models. You should be able to define a data race, atomicity and tearing. You should be able to state acquire, release and full fence and their dot net spellings. You should be able to define speedup, efficiency, strong and weak scaling.
+
+Part three. Coherence: MESI, step by step.
+
+MESI: four states per line, per cache.
+
+Modified: the only valid copy, and dirty, meaning memory is stale; the cache may read and write it.
+
+Exclusive: the only copy, and clean; a write upgrades it to Modified silently.
+
+Shared: clean, and other caches may hold copies; a write must first invalidate them.
+
+Invalid: not usable; a read or a write misses.
+
+H and P figures 5.5 to 5.7 describe the simpler MSI protocol. MESI adds the Exclusive state, so that reading and then writing private data costs no bus transaction; that is question 6 of list L11. Real CPUs use variants, MESIF and MOESI, with directories or snoop filters, but the cost model stays the same.
+
+MESI: the state machine.
+
+The slide draws two diagrams over the same four states. The first shows this core's own reads and writes: a read miss goes from Invalid to Exclusive if no other cache has the line, or to Shared if one does; a write from Invalid or Shared goes to Modified with a read for ownership or an invalidate; a write from Exclusive goes to Modified silently. The second shows requests snooped from other cores: another core's read moves a Modified or Exclusive line to Shared, with a Modified line supplying its data; another core's request for ownership moves any valid line to Invalid.
+
+The labels: a processor read and a processor write are this core's accesses. A bus read is another core reading; a bus read-exclusive is another core wanting ownership. An R F O is a read for ownership.
+
+Proposition one. Single writer or many readers.
+
+The statement, called the S W M R invariant. Under MESI, at any instant each line is either, case one, in Modified or Exclusive in exactly one cache and Invalid in all others; or, case two, Shared or Invalid in every cache. Hence a write is always performed by the unique owner.
+
+The proof, in four steps.
+
+Step one. Initially every line is Invalid in every cache, so case two holds.
+
+Step two. A read miss enters Exclusive only if no cache holds a valid copy, which is case one. Otherwise it enters Shared, and a Modified or Exclusive holder drops to Shared, which is case two.
+
+Step three. A write first obtains the line in Modified, through a read for ownership or an upgrade, which moves every other copy to Invalid: case one.
+
+Step four. Write serialisation, the third condition of definition three, follows: the writes to a line are ordered by the sequence of ownership transfers.
+
+The key idea: coherence makes ownership exclusive. Every write by a core that is not the current owner costs a transfer.
+
+The MESI walk-through: two cores, one line.
+
+Six steps, each with the states of core 0 and core 1 and what travels.
+
+Step 1: core 0 reads x. Core 0 Exclusive, core 1 Invalid. The line comes from level three or memory.
+
+Step 2: core 1 reads x. Both Shared. The line is copied to core 1.
+
+Step 3: core 0 writes x. Core 0 Modified, core 1 Invalid. An invalidate goes to core 1.
+
+Step 4: core 1 reads x. Both Shared. Core 0 supplies the dirty line.
+
+Step 5: core 1 writes x. Core 0 Invalid, core 1 Modified. An invalidate goes to core 0.
+
+Step 6: core 0 writes x. Core 0 Modified, core 1 Invalid. A read for ownership: the line moves back.
+
+Steps 5 and 6 repeated in a loop are the signature of contention: each write waits for a cross-core transfer instead of hitting level one.
+
+The cost of a coherence miss.
+
+A level-one hit is a few cycles. A write to a line owned by another core needs a request, then a snoop or directory lookup, then the owner supplies the data and invalidates its copy, then an acknowledgment.
+
+H and P case study 1 prices this with four parameters, N memory, N cache, N invalidate and N writeback, in figure 5.38; worked example 3 uses them.
+
+On real chips, measure it, with core-to-core latency tests or the counter benchmark.
+
+From motivation one: variant a costs about 31 nanoseconds per increment overall, and variant c about 2.6 nanoseconds per increment per thread. These are the four-thread medians divided by the number of increments.
+
+Checklist for part three. You should be able to define the four states. You should be able to prove the single-writer-or-many-readers invariant. You should be able to replay the six-step walk-through and say what travels at each step. You should be able to name the parts of a coherence miss.

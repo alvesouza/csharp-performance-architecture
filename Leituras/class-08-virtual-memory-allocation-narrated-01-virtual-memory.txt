@@ -1,0 +1,205 @@
+Class 08, Virtual memory, allocators, and allocation-free C sharp, part 1 of 5: motivation, the formal setup, and translation theory. A narrated script for listening, one track of the full class narration.
+
+How to listen.
+
+This is the listening version of class 08 of the course High-Performance C sharp through Computer Architecture. It follows the rebuilt slide deck frame by frame, together with the unit rules file for unit 08. Nothing is summarised away: every definition, proposition, proof, worked example and measured number on the slides is here.
+
+Formulas are spoken in words, the way you would dictate them to someone writing on a board. Tables are read as enumerations: first the dimension, then each row. Code and assembly are never read aloud. Instead you hear the order of operations: what a routine takes, what it does step by step, and the one trap that breaks it.
+
+Every measured number in this class comes from the course machine, an Intel Core i7-9750H laptop processor running Windows 11 and dot net 10, unless the narration names another source. When you hear a number, you also hear where it came from.
+
+The class has eight teaching parts. Part one, motivation: the three costs of one new. Part two, the formal setup: pages, page tables, the translation lookaside buffer, reserve, commit and resident memory, and what an allocator must achieve. Part three, translation theory: multi-level tables, translation lookaside buffer reach, effective translation time, and page faults. Part four, allocator theory: free lists, placement, coalescing and fragmentation. Part five, the dot net allocator, read in the machine code. Part six, the allocation-free toolbox in C sharp. Part seven, eight worked examples. Part eight, the empirical side: how to measure all of this.
+
+Then come the support parts: pitfalls, the in-class exercises with pauses, a spoken formula sheet, the implementation routines, the lab brief, the reading route, a self-test, a glossary, and the whole topic in five lines.
+
+One course rule applies throughout. Every claim about speed is proved with a BenchmarkDotNet measurement, on your machine, reported as a ratio against a baseline. Bytes allocated per operation are measured first; time is confirmed after.
+
+A word on vocabulary before we start. The translation lookaside buffer is abbreviated T L B; after this paragraph the narration says "the T L B". The virtual page number is V P N, the virtual page offset is V P O, the physical page number is P P N, the physical page offset is P P O, and a page table entry is a P T E. The large object heap is the L O H, the small object heap is the S O H, and the garbage collector is the G C. The book Computer Systems, A Programmer's Perspective, by Bryant and O'Hallaron, is called CS APP. Modern Operating Systems, by Tanenbaum and Bos, is called MOS.
+
+Part one. Where this sits, and why it matters.
+
+Class 07 was data-oriented layout and value types: what an object costs in bytes. This class asks where those bytes come from, meaning pages, the T L B and allocators, and how to write hot paths that allocate nothing. The next class, class 09, covers garbage collector internals and tuning: what happens to the bytes you did allocate.
+
+The model courses behind this class are these. Carnegie Mellon 15-213, lectures 11 and 12, Virtual Memory, Concepts and Details, and lectures 13 and 14, Dynamic Memory Allocation, Basic and Advanced, together with the malloc lab. Cornell CS 3410, week 3, Heap and Allocation, and week 12, Virtual Memory one and two. MIT 6.172, lecture 11, Storage Allocation, and lecture 12, Parallel Storage Allocation. And the Harvard CS 61 Malloc problem set.
+
+The learning goals. By the end of this class you can do seven things. One: translate a virtual address by hand, meaning find its V P N, its T L B index and tag, its page table entry, its physical page number, and its cache index and tag, and also trace it through a four-level x86-64 page table. Two: compute page table sizes, T L B reach and the effective translation time, and explain page faults and demand paging. Three: distinguish reserved, committed and resident memory, and read each number in a tool. Four: explain free-list allocators, meaning the block format, the fit policies, coalescing and fragmentation, and explain why a bump allocator is faster. Five: read the dot net allocation fast path in the JIT output and account for the full cost of an allocation. Six: pick the right allocation-free tool: Span of T, stackalloc, ArrayPool of T, Memory of T, string dot Create, UTF-8 literals, and SearchValues. Seven: prove the result with the memory diagnoser attribute and with counters, as ratios against a baseline.
+
+Motivation one. The three costs of one new.
+
+When you write new in C sharp, you pay three costs, in this order.
+
+First, allocate. In dot net this is usually a pointer bump, and it is cheap.
+
+Second, touch. Fresh memory is not in the cache. New pages may not even be mapped yet, which means a page fault, a zero-fill by the kernel, and a T L B miss.
+
+Third, reclaim. Every byte allocated brings the next garbage collection closer, and the objects that survive are copied. That is class 09.
+
+So an allocation-free hot path removes costs two and three from the loop, not just cost one. The key idea on this slide: measure bytes allocated per operation first, with the memory diagnoser. Time follows bytes often, but confirm it on your CPU.
+
+Motivation two. Allocating one gibibyte costs almost nothing, until you touch it.
+
+The experiment runs like this. Read the process working set, which is the amount of physical memory the process holds right now. Allocate a byte array of one gibibyte, that is two to the thirtieth bytes. Read the working set again. Then walk the array with a stride of 4096 bytes, writing the value 1 into one byte of every page. Read the working set a third time. Then walk the array again with the same stride, writing the value 2, and read the working set a fourth time.
+
+The measured result, on dot net 10, Windows 11, on the i7-9750H, was the following. The change in working set after the new itself: 0 mebibytes. After the first pass, which touches 262,144 pages: plus 1028 mebibytes. After the second pass: 0 mebibytes.
+
+So the array is a valid, zero-filled, one-gibibyte object, living in generation 2 because it is on the large object heap, and yet it has no physical memory behind it. Physical pages arrive one fault at a time, on first touch. The second pass touches the same pages, which are already resident, and costs nothing extra in memory.
+
+Motivation three. A parser that allocates more than it reads.
+
+The input is a web log line of five comma-separated fields: a timestamp, 2026-12-11, the letter T, 10 colon 15 colon 02, the letter Z; then the method GET; then the path slash api slash items, which the narration will just call the items path; then the status 200; then a byte count, 1532.
+
+The baseline loop does this for each line: split the line on commas, which produces one array of strings plus five new strings; parse the fourth field as an integer; if it equals 200, parse the fifth field as a long integer and add it to the total.
+
+Using the size rules taught later in this class, you can predict 272 bytes allocated per line: one string array of five elements, which is 64 bytes, plus five strings of 64, 32, 48, 32 and 32 bytes.
+
+Measured: 544 bytes per call for two such lines. The span version of the same loop: 0 bytes.
+
+Every one of those 272 bytes is written, first zeroed and then filled, occupies cache lines, and becomes garbage a few instructions later. The key idea: by the end of the class you will predict the 272, remove it, and measure the time effect with BenchmarkDotNet.
+
+Checklist for part one. You should be able to name the three costs of a new in order. You should be able to say why removing an allocation removes more than the pointer bump. You should be able to explain why a one-gibibyte array adds nothing to the working set until it is touched.
+
+Part two. The formal setup. Definitions one to five, from CS APP chapter 9, sections 9.1 to 9.3 and 9.9.
+
+Definition one. Virtual and physical addresses.
+
+The virtual address space has N bytes, where N equals two to the power n. The physical address space has M bytes, where M equals two to the power m. Both are cut into pages of P bytes, where P equals two to the power p. The pages of the virtual space are virtual pages; the pages of physical memory are physical pages, also called page frames.
+
+A virtual address splits into two fields. The high n minus p bits are the virtual page number. The low p bits are the virtual page offset. A physical address splits the same way: the physical page number, of m minus p bits, and the physical page offset, of p bits.
+
+Translation keeps the offset. The physical page offset equals the virtual page offset. The diagram on this slide shows the virtual page number going through the page table or the T L B to become the physical page number, while the offset is simply copied across.
+
+On x86-64 today, n is 48, which gives canonical 48-bit addresses, and p is 12, which gives 4-kibibyte pages. Large pages of 2 mebibytes and 1 gibibyte also exist.
+
+Definition two. Page table, page table entry, page hit, page fault.
+
+A page table maps each virtual page number to a page table entry. The entry holds a valid bit, the physical page number if the entry is valid, and permission bits: read, write and execute, and user or supervisor.
+
+A page hit means the entry is valid. The memory management unit forms the physical address by concatenating the physical page number with the virtual page offset.
+
+A page fault means the entry is invalid, because the page is not mapped yet or because it has been paged out. The CPU traps to the kernel. The kernel maps a page, reading it from disk if needed, updates the entry, and restarts the faulting instruction.
+
+A permission violation is different: the kernel delivers an access violation, or on Linux a segmentation fault, instead.
+
+The slide's diagram shows four virtual pages. Virtual page 0 is valid and maps to physical page 2. Virtual page 1 is not mapped. Virtual page 2 is valid and maps to physical page 0. Virtual page 3 is on disk, in the swap area or a mapped file.
+
+Definition three. The T L B and its reach.
+
+The T L B is a small set-associative cache of page table entries inside the memory management unit, indexed by the virtual page number. If it has T sets, with T equal to two to the power t, then the T L B index is the low t bits of the virtual page number, and the T L B tag is the remaining high bits.
+
+On a T L B hit, translation needs no memory access. On a T L B miss, the memory management unit walks the page table: it reads page table entries, and those reads may themselves hit in the data caches.
+
+T L B reach is defined as the number of entries times the page size.
+
+The example from CS APP figure 9.21, a Core i7: the level-one data T L B has 64 entries, four-way, which gives a reach of 256 kibibytes. The level-two unified T L B has 512 entries, four-way, which gives 2 mebibytes with 4-kibibyte pages.
+
+A working set larger than the reach pays translation misses even when its data sits in the level-two or level-three cache. Look up your own core's T L B sizes; do not assume them.
+
+Definition four. Reserve, commit, resident.
+
+Reserve means claiming a range of addresses with no backing. On Windows that is VirtualAlloc with the reserve flag; on Linux it is mmap with no access permissions.
+
+Commit means promising backing store, RAM or the page file, for part of the range. On Windows that is the commit flag of VirtualAlloc, and committed memory counts against the system's commit limit. Linux overcommits: it promises more than it can back.
+
+Resident means physically in RAM right now. Pages become resident on first touch: a fault happens, the kernel zero-fills a physical frame, and then maps it.
+
+The dot net garbage collector reserves a large virtual range up front and commits it as the heap grows. Since dot net 7 it does this in regions; Kokosa chapter 5 describes it.
+
+The slide's bar shows three bands from left to right: committed and resident, then committed but untouched, then reserved only, which is addresses and nothing else.
+
+The pitfall on this slide: virtual size, commit or private bytes, and working set answer different questions. A large virtual size from the garbage collector's reservation is normal.
+
+Definition five. An allocator and its two goals. CS APP section 9.9.3.
+
+An allocator receives a request sequence, R zero, R one, and so on, of malloc of some size and free of some pointer. It must answer each request immediately, it cannot move allocated blocks, and it must return aligned payloads.
+
+It has two goals. The first is throughput: requests completed per unit time. The second is peak utilization. Let P sub i be the total live payload after request i, and let H sub k be the heap size after k requests. Then the peak utilization after k requests, U sub k, equals the maximum of P sub i over all i up to k, divided by H sub k.
+
+The two goals conflict: a smarter placement search raises the utilization and lowers the throughput.
+
+Two kinds of waste. Internal fragmentation: a block larger than its payload, because of the header, padding, or a minimum block size. External fragmentation: there are enough free bytes in total, but no single free block is large enough for the request.
+
+Checklist for part two. You should be able to split an address into page number and offset given n and p. You should be able to state what a page table entry holds and what a page hit and a page fault each do. You should be able to define T L B reach. You should be able to distinguish reserve, commit and resident. You should be able to write down peak utilization and define both kinds of fragmentation.
+
+Part three. Translation theory.
+
+Proposition one. The size of a single-level page table.
+
+The statement: with n-bit virtual addresses, pages of P equals two to the p bytes, and page table entries of e bytes each, a single-level table has two to the power n minus p entries and occupies e times two to the power n minus p bytes per process, whatever the process actually uses.
+
+The proof is one line: there is one page table entry per virtual page, and there are two to the n divided by two to the p pages.
+
+CS APP practice problem 9.2, which is question 1 of list L08, applies this to four cases. With n equal to 12 and a page of 1 kilobyte, there are 4 entries. With n equal to 16 and 16-kilobyte pages, 4 entries. With n equal to 24 and 2-megabyte pages, 8 entries. With n equal to 36 and 1-gigabyte pages, 64 entries.
+
+On x86-64, n is 48, p is 12 and e is 8. That gives two to the 36 entries, times 8 bytes, which is two to the 39 bytes, which is 512 gibibytes per process.
+
+The key idea: a flat table is impossible at 48 bits. The fix is a tree of tables, allocated only where the address space is actually used.
+
+Proposition two. Bits per level of a multi-level table.
+
+The statement: if every table at every level fills exactly one page, then each level holds P divided by e entries and consumes log base two of P over e bits of the virtual page number. A table of k levels covers p plus k times log base two of P over e bits of virtual address.
+
+On x86-64: P is 4096 and e is 8, so a table has 512 entries, which is 9 bits per level. Twelve plus four times nine equals 48 bits, so x86-64 needs four levels. Their names are the page map level 4, the page directory pointer table, the page directory, and the page table.
+
+MOS fourth edition, problem 3.17, which is question 2 of list L08: a 38-bit virtual address, 16-kilobyte pages, 4-byte entries, and two levels. The offset is 14 bits, because 16 kilobytes is two to the 14. The virtual page number is therefore 24 bits. One table per page holds two to the 14 divided by 4, which is two to the 12 entries, so each level takes 12 bits, and two levels of 12 bits cover the 24-bit page number.
+
+The memory a multi-level table uses is the top table plus only those lower tables whose ranges contain mapped pages.
+
+Address translation on x86-64 with four-level paging.
+
+The 48-bit virtual address is cut, from the top, into five fields: the page map level 4 index, 9 bits; the page directory pointer index, 9 bits; the page directory index, 9 bits; the page table index, 9 bits; and the page offset, 12 bits. The four 9-bit indices together form the 36-bit virtual page number, which drives four table lookups. The 12-bit offset is copied unchanged.
+
+Each table holds two to the 9, which is 512 entries of 8 bytes: exactly one 4-kibibyte page, as proposition two requires.
+
+A full walk is up to four dependent memory reads before the data read itself.
+
+A control register called CR3 holds the physical address of the top table. A context switch loads a new CR3. T L B entries survive the switch only if they are tagged with an address-space identifier.
+
+The physical address is the physical page number from the last level, concatenated with the 12-bit offset.
+
+The key idea: translation is a pointer chase. Hardware hides it with a cache of translations, the T L B.
+
+The page walk as a chain of dependent loads.
+
+The slide draws it as a chain. CR3 points to the page map level 4 table. The first 9-bit index selects an entry there, which points to a page directory pointer table. The second index selects an entry there, which points to a page directory. The third index selects an entry there, which points to a page table. The fourth index selects an entry there, which points to the 4-kibibyte page. Finally the offset selects the byte.
+
+Three consequences. First, each arrow is a load whose address depends on the previous load, so the latencies add up and nothing overlaps. Second, page table entries are ordinary cacheable data: for a small working set the upper levels stay in level-one or level-two cache, and a walk costs a few cache hits. Third, large pages stop the walk early. A 2-mebibyte page ends at the page directory, with an offset of 12 plus 9, which is 21 bits. A 1-gibibyte page ends at the page directory pointer table, with an offset of 30 bits.
+
+The T L B in the load path.
+
+The diagram: the CPU issues a virtual address to the T L B. On a hit, the physical address goes straight to the cache hierarchy, level one through DRAM. On a miss, a page walk runs; it reads its entries through the same cache hierarchy. If the walk finds an invalid entry, control goes to the kernel as a fault.
+
+Four statements go with it. A T L B hit makes translation free, because it runs in parallel with the level-one lookup, which is explained two frames from here. A T L B miss with a valid entry costs a walk of up to four loads, then a refill of the T L B. An invalid entry is a page fault: microseconds for a minor fault, which maps a zeroed page, and milliseconds for a major fault, which goes to disk. And large pages raise the reach 512 times per entry, because 2 mebibytes divided by 4 kibibytes is 512.
+
+The pitfall: pointer-rich object graphs spread over a big heap scatter accesses across pages, which causes cache misses and T L B misses. Dense arrays of structs, from class 07, help both.
+
+Proposition three. Effective translation time.
+
+The statement. Let a reference hit the T L B with probability h, fault with probability f, and walk a resident table otherwise. Let the lookup times be t T L B, t walk and t fault, and let every reference pay the T L B lookup first. Then the average translation time, t bar, equals t T L B, plus one minus h times t walk, plus f times t fault.
+
+The derivation is the law of total expectation over three disjoint cases: a hit; a miss whose page is resident; and a fault. A fault also performs the walk that discovers the invalid entry, which is why the walk term is multiplied by one minus h, all the misses, and not only by the resident misses.
+
+Because t fault divided by t T L B is around ten to the six to ten to the seven for a disk fault, the fault probability f dominates long before the hit rate h does. Worked example 4 shows it with numbers.
+
+Why the level-one cache does not wait for the T L B. CS APP section 9.7.
+
+On the Core i7 of CS APP figure 9.21, the level-one data cache is 32 kibibytes, eight-way, with 64-byte lines. That gives 32,768 divided by 8 times 64, which is 64 sets.
+
+The cache index is therefore 6 bits, and the block offset is 6 bits. Six plus six is 12 bits, which is exactly the page offset, and translation does not change the page offset.
+
+So the level-one set can be selected from the virtual address while the T L B is translating the virtual page number in parallel; the tag compare then uses the physical tag. This is called virtually indexed, physically tagged.
+
+The diagram: the 36-bit virtual page number goes to the T L B; the 12-bit offset splits into a 6-bit cache index and a 6-bit cache offset that go straight to the level-one cache, which selects the set and then compares against the physical page number coming out of the T L B.
+
+The key idea: this is one reason level-one sizes stay at the number of ways times 4 kibibytes. More sets would need address bits that are not known until translation finishes.
+
+Page faults and demand paging.
+
+The slide shows seven steps in order. One, a load of a virtual address. Two, the page table entry is invalid. Three, a trap to the kernel. Four, the kernel finds a frame and zeroes it. Five, for a major fault only, it reads the page from disk. Six, it writes the page table entry. Seven, the load is restarted.
+
+Demand paging means nothing is resident until it is touched. A fresh heap page costs a minor fault and the kernel's zero-fill on first touch.
+
+A minor fault means the page's content is already available in RAM, or is all zeros; only a mapping is created. A major fault means the page must be read from the page file or from a mapped file.
+
+Back to the one-gibibyte experiment: 262,144 first touches produced a working set increase of 1028 mebibytes, and the second pass touched the same pages and faulted on none of them.
+
+Checklist for part three. You should be able to prove the size of a flat page table and compute the 512 gibibytes for x86-64. You should be able to derive the four levels of x86-64 from 4096-byte pages and 8-byte entries. You should be able to describe the walk as four dependent loads and say why it is usually cheaper. You should be able to write the effective translation time and derive it from total expectation. You should be able to explain virtually indexed, physically tagged caches from the 12 bits of offset. You should be able to distinguish a minor from a major fault.

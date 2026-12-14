@@ -112,6 +112,36 @@ Then the support parts, which are where audio beats reading:
 6. **Glossary** — one sentence per term.
 7. **The whole topic in five lines** — the last thing heard, and the piece worth replaying.
 
+### Step 4b: Foundational classes get a deeper narration
+
+This applies to the course's **foundational classes**: the classes the project lists under
+"Foundational classes" in its course-programme rule file (e.g. `rules/99_course_program.md`).
+If the project lists none, the foundational classes are the first three (01, 02, 03). For a
+foundational class the narration is **more detailed than the deck**, not a spoken copy of it;
+every other class gets the standard narration (Steps 2–6). It keeps everything Step 4 requires and adds:
+
+1. **Prerequisites spoken first.** Before the body, a "what you need" part that rebuilds, in
+   words, every definition or result the deck assumes the listener already knows.
+2. **Foundational worked examples beyond the deck.** For every key definition and result, at
+   least one extra example built from first principles with small concrete numbers (or a
+   minimal program, described as steps), every step justified aloud. Prefer the course's own
+   books and lists; mark any example you construct as "an illustration, not from the book".
+3. **Discussion after each result.** Why each assumption is needed and what breaks without
+   it (with a counterexample when one exists), the intuition, the common confusions, a
+   "what if we change…" variation, and where the result is used in later classes.
+4. **The five foundations, said explicitly.** For the class's models, speak the formal
+   definition of the problem, the solution or equilibrium conditions, the assumptions and
+   what each buys, how the result is stated formally, and how it is measured or tested
+   empirically (as in `/quiz-gen`, "Foundations first").
+5. **Think-aloud checks.** After each part, two or three questions with a pause cue, then the
+   answer with its reasoning (not just the result).
+6. **Length.** About 1.5 to 2 times the length of a standard narration of the same deck;
+   `--split` parts are expected (one file per major part, each self-contained).
+
+Everything stays grounded: examples and claims come from the deck, the rule file, the
+course's books or lists, or are labelled as constructed illustrations. No invented numbers
+presented as data.
+
 ### Step 5: Write the file
 
 - Format: **plain `.txt`, UTF-8**. Not `.md` — Speechify imports both, but markdown leaves

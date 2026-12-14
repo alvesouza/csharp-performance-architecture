@@ -1,241 +1,785 @@
-Class 10. SIMD, hardware intrinsics and unsafe code. A narrated script for listening.
+Class 10. SIMD, hardware intrinsics, and unsafe code. A narrated script for listening.
 
 How to listen.
 
-This is the listening version of class 10 of the course on efficient C sharp and dot net through computer architecture. It carries the content of the slides and the unit rules file. Formulas are spoken in words. Code is never read aloud: you hear what each routine takes, what it does step by step, and the trap that breaks it. Instruction names such as vpaddd are said as names only.
+This is the listening version of class 10 of the course High-Performance C sharp through Computer Architecture. It follows the rebuilt slide deck frame by frame, together with the unit rules file for unit 10. Every definition, proposition, derivation, worked example and measured number on the slides is here.
 
-There are seven teaching parts: registers and lanes; vertical work and the API layers; the vector loop, with a worked integer sum and multiple accumulators; masks; hardware intrinsics and AVX-512; arithmetic intensity and the roofline; and unsafe code, the library first, and verifying the generated code, with the lab. Then come pitfalls, a spoken formula sheet, the implementation patterns, the reading route, a self-test with pauses, a glossary, and the whole topic in five lines.
+Formulas are spoken in words. Tables are read as enumerations. Code and assembly are never read aloud: you hear the order of operations, what a routine takes, what it does step by step, and the trap that breaks it. When the narration describes a machine-code listing, it names the instructions as words and says what each one does.
 
-The course rule: no vector kernel is kept unless it beats the scalar baseline, and the library, in a measurement on your machine.
+Every measured number in this class comes from the course machine, an Intel Core i7-9750H laptop processor with 6 cores and 12 threads, running Windows 11 and dot net 10, release 10.0.1. That processor has AVX2 and FMA but no AVX-512, and the narration repeats this wherever it matters.
 
-Part one. Where this sits, and registers and lanes.
+The class has five teaching parts. Part one, motivation: the JIT will not vectorise for you. Part two, the formal setup: lanes, widths, vertical and horizontal operations, masks, memory access, and the dot net layers. Part three, core theory: five propositions, namely the lane bound, loop anatomy, reassociation, accumulators and the roofline, followed by dependences, AVX-512, frequency licences and unsafe code. Part four, five worked examples. Part five, code and the empirical side: masks, fused multiply-add, dispatch, the base class library, testing, and the benchmark results.
 
-Class 09 covered the garbage collector, and classes 04 to 07 made scalar loops lean and data dense. This class is data-level parallelism: one instruction processes 4, 8, 16 or more elements. Class 11 moves to thread-level parallelism: multicore, cache coherence and the dot net memory model.
+Then come the support parts: pitfalls and misconceptions, the in-class exercises with pauses, a spoken formula sheet, the implementation routines, the lab brief, the reading route, a self-test, a glossary, and the whole topic in five lines.
 
-Model courses: MIT 6.172 lecture 1, Intro and Matrix Multiplication, the vectorization step of the matrix-multiply speedup ladder; and Cornell CS 3410 week 15, Parallel programming with maps and reductions. Hennessy and Patterson, sixth edition, chapter 4, is the architecture reference; Kusswurm, second edition, is the instruction-level one.
+A word on vocabulary before we start. SIMD means single instruction, multiple data. A lane is one element slot of a vector register, and W always means the number of lanes per vector. SSE, AVX, AVX2 and AVX-512 are x86 instruction set extensions, spoken letter by letter where needed; FMA is fused multiply-add; NEON, called AdvSimd in dot net, is the Arm extension. The x86 vector registers are called x m m for 128 bits, y m m for 256 bits, and z m m for 512 bits. The type Vector256 of int is said "Vector256 of int". The book Computer Architecture, A Quantitative Approach, by Hennessy and Patterson, sixth edition, is called H and P. Kusswurm's Modern X86 Assembly Language Programming, second edition, is called Kusswurm.
 
-By the end you can describe SIMD registers and lanes for SSE, AVX2, AVX-512 and Arm NEON; write a vectorized loop with a 256-bit vector type — main loop, single horizontal reduction, scalar tail; use comparison masks for branch-free filtering and counting; drop to the x86 intrinsics only when the cross-platform API lacks an operation, with a support guard and a fallback; decide when SIMD cannot help, using arithmetic intensity; and use the unsafe helpers, memory marshal and pointers knowingly, verifying the generated code.
+Part one. Where this sits, and the motivation.
 
-Registers and lanes. One instruction operates on all lanes of a vector register. The number of lanes equals the register width divided by the element size. Picture four rows. A 128-bit register holds 16 bytes. A 128-bit register holds 4 ints. A 256-bit register holds 8 ints. A 512-bit register holds 8 doubles. A 256-bit register also holds 4 doubles, or 32 bytes.
+The previous class, class 09, covered garbage collector internals, including pinning, fixed and the pinned object heap. Classes 04 to 07 made scalar loops lean and data dense. This class is about data-level parallelism: one instruction processes 4, 8 or 32 elements. The next class, class 11, is multicore, cache coherence and the dot net memory model: thread-level parallelism.
 
-Four instruction sets, each with its width, dot net type and availability. SSE2 through SSE4.2: 128 bits, the XMM registers, the 128-bit vector type; on all x64, since SSE2 is the baseline. AVX and AVX2: 256 bits, the YMM registers, the 256-bit vector type; on most x64 in use. AVX2 adds 256-bit integer operations and gathers. AVX-512: 512 bits, the ZMM registers, 32 of them on x64, plus eight mask registers, k0 to k7, for per-lane predication; the 512-bit vector type; on some CPUs only. NEON, called AdvSimd in dot net: 128 bits, the 128-bit vector type, on all Arm64. Arm's SVE has a scalable width, exposed as experimental APIs in recent dot net.
+The model-course mapping: MIT 6.172 lecture 1, Intro and Matrix Multiplication, whose speedup ladder includes a vectorisation step; Cornell CS 3410 week 15, Parallel programming with maps and reductions. H and P chapter 4 is the architecture reference, and Kusswurm chapters 4, 8, 12 and 15 the instruction-level one.
 
-Checklist for part one. Compute lanes as width divided by element size. Name each instruction set's width and register name.
+The learning goals. By the end of this class you can do six things. One: describe SIMD registers, lanes and masks for SSE, AVX2, AVX-512 and Arm NEON. Two: write a vectorised loop with Vector256 of T, with a guard, a main loop with independent accumulators, one horizontal reduction and a scalar tail, and prove its index bounds. Three: turn comparison masks into counts, indices and branch-free selections. Four: bound the speedup with the lane count and the roofline before writing code. Five: drop to the x86 intrinsics namespace only when needed, guarded, with a fallback. Six: use Unsafe, MemoryMarshal and pointers knowingly, and verify the generated code and the speedup with BenchmarkDotNet.
 
-Part two. Vertical work, one horizontal step, and the API layers.
+Motivation one. RyuJIT does not auto-vectorise.
 
-Picture two rows of eight values, a0 to a7 and b0 to b7, and under them eight plus signs. One vpaddd instruction does all eight adds. Under that, a brace: the horizontal sum, done once, after the loop.
+The routine SumScalar takes an integer array, sets a total to zero, adds every element to it in a plain for loop, and returns the total.
 
-Vertical, lane-wise operations are what SIMD does well: add, multiply, compare, minimum and maximum, shifts, bitwise operations. Horizontal operations — the sum of the lanes, shuffles across lanes — are slower, so keep them out of the inner loop. A reduction becomes W partial sums in one register during the loop, then one horizontal sum. The ideal speedup is about W, the lane count; the real one is limited by memory, by the tail, and by horizontal steps. Measure it. A vector unit raises throughput without raising instruction count.
+The real JIT output on this machine, dot net 10.0.1 on the i7-9750H with tiered compilation off, is a four-instruction loop: add the 32-bit integer at the current pointer into the accumulator register; add 4 to the pointer; decrement the counter; jump back if it is not zero.
 
-The dot net layers, from top to bottom: more control, more code, less portable as you go down.
+The JIT did good scalar work: the bounds check is gone, and the loop counts down. But it adds one integer per iteration with a 32-bit register, while the CPU has 256-bit y m m registers.
 
-The top layer is the vectorized base class library: index-of, index-of-any, sequence-equal, count, search values, the ASCII and UTF-8 helpers, and LINQ sum and max over arrays — all already vectorized. Use them first. Alongside them sits tensor primitives, from the System Numerics Tensors package: sum, dot, max, cosine similarity, and element-wise operations over spans, with generic overloads in recent versions.
+A C plus plus compiler at optimisation level 3 would vectorise this loop. RyuJIT does not. In dot net, vectorisation is explicit: your code, or the base class library's. The rules file says the same.
 
-The second layer is the generic variable-width vector type, whose width is chosen by the runtime for the machine when the JIT runs. It is portable, but the width is not yours, it is not a compile-time constant, and it does not use 512 bits by default.
+Motivation two. The same sum, eight lanes at a time.
 
-The third layer is the fixed-width vector types, 128, 256 and 512 bits: cross-platform operators — plus, bitwise and, equals, extract-most-significant-bits, shuffle, sum — and an is-hardware-accelerated property. This is the main tool.
+The main loop of the vectorised sum, as the JIT compiled it: a packed 32-bit add of the 32 bytes at the current index into the first y m m accumulator; a second packed add of the next 32 bytes into the second accumulator; add 16 to the index; compute the index plus 16; compare it with the length; and jump back if it is still within bounds.
 
-The bottom layer is instruction-set intrinsics: the x86 classes such as Avx2, Fma and Avx512F, and the Arm class AdvSimd, for instructions with no portable form, for example AVX2's multiply-add-adjacent, AVX-512's ternary logic, or Arm64's add-across. Guard them with is-supported; the JIT treats that as a constant and deletes dead branches.
+That is 16 integers per iteration in two independent eight-lane accumulators.
 
-The key idea: climb down only as far as you must. The vectorization guidelines in the dotnet runtime repository recommend the cross-platform fixed-width APIs first, and intrinsics only for operations they lack.
+Measured on this machine with BenchmarkDotNet, with 64 kibibytes of integers, which fit in the level-two cache: a ratio of 0.12 to the scalar loop, that is, about 8 times faster. With 64 mebibytes, which come from DRAM: a ratio of 0.43, only 2.3 times faster.
 
-One more fact that matters: RyuJIT does not auto-vectorize loops. Unlike C plus plus compilers, it will not turn a scalar loop into SIMD. Vectorization is explicit, in your code or in the library's.
+Why 8 times and not 16, and why the gap collapses in DRAM, is the theory of this class.
 
-Checklist for part two. Separate vertical from horizontal operations. Name the four layers in order and say when to descend. State that the JIT does not auto-vectorize.
+Motivation three. Six questions this class answers.
 
-Part three. The vector loop.
+One: how many lanes, and what is the best speedup they can give? Two: why do two accumulators beat one, and how many are enough? Three: why is a vector integer sum bit-identical to the scalar one while a float sum is not? Four: when does a wider vector, AVX-512, not help, and does this CPU even have it? Five: what do LoadUnsafe and pointers give up compared with indexing a span? Six: when should you stop at span Count or TensorPrimitives instead of writing intrinsics?
 
-Three point one. The worked integer sum.
+The key idea: SIMD raises throughput per instruction. Whether that becomes speed depends on where the data comes from.
 
-The routine takes a read-only span of ints. It starts with index i at zero and sum at zero. If the 256-bit type is hardware-accelerated and the length is at least one vector, 8 ints: get a reference to the first element through memory marshal; start an accumulator vector at zero; compute last as the length minus 8; loop while i is less than or equal to last, loading 8 ints without bounds checks at offset i and adding them into the accumulator, advancing i by 8. After the loop, do the horizontal sum of the accumulator, once. Then the scalar tail: add the remaining elements one by one. Return the sum.
+Checklist for part one. You should be able to say that RyuJIT does not auto-vectorise, describe the scalar loop it does produce, and quote the two measured ratios, 0.12 in the level-two cache and 0.43 from DRAM, with their machine.
 
-Four notes. Is-hardware-accelerated is a JIT-time constant, so the unused branch is removed. The unsafe load skips bounds checks, so you guarantee that i never exceeds last. The tail handles the n modulo 8 leftovers. And integer overflow wraps in every lane exactly as the unchecked scalar loop does, so the vector result is bit-identical to the scalar one.
+Part two. The formal setup.
 
-The loop anatomy in four steps: first, check acceleration and length; second, the main loop over full vectors, often with two to four independent accumulators; third, one horizontal reduction; fourth, a scalar tail — or, when the operation is idempotent, like max or any, one overlapping final vector load.
+Data-level parallelism. H and P chapter 4.
 
-Three point two. Breaking the dependency chain with several accumulators.
+SIMD, single instruction, multiple data: one instruction applies the same operation to every element of a short vector.
 
-The routine sums floats with four accumulators. Let w be the lanes per 256-bit float vector, 8. Start four accumulators at zero. Loop while i is at most the length minus 4 times w: take a reference to element i, and add four consecutive vectors, at offsets zero, w, 2 times w and 3 times w, into accumulators zero, one, two and three. Advance i by 4 times w. Afterwards, sum accumulators zero and one, sum two and three, add those, and do one horizontal sum. Then a one-vector loop, then the scalar tail.
+H and P chapter 4 treats three forms: vector architectures, section 4.2; SIMD instruction set extensions for multimedia, section 4.3, which means SSE and AVX; and GPUs, section 4.4. x86 and Arm CPUs give us the second.
 
-As in class 04: with one accumulator, each add waits for the previous one, so the loop is latency bound. With k independent accumulators, up to k adds are in flight, and the gain stops at the throughput bound. This matters most when the add latency exceeds one cycle, as in floating point. The number to aim for is about the add latency times the number of adds the core can issue per cycle; check latencies in Agner Fog's instruction tables.
+Why it pays: one instruction to fetch, decode and schedule does W operations, which is more work per instruction without more instructions per cycle.
 
-The pitfall: reordering a float or double sum changes rounding. Floating-point addition is not associative, so vector and scalar results may differ in the last bits. Test with a tolerance and document it.
+What it needs: the same operation on independent elements laid out contiguously, which is class 07's struct-of-arrays layout.
 
-Checklist for part three. Recite the four-step anatomy. Explain why the int sum is bit-identical and the float sum is not. Say how many accumulators follow from latency and throughput.
+What it does not change: the bytes that must come from memory.
 
-Part four. Masks.
+Definitions: vector, lane, width.
 
-Four point one. Counting a byte.
+A vector register of b bits holds W lanes of an element type of s bytes, where W equals b divided by 8 s.
 
-The routine takes a read-only span of bytes and a target byte. If the 256-bit type is accelerated: get a reference to the first byte, and broadcast the target into all 32 lanes of a vector. Loop over full 32-byte vectors: load 32 bytes, compare them for equality with the broadcast target, which gives a vector with all-ones lanes where equal and zeros elsewhere; extract the most significant bit of each lane, packing 32 bits into one unsigned integer; and add the population count of that integer to the count. Then the scalar tail counts the rest one by one. No branch on the data. The reference answer for testing is the library's count method on the span.
+Notation: Vector256 of int has 8 lanes, v 0 to v 7, and W always means lanes per vector.
 
-To get the index of the first match instead of a count, take the trailing-zero count of the same packed mask.
+A vertical, or lane-wise, operation computes c k equals a k combined with b k for every lane k, with no interaction between lanes.
 
-Four point two. Branch-free selection.
+A horizontal operation combines lanes of one vector: a sum of lanes, a shuffle, a permute.
 
-Picture four values: 3, minus 1, 7, minus 5. The mask "greater than zero" is all ones, all zeros, all ones, all zeros. The result keeps the value where the mask is set and zero elsewhere: 3, 0, 7, 0.
+A mask is a vector whose lanes are all ones, meaning true, or all zeros, meaning false. Comparisons produce masks.
 
-The routine, a ReLU, clamping at zero, over a span one vector at a time: load a float vector, compute the greater-than-zero mask, and use conditional-select with the mask, the value and zero, storing the result. Here the vector max with zero is shorter; conditional-select is the general tool. This is the SIMD form of class 05's branch-free selection: both sides are computed, and the mask picks per lane.
+The lane-count table. Vector128 holds 16 bytes, 8 shorts, 4 ints or floats, and 2 longs or doubles. Vector256 holds 32, 16, 8 and 4. Vector512 holds 64, 32, 16 and 8.
 
-Checklist for part four. Turn an equality result into a count with popcount, and into a first index with trailing-zero count. Describe conditional-select.
+Registers and instruction sets.
 
-Part five. Hardware intrinsics and AVX-512.
+The slide draws a 128-bit register as 16 bytes or as 4 ints, a 256-bit register as 8 ints, and a 512-bit register as 8 doubles.
 
-Five point one. A guarded dot product with FMA.
+Four instruction sets. SSE2 through SSE4.2: 16 registers of 128 bits, x m m, used through Vector128 of T, available on all x64 because SSE2 is the baseline. AVX and AVX2: 16 registers of 256 bits, y m m, used through Vector256 of T, available on most x64, and on this i7-9750H. AVX-512: 32 registers of 512 bits, z m m, plus mask registers k 0 to k 7, used through Vector512 of T, available on some CPUs, and not on this one. NEON, AdvSimd: 128 bits, used through Vector128 of T, available on all Arm64. The rules file adds that Arm's SVE has a scalable width and is exposed as experimental APIs in recent dot net.
 
-The routine takes two read-only spans of floats. First, if their lengths differ, throw an argument exception. Then, if the x86 FMA3 instructions are supported and the length is at least 8: get references to both, start an accumulator at zero, and for each block of 8 compute a fused multiply-add of the two loaded vectors onto the accumulator, so accumulator equals x times y plus accumulator. After the loop, one horizontal sum. Then a scalar tail adds a times b for the remaining elements.
+Vertical work, one horizontal step.
 
-The length check is not optional: without it the unsafe load would read past the end of b silently. On Arm64, add a branch guarded by AdvSimd support, using its fused-multiply-add.
+The picture: eight lanes a 0 to a 7 above eight lanes b 0 to b 7, added lane by lane by one packed add instruction, which is 8 adds.
 
-The dispatch shape from the rules file: if the 512-bit type is accelerated, take the 512-bit path; otherwise, if AVX2 is supported, the 256-bit or AVX2-only path; otherwise, if AdvSimd is supported, the 128-bit Arm path; otherwise the scalar path — always present, always tested. The JIT folds each check to a constant. Without a guard you get a platform-not-supported exception on Arm64 and old x64, or a slow software fallback.
+Vertical operations are cheap: add, multiply, compare, minimum and maximum, shifts and bitwise operations are typically one instruction each.
 
-Five point two. AVX-512 and the 512-bit type.
+Horizontal operations need several shuffle-and-add steps, log base two of W of them for a sum. Keep them out of the inner loop.
 
-512-bit registers, 32 of them on x64, plus mask registers for per-lane predication. Availability varies by vendor and CPU generation: query the 512-bit is-hardware-accelerated property, or Avx512F's is-supported, and never assume.
+So a reduction becomes W partial sums in a register during the loop, then one horizontal sum after it.
 
-Frequency licences: on some Intel server cores, sustained heavy 512-bit work — and on older parts, heavy 256-bit floating point — lowers the core clock, which can cancel the width gain. Newer cores largely removed the penalty. That is why the runtime may prefer 256-bit vectors on AVX-512 hardware: Avx512F's is-supported can be true while the 512-bit type's is-hardware-accelerated reports false. The environment setting for preferred vector bit width controls this. So check is-hardware-accelerated, not just is-supported, before taking the 512-bit path. And twice the lanes does not mean twice the speed when data comes from L3 or DRAM.
+Masks and predication.
 
-The key idea: write width-generic code, or one path per width, and let the lab decide: measure 256 against 512 on the same machine, same data, same run.
+The picture: a vector v holding 3, minus 1, 7 and minus 5. The comparison v greater than zero gives the mask all ones, all zeros, all ones, all zeros. A select of v where the mask is true and zero elsewhere gives 3, 0, 7, 0.
 
-Checklist for part five. Describe the guarded FMA dot product and why the length check matters. Recite the dispatch order. Explain frequency licences and the two properties that can disagree.
+On SSE and AVX2 the mask is an ordinary vector. On AVX-512, compares write a k register, one bit per lane; that is Kusswurm chapter 12.
 
-Part six. When SIMD cannot help: arithmetic intensity and the roofline. Hennessy and Patterson chapter 4.
+A branch on data becomes: compute both sides, then combine them with the mask. ConditionalSelect of mask, a and b equals a AND m, OR, b AND NOT m.
 
-Arithmetic intensity, I, equals operations divided by bytes moved from memory. The attainable rate is at most the minimum of two things: the compute peak, P peak, and I times B, where B is the bandwidth of the level the data comes from. In the roofline picture, the rate rises along a slanted line, I times B, until it meets the flat compute roof.
+Masks reduce to scalars. ExtractMostSignificantBits packs the top bit of lane k into bit k of an unsigned integer; then PopCount gives the count of true lanes, and TrailingZeroCount gives the first true index.
 
-An int sum does one add per 4 bytes, so I is 0.25 operations per byte: low, far left on the slanted part. From DRAM, the loop is bandwidth bound: time is at least bytes moved divided by sustained bandwidth, and wider vectors add little. From L1 or L2, it is compute bound, and SIMD shines. The ideal speedup, the lane count, is reached only when the loop is compute bound and the data is in L1 or L2.
+AVX-512 adds merge masking and zero masking: any instruction can update only the lanes selected by a k register.
 
-That is why the lab keeps data L2-resident: to measure the SIMD effect, not the memory system of class 06. And that answers a self-check question in advance: a loop summing ints over a 512-mebibyte or 1-gibibyte array gains far less than 8 times from AVX2, or anything from 512 bits, because it is on the bandwidth slope.
+Integer arithmetic: wraparound and saturation.
 
-Memory access details. The unsafe load takes a reference and an unsigned offset and loads without bounds checks. Unaligned loads are fine on modern cores, but a load that splits two cache lines costs more, so large kernels sometimes peel to an aligned start. Non-temporal stores bypass the cache for write-once streams.
+Packed integer adds wrap around modulo two to the power 8 s, lane by lane, exactly like unchecked scalar C sharp arithmetic. The instructions are the packed adds for bytes, words, double words and quad words.
 
-Checklist for part six. Define arithmetic intensity and state the roofline bound. Compute I for the int sum. Explain why the lab uses L2-sized data.
+x86 also has saturated adds and subtracts for 8-bit and 16-bit lanes, in signed and unsigned forms: results are clipped to the type's range. Kusswurm chapter 4, figures 4-3 to 4-5. An example with shorts: 30,000 plus 10,000 wraps to minus 25,536, and saturates to 32,767.
 
-Part seven. Unsafe code, the library first, and verification. Hejlsberg chapter 18.
+Floating-point lanes follow IEEE 754 per lane: the same rounding as scalar per operation, but a vectorised reduction adds in a different order, which is proposition three.
 
-Seven point one. Unsafe code.
+Checked arithmetic has no SIMD form: overflow detection must be explicit.
 
-Three tools. First, reinterpretation without copying: memory marshal's cast turns a span of bytes into a span of ints, if the sizes divide. Second, managed-reference arithmetic: get a reference to a span's first element and add an offset, for example element 3, with the unsafe add helper — garbage-collector-aware, no pin needed. Third, pointers, which need the allow-unsafe-blocks project setting: the routine pins an int array with fixed, computes an end pointer as the start plus the length, walks a pointer from start to end adding each element into a long, and returns the sum after the pin is released.
+The key idea: wraparound integer addition is associative, and that single fact makes vector integer sums exact.
 
-The rules. Memory marshal and the unsafe helpers remove bounds checks, but the collector still tracks the references. Pointers need fixed, which pins, or native memory from the native-memory allocator. Fixed-size buffers, such as sixteen ints inside an unsafe struct, are in Hejlsberg chapter 18; the inline-array attribute from C sharp 12, seen in class 07, is the safe alternative. And an out-of-range unsafe add is memory corruption — undefined behaviour — not an exception. With the unsafe load, reading past the end gives a wrong answer or an access violation, silently.
+Memory access: loads, alignment, cache lines.
 
-Pin once around the loop, never inside it, and keep pins short, as class 09 explained.
+Vector256 dot LoadUnsafe, given a reference and an unsigned offset, does one 32-byte load, with no bounds check. The instructions are the unaligned vector moves.
 
-Seven point two. Use the vectorized library first.
+Except for the instructions that require alignment, the aligned moves, AVX operands need not be aligned, but aligned data avoids penalties. Kusswurm chapter 4.
 
-Five calls: count newline bytes in a span, since dot net 8; index-of-any with search values built once; sequence-equal for a vectorized comparison; tensor primitives sum over samples; and tensor primitives multiply, element-wise into a destination. These are written per instruction set by the runtime team, tested, and they improve every release, as Stephen Toub's yearly Performance Improvements posts show. Your hand-written kernel must beat them in a benchmark to justify its code and its risk. Matching the library is the realistic bar.
+On modern cores, the cost that remains is a load that splits two cache lines. Lines are 64 bytes, from class 06, so with 32-byte vectors and an unaligned start, every other load splits.
 
-Seven point three. Verify the code the JIT generated.
+Large kernels sometimes process a scalar prologue until the address is 32-byte aligned; this is called peeling. LoadAligned faults on misaligned addresses.
 
-The benchmark class carries the disassembly diagnoser with depth 2 and the memory diagnoser. Its setup builds an array of 64 kibi ints, the numbers 0 upward. The scalar sum is the baseline; the vector sum is the candidate. Alternatively, set the JIT disassembly environment variable to the method name and run in Release.
+The garbage collector may move arrays, as class 09 showed, so the alignment of a managed array is not guaranteed across collections unless it is pinned or on the pinned object heap.
 
-In the listing, look for YMM, 256-bit, or ZMM, 512-bit, registers, and packed instructions: vpaddd, vmovdqu, vpcmpeqb. On Arm64, look for add on v-registers with four single lanes. XMM with scalar instructions, addss or plain add, means the vector path did not run. Check that no bounds-check compare and branch sits inside the hot loop. 64 kibi ints is 256 kibibytes: pick a size that fits your own L2.
+The rules file adds non-temporal stores, which bypass the cache for write-once streams.
 
-Seven point four. The lab.
+The dot net SIMD API layers.
 
-Lab 10 under Labs. Vectorize sum, min and max, and count occurrences of a byte, over L2-resident data, with the scalar baseline in the same run and the disassembly diagnoser on. Targets: at least 6 times the scalar loop for the int sum with 256-bit vectors; a measured 512 against 256 comparison if your CPU has AVX-512; and within 20 per cent of tensor primitives sum or the span count. Record the CPU model, instruction-set support — AVX2 is-supported and 512-bit is-hardware-accelerated — the L2 size, and the data size you chose. Correctness first: a property test against the scalar version for random lengths and offsets. Then repeat one kernel with DRAM-sized data and explain the change in ratio with arithmetic intensity.
+Four layers, from the top. First, the vectorised base class library: IndexOf, SequenceEqual, Count, SearchValues, and TensorPrimitives. Second, Vector of T, whose width is picked by the runtime for the machine: portable, but the width is not yours. Third, Vector128, Vector256 and Vector512 of T: fixed width, cross-platform, with an IsHardwareAccelerated property. Fourth, the intrinsics: the x86 namespace, with classes such as Avx2, Fma and Avx512F, and the Arm namespace, with AdvSimd.
 
-Checklist for part seven. Name what the unsafe tools give up. Say why the library comes first. Name the registers and instructions that prove the vector path ran. State the lab targets.
+The key idea: climb down only as far as you must. The dotnet runtime's vectorisation guidelines recommend the cross-platform Vector128, 256 and 512 APIs first, and intrinsics only for operations they lack.
 
-Pitfalls. The error, then the correction.
+What this machine accelerates, observed.
 
-The error is no is-hardware-accelerated or is-supported guard. The correction: guard every path and keep a scalar fallback, always tested.
+The SimdChecks program of list L10, run in release on the i7-9750H with dot net 10.0.1, queried five things, first with default settings and then with the environment variable DOTNET EnableAVX2 set to 0.
 
-The error is forgetting the scalar tail, or an off-by-one in the main-loop bound. The correction: test every length from zero to 3 times W, every tail size, and unaligned starts, against the scalar reference.
+Vector of int dot Count: 8 by default, 4 with AVX2 disabled.
+Vector128 IsHardwareAccelerated: True, and True.
+Vector256 IsHardwareAccelerated: True, and False.
+Vector512 IsHardwareAccelerated: False, and False.
+Avx2 IsSupported and Avx512F IsSupported: True and False by default; False and False with AVX2 disabled.
 
-The error is horizontal operations, sum or shuffles, inside the inner loop. The correction: one reduction after the loop.
+So this CPU has AVX2 and FMA but no AVX-512. Every Vector512 path in this deck is untested here, and the lab's 512-against-256 comparison needs other hardware.
 
-The error is one accumulator. The correction: two to four, so latency is not the limit.
+BenchmarkDotNet's header agrees: it lists the hardware intrinsics as AVX2, BMI1, BMI2, F16C, FMA and others, with a vector size of 256.
 
-The error is benchmarking DRAM-resident data and concluding SIMD does not help. The correction: the loop was bandwidth bound; use L2-sized data.
+All checks still pass with AVX2 disabled: the fallbacks work.
 
-The error is comparing float results bit for bit between scalar and vector. The correction: a tolerance.
+Guards are JIT-time constants, on this machine.
 
-The error is assuming the generic vector type has 8 int lanes. The correction: it varies by machine and configuration; read its count.
+The routine Sum512 takes a span of integers. If Vector512 is hardware accelerated and there are at least 16 elements, it runs a Vector512 loop and a Vector512 sum. Then a scalar loop adds the rest.
 
-The error is assuming AVX-512 exists, or that it is faster, and mixing widths carelessly. The correction: query, and measure both widths.
+The real listing on this AVX2-only CPU: the whole Vector512 branch is gone. Only the four-instruction scalar loop remains, 30 bytes of code.
 
-The error is pinning inside a hot loop, or long pins that fragment the heap. The correction: one short pin around the loop.
+The JIT compiles for the machine it runs on and folds IsSupported and IsHardwareAccelerated to constants. So a guard costs nothing at run time, but it also means you only test the path your CPU takes. Use DOTNET EnableAVX2 equal to 0, and similar switches, to exercise the others.
 
-The error is writing intrinsics before checking the library, and ending slower than it. The correction: library first.
+Under native ahead-of-time compilation, the answer is fixed by the instruction set chosen at publish time.
 
-The error is testing on one instruction set only. The correction: disable AVX2 or AVX-512F through the runtime's enable environment variables, set to zero, to exercise the fallbacks.
+Checklist for part two. You should be able to compute W for any width and element type. You should be able to tell vertical from horizontal operations and say why horizontal ones go after the loop. You should be able to turn a mask into a select, a count and an index. You should be able to state wraparound and saturation with the short example. You should be able to say what alignment still costs. You should be able to name the four API layers in order of preference. You should be able to recite what this machine supports, and explain why a guard is free but hides the untaken path.
 
-Spoken formula sheet. Pause after each name, say it, then hear it.
+Part three. Core theory.
 
-One, lanes. Pause. Register width divided by element size: 256 bits holds 8 ints, 4 doubles, 32 bytes, 16 shorts.
+Proposition one. The lane bound.
 
-Two, ideal speedup. Pause. About W, the lane count, only when compute bound with data in L1 or L2.
+The statement. A loop of n independent element operations, vectorised with W lanes, executes the floor of n over W vector operations plus n modulo W scalar ones. If each instruction costs the same, the speedup S of n equals n divided by, the floor of n over W, plus n modulo W. That is at most W, and S of n tends to W as n tends to infinity.
 
-Three, arithmetic intensity. Pause. I equals operations divided by bytes moved.
+The derivation. Write n as q W plus r, with r between 0 and W minus 1. The scalar loop does n operations; the vector loop does q plus r. Then n over q plus r is at most W if and only if q W plus r is at most W q plus W r, which is true because r is at most W r. Equality holds only when r is zero.
 
-Four, the roofline. Pause. Rate is at most the minimum of the compute peak and I times bandwidth.
+Where the bound breaks down in practice. Loads, loop overhead and horizontal steps are not free, and a dependency chain may limit issue, which is proposition four. Memory bandwidth can cap throughput below both, which is proposition five. For integers with Vector256, W is 8, and the measured 8.1 times at 64 kibibytes sits at the bound, because the scalar loop is itself limited to about one add per cycle.
 
-Five, the int sum. Pause. One add per 4 bytes, I equals 0.25 operations per byte.
+Proposition two. Loop anatomy and its index invariants.
 
-Six, the bandwidth bound. Pause. Time is at least bytes moved divided by sustained bandwidth.
+The skeleton. Set i to 0, n to the length, and the step to 8. If Vector256 is accelerated and n is at least the step, run three things. Loop L1: while i plus twice the step is at most n, add the vector at i to accumulator 0 and the vector at i plus the step to accumulator 1, and advance i by twice the step. Loop L2: while i plus the step is at most n, add the vector at i to accumulator 0 and advance by the step. Then the sum is the horizontal sum of accumulator 0 plus accumulator 1. Finally, loop L3, outside the guard: while i is below n, add element i to the sum and advance by one.
 
-Seven, accumulators. Pause. About latency times issue rate; one accumulator is latency bound.
+The claim: every load reads only indices below n, and every element is added exactly once.
 
-Eight, the tail. Pause. n modulo W leftover elements.
+The invariant, at each loop test: the elements from 0 up to but not including i are in accumulator 0 plus accumulator 1 plus the sum, and none of the elements from i to n are.
 
-Nine, FMA. Pause. Accumulator equals x times y plus accumulator.
+The proof. L1 loads the 16 elements starting at i only when i plus 16 is at most n; L2 loads 8 elements only when i plus 8 is at most n; so neither ever reads past the end. Each body adds exactly the elements it advances over, so the invariant is preserved. At the exit of L3, i equals n, so every element has been added exactly once.
 
-Ten, the lab targets. Pause. At least 6 times scalar for the int sum; within 20 per cent of the library.
+The counts, from question 7a of list L10. L1 runs the floor of n over 16 times; L2 runs once if and only if n modulo 16 is at least 8; and L3 runs n modulo 8 times. For n equal to 1000: 62, 1 and 0.
 
-Implementation. The rules-file patterns as orders of operations.
+Proposition three. When reassociation is exact.
 
-Routine one, the 256-bit int sum with two accumulators. Get a reference to the first element; use unsigned indices; step equals 8. If accelerated and the length is at least one step: while i plus 2 steps fits, add the vector at i into accumulator zero and the vector at i plus step into accumulator one, advancing by 2 steps; then a one-vector loop into accumulator zero; then sum the two accumulators and reduce once. Finally a scalar tail through unsafe add. The trap: a loop bound that lets the last load cross the end.
+The statement: a vector reduction computes the same value as the sequential loop for every input if and only if the operation is associative and commutative on the element type.
 
-Routine two, count a byte with a compare mask and popcount, as in four point one, slicing the span at i to build each vector. Test against the library's count.
+Integers with wrapping. The integers modulo two to the 32, under addition, form an abelian group: any grouping and any order give the same residue. Each lane wraps like the scalar int. Therefore the vector integer sum is bit-identical even when it overflows. Observed in SimdChecks: for 1,000,003 random integers, vector and scalar both gave minus 876,104,300.
 
-Routine three, the dispatch shape: 512-bit if accelerated, else AVX2, else AdvSimd, else scalar.
+Floating point. The rounded sum of the rounded sum of a and b, plus c, is in general not equal to the rounded sum of a plus the rounded sum of b and c, because each add rounds. Vectorising changes the grouping, to 8 partial sums and then a tree, so the result can change in the last bits, or more, as worked example 3 shows.
 
-Routine four, library first, pointers last: tensor primitives sum over a span of floats; the span count of newline bytes; and, only if needed, a pinned pointer sum of a float array with one short pin around the whole loop.
+Minimum, maximum, and, or. These are associative, commutative and also idempotent, meaning x combined with x equals x. They are exact, and they even tolerate elements processed twice: that is the overlapping-tail trick of worked example 4.
 
-Then check the generated code with the disassembly diagnoser and look for vpaddd on YMM or ZMM registers on x64, or add on four-lane v-registers on Arm64, in the hot loop.
+The key idea: tests of vectorised float code compare with a tolerance, or against a double reference, never with exact equality.
 
-Reading route. Addresses only.
+Proposition four. How many accumulators. Little's law for a dependency chain.
 
-Hennessy and Patterson, Computer Architecture: A Quantitative Approach, sixth edition, chapter 4, Data-Level Parallelism in Vector, SIMD, and GPU Architectures. Kusswurm, Modern X86 Assembly Language Programming, second edition: chapter 4, Advanced Vector Extensions; chapter 8, Advanced Vector Extensions 2; chapter 12, Advanced Vector Extensions 512; chapter 15, Optimization Strategies and Techniques. Agner Fog, Optimizing software in C plus plus, section 12, Using vector operations, and section 13, Making critical code in multiple versions for different instruction sets; and Optimizing subroutines in assembly language, section 13, Vector programming. Hejlsberg and co-authors, The C sharp Programming Language, fourth edition, chapter 18, Unsafe Code, section 18.7. Watson, Writing High-Performance dot net Code, second edition, chapter 6, the SIMD section. Microsoft Learn, Use SIMD-accelerated numeric types. The dotnet runtime vectorization guidelines, and the Book of the Runtime document on vectors and intrinsics. Practice: lab 10.
+The statement. If the add has a latency of lambda cycles, and the core can start theta such adds per cycle, a reduction needs at least k accumulators, with k at least lambda times theta, to run at throughput. With k accumulators it achieves the minimum of theta and k over lambda adds per cycle.
 
-Self-test. Stop at each pause and answer aloud.
+The derivation. With one accumulator, each add needs the previous result, so there is one add every lambda cycles. With k independent chains interleaved, there are k adds every lambda cycles, capped by the issue rate theta. Saturation happens when k over lambda equals theta.
 
-Question one. How many short lanes does a 256-bit register hold, and how many doubles? Pause. 16 shorts and 4 doubles.
+Question 7c of list L10, with assumed figures. The packed float add on y m m has latency 4 and 2 can start per cycle, so k is 8. The packed integer add has latency 1 and 3 can start per cycle, so the adder alone would need 3, but 2 loads per cycle cap the loop at 2 vectors per cycle, so k equal to 2 reaches the bound. Real figures for your core are in Agner Fog's instruction tables.
 
-Question two. Why is the horizontal sum after the loop, not inside it? Pause. Horizontal operations are slow, and inside the loop they would add a cross-lane chain to every iteration.
+The rules file speaks of 2 to 4 independent accumulators as a rule of thumb; the deck's derivation gives the exact number from latency times throughput, which can be as high as 8 for floats.
 
-Question three. What does vector equals return, and how do you get a count and a first index? Pause. All-ones lanes where equal; extract most significant bits, then popcount for the count, trailing-zero count for the first index.
+Accumulators: the picture.
 
-Question four. When choose AVX2 intrinsics over 256-bit operators? Pause. Only for an operation the portable API lacks, such as multiply-add-adjacent, with a guard and a fallback.
+The slide draws two timelines over 16 cycles. With one accumulator and a latency of 4, the adds run one after another, each bar 4 cycles long: one add per 4 cycles. With four accumulators, four staggered chains overlap: one add per cycle.
 
-Question five. An int sum over 1 gibibyte gains little from 512 bits. Why? Pause. Intensity is 0.25 operations per byte, so it is bandwidth bound from DRAM; the lab uses L2-sized data instead.
+Latency 4 is a floating-point add; each bar is one add in flight. This is the same mechanism as class 04's multiple accumulators, now per vector.
 
-Question six. Why does a vector sum need several accumulators, and how many? Pause. One accumulator serializes on add latency; use about latency times issue rate.
+Measured on this machine, integers, 64 kibibytes: one Vector256 accumulator gave a ratio of 0.18, two gave 0.12, a gain of 1.47 times. By proposition four with lambda equal to 1, one chain caps at 1 vector per cycle, and two can reach the bound of 2 loads per cycle. The gain is less than the ideal 2 times because loop overhead and the memory side also count.
 
-Question seven. When can Avx512F be supported while the 512-bit type is not accelerated, and what should you check? Pause. On parts where the runtime prefers 256 bits because of frequency licences, or when configured so; check is-hardware-accelerated.
+Proposition five. The roofline. H and P section 4.3.
 
-Question eight. Why is the vector int sum bit-identical while the float sum is not, and how should a test compare? Pause. Integer adds wrap identically in any order; float reassociation changes rounding. Compare with a tolerance.
+Three definitions. The arithmetic intensity I equals operations divided by bytes moved from memory. The attainable rate equals the minimum of the compute peak P peak and the bandwidth B times I. The ridge point I star equals P peak divided by B. Here B is the bandwidth of the level the data comes from.
 
-Question nine. Two ways to handle the tail, and when each is valid? Pause. A scalar tail, always valid; one overlapping final vector, only for idempotent operations such as max or any.
+Below the ridge, with I less than I star, the loop is memory bound and wider vectors cannot help. Above the ridge it is compute bound, and SIMD raises P peak and shows.
 
-Question ten. What does the unsafe load give up compared with indexing a span, and what bug becomes silent? Pause. The bounds check; reading past the end gives a wrong answer or an access violation, not an exception.
+An integer sum does one add per 4 bytes, so I is 0.25 operations per byte.
 
-Question eleven. When stop at tensor primitives or the library? Pause. Whenever they cover the operation; write intrinsics only if a benchmark shows you beat them.
+Each memory level has its own roof: level-one and level-two bandwidth are far higher than DRAM's. The slide's chart shows the sloped roof, I times B, meeting the flat compute roof at the ridge.
+
+The roofline for the integer sum in level one against DRAM, question 7d of list L10.
+
+The assumed setup: a 4-gigahertz core; the integer loop can consume 16 elements per cycle from level one; and DRAM delivers 20 gigabytes per second.
+
+The level-one-bound rate is 16 times 4 gigahertz, which is 64 billion integers per second. The DRAM-bound rate is 20 gigabytes per second divided by 4 bytes, which is 5 billion integers per second, 12.8 times less.
+
+From DRAM, a scalar loop with good prefetching gets close to the same 5 billion integers per second, so SIMD's gain collapses.
+
+The measurement on the i7-9750H with two accumulators: 64 kibibytes at about 51.6 gigabytes per second; 64 mebibytes at about 12.35 gigabytes per second, against 5.32 gigabytes per second for the scalar loop. The speedup is 8.1 times in level two and 2.3 times in DRAM.
+
+The rule: benchmark the SIMD effect on data that lives in level one or level two, which here is 256 kilobytes per core of level two, and report DRAM separately.
+
+Vectorisability: loop-carried dependences. H and P section 4.5.
+
+Two C loops from the book. Loop a, for i from 0 to 99: set A of i to B of 2 i plus 4, then set B of 4 i plus 5 to A of i. Loop c, for i from 0 to 99: statement S1 sets A of i to A of i plus B of i; statement S2 sets B of i plus 1 to C of i plus D of i.
+
+A loop vectorises when no iteration reads what an earlier iteration of the same vector writes: no loop-carried dependence, or only one at a distance of at least W.
+
+The G C D test, from H and P printed page 342. With a store index a i plus b and a load index c i plus d, a dependence requires that the greatest common divisor of c and a divides d minus b.
+
+Loop a: the greatest common divisor of 2 and 4 is 2, which does not divide minus 1, so there is no dependence; it vectorises, with a stride-2 load.
+
+Loop c: S2 writes B of i plus 1, and S1 reads it in the next iteration. That is a loop-carried true dependence; shifting the statements removes it. That is question 4 of list L10.
+
+The key idea: RyuJIT does none of this analysis; you do it by hand before writing a Vector256 loop.
+
+Reductions: recurrence doubling is the horizontal sum.
+
+H and P exercise 4.11a, question 2 of list L10, reduces a 64-element array by recurrence doubling: add the upper 32 elements onto the lower 32; then the upper 16 of those onto the lower 16; then 8; then 4; then 2; and finally element 1 onto element 0.
+
+The JIT's code for the horizontal sum of accumulator 0 plus accumulator 1, on this machine, does exactly that: add the two y m m accumulators lane-wise; copy the result; extract the upper 128-bit half; add it to the lower half, going from 8 lanes to 4; shift the register right by 8 bytes and add, going from 4 to 2; shift right by 4 bytes and add, going from 2 to 1; and move the low 32 bits into a general register.
+
+Halve and add, log base two of 8, which is 3 steps. About 9 instructions: fine once per call, ruinous once per iteration. The instructions are verbatim from the JIT disassembly; only the comments were added.
+
+Shuffles, gathers and the cost of irregular access.
+
+Shuffle and permute rearrange lanes, through Vector256 dot Shuffle. Crossing the two 128-bit halves of a y m m register is slower on many x86 cores than shuffling within a half.
+
+A gather loads lanes from W arbitrary addresses: the AVX2 gather instruction, through Avx2 dot GatherVector256. It is needed for indirect accesses like the C a of material lookup in the FDTD kernel of worked example 5.
+
+A gather does W memory accesses: it saves instructions, not cache misses. Contiguous layout, from class 07, is what makes SIMD loads cheap.
+
+Strided access, like B of 2 i plus 4, wastes half of every loaded vector.
+
+Kusswurm chapters 10 and 11, on AVX2 packed integers and extended instructions, show the instruction-level patterns, and Fog's Optimizing software in C plus plus, section 13, discusses when vectorisation is not worth it.
+
+AVX-512 and Vector512 of T.
+
+There are 32 registers of 512 bits on x64, plus eight mask registers, k 0 to k 7, for per-lane predication. Kusswurm chapter 12.
+
+Availability varies by vendor and CPU generation: query Vector512 IsHardwareAccelerated, never assume. The i7-9750H used for every measurement here has no AVX-512; observed, Avx512F IsSupported is False.
+
+Avx512F IsSupported can be true while Vector512 IsHardwareAccelerated is false. The runtime may prefer 256-bit vectors on cores where 512-bit work lowers the clock, or when the setting DOTNET PreferredVectorBitWidth limits the width. A Vector512 path therefore tests IsHardwareAccelerated. That is question 6c of list L10.
+
+Twice the lanes does not mean twice the speed when the data comes from level three or DRAM, by proposition five.
+
+The key idea: write width-generic code, or one path per width, and let a measurement on AVX-512 hardware decide.
+
+Frequency licences.
+
+On some Intel server cores, sustained heavy 512-bit work, and on older parts heavy 256-bit floating point, makes the core run at a lower clock. Newer cores largely removed the penalty. The rules file says the same.
+
+The effect: the vector loop gets faster, but everything else on that core, including scalar code after the loop, runs slower for a while.
+
+The consequence for benchmarks: a micro-benchmark of the kernel alone can show a gain that the whole application does not. The consequence for design: short bursts of wide vectors in mostly scalar code are the worst case.
+
+On this laptop the clock varies anyway: BenchmarkDotNet reports a maximum of 2.59 gigahertz for a 2.60-gigahertz part with turbo. Compare ratios measured in the same run.
+
+Unsafe code: what you give up.
+
+Three tools, described.
+
+First, MemoryMarshal dot Cast reinterprets a span of bytes as a span of integers, with no copy; the sizes must divide.
+
+Second, managed-reference arithmetic: get a reference to the first element of a span with MemoryMarshal dot GetReference, then read the element three positions further with Unsafe dot Add. This is aware of the garbage collector and needs no pin.
+
+Third, pointers, which need the allow-unsafe-blocks project setting. The routine SumPtr takes an integer array; inside a fixed statement it obtains a pointer to the first element and computes an end pointer at the first element plus the length; then it walks a second pointer from the start to the end, adding each pointed-to integer into a long sum; and returns the sum.
+
+The facts. MemoryMarshal and Unsafe remove bounds checks, but the garbage collector still tracks the references and updates them if the array moves. Pointers need fixed, which is a pin from class 09, or native memory from NativeMemory dot Alloc. Fixed-size buffers exist as a fixed array field in an unsafe struct, Hejlsberg chapter 18, or as an InlineArray attribute without unsafe. And an out-of-range Unsafe Add or pointer read is memory corruption, not an exception.
+
+Pointers against managed references: the same loop, on this machine.
+
+The pointer version, SumPtr: store the array reference into a pinned stack slot; then a loop that sign-extends the integer at the pointer, adds it to the 64-bit sum, advances the pointer by 4, compares with the end pointer, and jumps back if below; then zero a register and store it into the pinned slot to unpin.
+
+The managed-reference version, SumRef, using Unsafe Add: a loop that sign-extends the integer at base plus offset, adds it to the sum, advances the offset by 4, decrements the counter, and jumps back if not zero. No pin.
+
+Both inner loops have one load, one add, and no bounds check; that is lab task 6. The pointer version pays the pin, two stores to a pinned stack slot, and can create a pinned plug if a collection runs inside. The reference version needs no pin. These are real JIT disassembly excerpts, dot net 10.0.1, x64, tiered compilation off, with prologue and null or empty checks omitted.
+
+Checklist for part three. You should be able to derive the lane bound and say where it breaks. You should be able to state the loop anatomy, its invariant and its loop counts for any n. You should be able to say exactly when reassociation is exact and why integer sums are. You should be able to compute the number of accumulators from latency and throughput. You should be able to compute arithmetic intensity, the ridge point and the attainable rate. You should be able to apply the G C D test. You should be able to describe the horizontal sum as recurrence doubling. You should be able to explain gathers, AVX-512 detection and frequency licences. You should be able to say what unsafe code gives up and what the pointer version pays.
+
+Part four. Worked examples.
+
+Five worked examples. Four are original questions of list L10, asserted by the SimdChecks program; one is a Hennessy and Patterson exercise.
+
+Worked example 1. Question 7 of list L10: a Vector256 sum.
+
+The questions. Part a: write an integer sum over a span with two Vector256 accumulators, LoadUnsafe, one horizontal sum and a scalar tail; for which lengths does each loop run? Part b: why is its result bit-identical to the plain unchecked scalar loop, even on overflow? Part c: with the latency and throughput figures of proposition four, how many accumulators for float, and for int? Part d: what does it get from a 512-mebibyte array at 20 gigabytes per second of DRAM, and which data size should a benchmark use?
+
+The method: propositions two, three, four and five, then a check of the JIT output.
+
+The code, described as the order of operations. Get a reference to the first element of the span. Set the index to 0, n to the length, and the step to the lane count of Vector256 of int, which is 8. Set the sum to 0. If Vector256 is accelerated and n is at least the step: set both accumulators to zero; in the first loop, 16 elements per iteration, add the vector loaded at the index to accumulator 0 and the vector loaded at the index plus the step to accumulator 1; in the second loop, add one more vector to accumulator 0 if 8 more elements fit; then compute the horizontal sum of the two accumulators, once. Finally, in the tail loop, add the remaining n modulo 8 elements one by one through Unsafe Add. Return the sum.
+
+What the JIT made of it, on this machine. In the block for n at least 8: clear both y m m accumulators with an exclusive-or, and skip the paired loop if n is below 16. The paired loop: two packed adds with the load folded in as a memory operand, at the index and at the index plus 32 bytes; advance the index by 16; compute the next end; compare; and loop. Then the single-vector loop with one packed add. Then the scalar tail with one scalar add from memory. The labels and comments were added; the instructions are verbatim, 147 bytes in total.
+
+Four observations. The y m m registers and the packed add with a memory operand mean the load is fused into the add. There is no bounds check anywhere, because LoadUnsafe trusts our invariant. The IsHardwareAccelerated test has vanished, folded to true. And a vzeroupper instruction before the return, not shown, avoids AVX-to-SSE transition penalties in the caller.
+
+The answers. Part a: L1 runs the floor of n over 16 times, L2 at most once, when n modulo 16 is at least 8, and the tail n modulo 8 times. Observed: equal to the scalar sum for every length from 0 to 100 and for 1,000,003 random integers, both giving minus 876,104,300 after wrapping.
+
+Part b: two's-complement addition modulo two to the 32 is associative and commutative, and each lane wraps like the scalar int; proposition three.
+
+Part c: for floats, 4 times 2, which is 8 accumulators. For ints, 1 times 3, which is 3 by the adder, but 2 loads per cycle cap the loop at 2 vectors per cycle, so 2 accumulators reach the bound.
+
+Part d: level one gives 64 billion integers per second; DRAM gives 20 divided by 4, which is 5 billion, 12.8 times less, so it is bandwidth bound. Benchmark on data resident in level one or two, tens to hundreds of kibibytes, and report DRAM separately.
+
+The interpretation: the measured 8.1 times at 64 kibibytes and 2.3 times at 64 mebibytes on the i7-9750H are parts c and d seen from the outside.
+
+Worked example 2. Question 8 of list L10: from a mask to a count and an index.
+
+The data: the 32 bytes of the text "the quick brown fox jumps over t" are loaded into a Vector256 of bytes v. The letter o sits at positions 12, 17 and 26.
+
+The questions. Part a: what does comparing v for equality with a vector of the letter o contain, and what unsigned integer does ExtractMostSignificantBits return, in hex? Part b: turn it into the number of matches and the first index with one BitOperations call each. Part c: write IndexOfByte, which returns as soon as a vector contains a match, and say how to test it.
+
+Part a. Lanes 12, 17 and 26 become hex F F, and the rest hex 0 0. Bit k of the mask is the top bit of lane k, so the mask is two to the 12, plus two to the 17, plus two to the 26, which is hex 0 4 0 2 1 0 0 0.
+
+Part b. PopCount gives 3, and TrailingZeroCount gives 12. Observed: mask hex 0 4 0 2 1 0 0 0, popcount 3, trailing zero count 12.
+
+The routine IndexOfByte, described. Start at index 0. If Vector256 is accelerated, broadcast the target byte into a vector; then, while a whole vector of 32 bytes remains, load the vector at the index, compare it for equality with the target, and extract the mask; if the mask is not zero, return the index plus the trailing zero count of the mask; otherwise advance by 32. After that, a scalar loop checks the remaining bytes one by one and returns the first match. If nothing matched, return minus 1.
+
+Part c. It was tested against span IndexOf for lengths 0 to 200, with 9 values and a small alphabet, and all passed. In production, call span IndexOf.
+
+The compare-mask loop in machine code, on this machine, from the CountByte routine. Before the loop: move the target byte into an x m m register and broadcast it to all 32 lanes of a y m m register. The loop: sign-extend the index; packed compare-equal of bytes between the target vector and the 32 bytes at the index; move the byte mask, 32 bits, into a general register; population count; add it to the running count; advance the index by 32; compare with the limit; and loop.
+
+One API call maps to one instruction: Equals to the packed byte compare, ExtractMostSignificantBits to the move-mask, PopCount to the population count. That is 32 bytes per iteration, with no branch on the data. The scalar tail, not shown, keeps a bounds check, because it indexes the span with an int the JIT could not prove safe. Measured: on 256 kibibytes, a ratio of 0.06 against the scalar loop.
+
+Worked example 3. Question 9 of list L10: why a vector float sum differs.
+
+The data: a float array of 16 elements. Element 0 is 16,777,216, which is two to the 24. Elements 1 to 15 are each 1.
+
+The questions. Part a: the scalar loop adds them in order; what is the result, and why? Part b: with Vector256, add elements 0 to 7 and elements 8 to 15 lane-wise, then take the horizontal sum; what is the result, and does the horizontal order matter? Part c: which is closer to the exact sum, and what does that imply for tests?
+
+The method. A float has a 24-bit significand. Between two to the 24 and two to the 25, representable values are 2 apart, and ties round to even.
+
+Part a. Two to the 24 plus 1 lies exactly halfway between two to the 24 and two to the 24 plus 2. Round to even gives two to the 24. So each of the 15 additions is lost, and the scalar result is 16,777,216.
+
+Part b. Lane 0 computes two to the 24 plus 1, which rounds back to two to the 24. Lanes 1 to 7 compute 1 plus 1, which is 2. Then the horizontal sum adds two to the 24 and seven 2s. Every partial sum is two to the 24 plus an even number, which is exact in any order. The result is 16,777,230.
+
+The answer, as a comparison. The exact value, two to the 24 plus 15, computed in double, is 16,777,231. The scalar loop gives 16,777,216, an error of 15, a relative error of 8.9 times ten to the minus 7. The Vector256 version with 8 partial sums gives 16,777,230, an error of 1, a relative error of 6.0 times ten to the minus 8. Observed in SimdChecks: scalar 16777216, vector 16777230, exact 16777231.
+
+The interpretation. The vector result is different; here it is better, because the partial sums keep the small terms together. Neither is "the" answer. For tests, compare against a double reference, or a compensated one, with a tolerance relative to the magnitude, and never use exact equality between scalar and vector float results. And different widths, 128, 256 or 512, give different groupings, hence possibly different results on different machines.
+
+Worked example 4. Question 10 of list L10: what LoadUnsafe gives up.
+
+The buggy routine, SumBuggy, takes a span of integers. It gets a reference to the first element and a zero accumulator. Then, for i from 0 while i is below the length, in steps of 8, it adds the vector loaded at i. It returns the horizontal sum.
+
+It is called on a backing array holding 1 to 16, through a span over the first 13 elements.
+
+The questions. Part a: what is the result, what is the correct sum, and why is there no exception? Part b: fix it with a scalar tail, and then write a maximum with no scalar tail, using one overlapping final load. Why is that valid for the maximum and not for the sum? Part c: with pointers inside a fixed statement over the array, where does the fixed go relative to the loop?
+
+Part a. The loop runs for i equal to 0 and i equal to 8. The second load reads elements 8 to 15, three beyond the span's 13. Those elements exist in the backing array, they are 14, 15 and 16, so the result is 136 instead of 91. There is no bounds check, so this is undefined behaviour: here a silent wrong answer, and at the end of a page an access violation. Observed: buggy 136, correct 91.
+
+Part b. The correct bound is i at most the length minus 8, followed by a tail. The overlapping tail for the maximum, described: assume at least 8 elements. Load the first vector as the accumulator. Then, from index 8, while a whole vector fits, take the lane-wise maximum of the accumulator and the vector at the index. Then take the lane-wise maximum with one final vector loaded at the length minus 8, which overlaps elements already seen. Finally reduce the 8 lanes to one value with a scalar maximum.
+
+For n equal to 13, the last load covers elements 5 to 12, so elements 5 to 7 are seen twice. The maximum of x and x is x, so the result is unchanged. A sum would count them twice. The trick is valid for idempotent operations: maximum, minimum, any, all, and, or. Observed: MaxVector equals the array's Max for every length from 1 to 100.
+
+Part c. One fixed around the whole loop. A pin per iteration adds work in the hot loop and, if a collection runs, a pinned object every time, as in class 09. Short pins only; long-lived buffers go on the pinned object heap or in native memory.
+
+The pitfall: every Unsafe or pointer kernel needs a test against the scalar reference for all lengths from 0 to 3 W, which covers every tail size, plus unaligned starts, plus spans that end inside a larger array. That last case is exactly what hid the bug in part a.
+
+Worked example 5. Question 3 of list L10, which is H and P exercise 4.12: a roofline for an FDTD kernel.
+
+Source: Hennessy and Patterson, sixth edition, chapter 4, exercise 4.12, printed pages 362 to 363.
+
+The kernel is a SPEC 2006 floating-point FDTD loop. Each inner iteration reads ten values: the index array I D x at index, H z at index, H z at index minus increment Y, d y at y, H y at index, H y at index minus increment Z, d z at z, C a at material, C b at material, and E x at index. It writes E x at index. All are floats, except I D x, which is an unsigned int. The processor has 30 gigabytes per second of bandwidth and a peak of 85 gigaflops.
+
+The steps.
+
+One. Bytes, assuming no reuse: 10 reads of 4 bytes plus 1 write of 4 bytes, which is 44 bytes. Floating-point operations: the two intermediate values d H 1 and d H 2 take 2 subtractions and 2 divisions; the update of E x takes 2 multiplications, 1 subtraction and 1 addition. That is 8 in total.
+
+Two. The intensity I is 8 divided by 44, about 0.18 flops per byte.
+
+Three. The bandwidth limit is 30 times 0.18, which is 5.45 gigaflops. The ridge I star is 85 divided by 30, which is 2.83 flops per byte.
+
+The answer. Part a: I is about 0.18 flops per byte. Part c: the kernel is memory bound, at most 5.45 gigaflops, which is 6.4 per cent of peak. Part d: the attainable rate is the minimum of 85 and 30 times I, with the ridge at 2.83. Part b: it is vectorisable along z, because consecutive elements have no carried dependence; C a and C b at material need gathers; the if in the kernel becomes a mask; and d y at y becomes a broadcast.
+
+The key for list L10 notes that the H and P manual places the ridge at 85 divided by 4; the correct ridge is 85 divided by 30.
+
+The lesson: SIMD helps this kernel only if blocking makes the data cache-resident, which raises the effective bandwidth.
+
+Checklist for part four. You should be able to write the two-accumulator sum from its description and give its loop counts. You should be able to compute a byte mask by hand and turn it into a count and an index. You should be able to explain the float sum example with round-to-even. You should be able to find the overrun in the buggy sum and say when an overlapping tail is valid. You should be able to compute the FDTD intensity, ridge and bound.
+
+Part five. Code and the empirical side.
+
+Comparisons give masks: counting a byte.
+
+The routine CountByte takes a span of bytes and a target. If Vector256 is accelerated: get a reference to the first byte, broadcast the target into a vector, and, while a whole vector of 32 bytes remains, compare the loaded vector with the target, extract the mask, and add the mask's population count to the count. Then a scalar loop counts the remaining bytes. Return the count.
+
+Verify it by comparing with the span's Count for every length and several targets, as SimdChecks does.
+
+Masks for branch-free selection.
+
+The ReLU, or clamp at zero, over a span, one vector at a time: load the vector at the index; compute the mask "greater than zero"; select the vector where the mask is true and zero elsewhere; store the result at the same index in the destination. Here a lane-wise maximum with zero would be shorter, but ConditionalSelect is the general tool.
+
+This is the SIMD form of class 05's branch-free selection: both sides are computed, and the mask picks per lane. There is no branch misprediction, regardless of the data pattern; the cost is computing both sides.
+
+StoreUnsafe writes 8 floats, so the destination must have room: the same tail discipline as for loads.
+
+For filtering, meaning keeping only the positive values, compacted, you need a compress operation. AVX-512 has one; on AVX2 it takes a shuffle table. This is where hand-written kernels get hard.
+
+Hardware intrinsics: guarded, with a fallback.
+
+The routine Dot takes two spans of floats. First, if their lengths differ, it throws an argument exception. Then, if FMA is supported and there are at least 8 elements: get references to both spans; start a zero accumulator; and, while 8 more elements fit, set the accumulator to the fused multiply-add of the vector from a, the vector from b, and the accumulator. Take the horizontal sum. Then a scalar tail adds a of i times b of i for the remaining elements. Return the sum.
+
+The length check is not optional: LoadUnsafe would read past b silently. On Arm64, add a branch for AdvSimd with its fused multiply-add.
+
+Fused multiply-add in machine code, on this machine.
+
+The main loop of Dot: sign-extend the index; load 8 floats from one array into a y m m register; a fused multiply-add of that register with the 8 floats at the same index in the other array, accumulated into y m m 0; add 8 to the index; compare; loop.
+
+Three points. One fused multiply-add per 8 floats, rounding once: x times y plus z is rounded once, not the rounded sum of the rounded product and z, so results differ from a separate multiply and add. There is one accumulator, y m m 0, so the FMA latency forms a chain; by proposition four the loop needs several accumulators to reach FMA throughput, which is an exercise below. And the horizontal sum after the loop uses pairs of permute and add instructions, in the full listing.
+
+ISA dispatch: one path per capability, scalar always present.
+
+The dispatch shape is a chain of four branches. If Vector512 is accelerated, the Vector512 path, untested on this CPU. Otherwise, if Avx2 is supported, the Vector256 path, or Avx2-only instructions. Otherwise, if AdvSimd is supported, the Vector128 or AdvSimd path on Arm64. Otherwise, the scalar path: always present, always tested.
+
+The JIT folds every test to a constant, so the method keeps only the taken branch, as the Sum512 listing showed. Test the other branches by disabling instruction sets per run, with DOTNET EnableAVX2 equal to 0 and DOTNET EnableAVX512F equal to 0, as BenchmarkDotNet job environment variables in the lab. Prefer width-generic helpers, since Vector128, 256 and 512 share the API, so the paths differ only in the type. Fog's Optimizing software in C plus plus, section 14, making critical code in multiple versions for different instruction sets, is the same idea in C plus plus.
+
+Use the vectorised base class library first.
+
+Five calls, each already vectorised. Count the newline bytes in a byte span with the memory extensions Count, since dot net 8. Find the first separator with IndexOfAny and a SearchValues built once. Compare two spans with SequenceEqual. Sum a float span with TensorPrimitives dot Sum, from the System dot Numerics dot Tensors package. Multiply two spans element-wise into a destination with TensorPrimitives dot Multiply.
+
+These are written per instruction set by the runtime team, tested, and improved every release, as Stephen Toub's yearly "Performance Improvements in dot NET" posts show.
+
+Measured here, on 256 kibibytes: the hand-written vector mask count took 12.45 microseconds, against 10.68 microseconds for span Count. The base class library was faster; ours is within the lab's 20 per cent bar. Your kernel must beat the library in a benchmark to justify its code and its risk.
+
+Testing a vector kernel.
+
+The test, from SimdChecks: a random generator with a fixed seed, 10, for reproducibility. For every length from 0 to 100, which covers every tail size many times over, fill an array with random integers over the full range, so overflow is included, and check that the vector sum equals the scalar sum. Then build the backing array of 1 to 16 and check that the vector sum over a span of its first 13 elements equals 91.
+
+Spans that end inside a larger array catch overruns that a bare array would hide, because the out-of-bounds reads hit real data. Run the same tests with AVX2 disabled: the fallback path must pass too, and here it does. For float kernels, compare with a double reference and a relative tolerance.
+
+BenchmarkDotNet methodology for SIMD.
+
+The benchmark class SumBench has a parameter N with two values: 16,384 integers, 64 kibibytes, resident in level two; and 16,777,216 integers, 64 mebibytes, from DRAM. Global setup fills the array from a random generator with seed 1. Four methods: the scalar loop as the baseline; VectorT, using Vector of int with one accumulator; V256OneAcc, Vector256 with one accumulator; and V256TwoAcc, the two-accumulator sum of worked example 1.
+
+The rules. Keep the baseline in the same run and report the Ratio, not absolute nanoseconds, because the clock varies on a laptop. Choose the parameter sizes against the cache sizes of this CPU: level two is 256 kilobytes per core, level three is 12 megabytes. Return the result so nothing is eliminated as dead code, and build the data in global setup, outside the timing. The DisassemblyDiagnoser prints the measured code; the lab uses it, and this deck used the JIT disassembly switch.
+
+The result: integer sum, level two against DRAM, on this machine.
+
+BenchmarkDotNet 0.15.8, dot net 10.0.1, RyuJIT x86-64-v3 with a vector size of 256, Intel Core i7-9750H, Windows 11; warm-up count 3, iteration count 15. BenchmarkDotNet removed 1 or 2 outliers per method and flagged V256TwoAcc at 64 kibibytes as possibly bimodal.
+
+At N equal to 16,384. Scalar: mean 10.303 microseconds, error 0.989, ratio 1.01, ratio standard deviation 0.11. VectorT: 2.797 microseconds, error 0.218, ratio 0.27, ratio deviation 0.03. V256OneAcc: 1.863 microseconds, error 0.324, ratio 0.18, deviation 0.03. V256TwoAcc: 1.271 microseconds, error 0.207, ratio 0.12, deviation 0.02.
+
+At N equal to 16,777,216. Scalar: 12,607 microseconds, error 1,090, ratio 1.01, deviation 0.11. VectorT: 6,497 microseconds, error 511, ratio 0.52, deviation 0.05. V256OneAcc: 5,438 microseconds, error 612, ratio 0.43, deviation 0.05. V256TwoAcc: 5,434 microseconds, error 576, ratio 0.43, deviation 0.05.
+
+Reading the result with the theory.
+
+In level two with two accumulators: 10.303 divided by 1.271 is 8.1 times, which is the lane bound W equal to 8, proposition one. The lab target, a ratio of at most 0.167, is met.
+
+One against two accumulators: 0.18 to 0.12, from breaking the chain and halving the loop overhead, proposition four.
+
+Vector of T, also 8 lanes here, with one accumulator and a slice per iteration: 0.27. The same width, more overhead.
+
+DRAM: every vector version lands at 0.43 to 0.52, and one or two accumulators no longer matter. 64 mebibytes divided by 5.434 milliseconds is about 12.35 gigabytes per second: the memory roof, proposition five.
+
+The byte count at 256 kibibytes: scalar 211.00 microseconds; the vector mask version 12.45 microseconds, ratio 0.06, with 32 lanes; span Count 10.68 microseconds, ratio 0.05.
+
+The key idea: two sizes, one table. The same code is compute bound at 64 kibibytes and memory bound at 64 mebibytes.
+
+Statistics: what the columns mean and how to compare.
+
+Mean is the average of the measured iterations, after warm-up, with outliers removed by BenchmarkDotNet's default rule. Error is the half-width of the 99.9 per cent confidence interval of the mean. StdDev is the spread of the iterations. Ratio and RatioSD are the per-iteration ratio to the baseline and its spread: the number to report.
+
+Two methods differ convincingly only if their intervals do not overlap. The vector mask count, 12.45 plus or minus 1.92 microseconds, and span Count, 10.68 plus or minus 1.37 microseconds, overlap, so "within 20 per cent" is all we can claim.
+
+Multimodal warnings mean the distribution has several modes, from frequency changes, interrupts or alignment: rerun, and do not trust a single mean. Repeat the whole run on another day before believing a 5 per cent difference.
+
+Threats to validity in SIMD benchmarks.
+
+The wrong memory level: DRAM-sized data measures the memory system, not SIMD, and too-small data measures call overhead.
+
+The clock: turbo, thermal throttling and power plans on a laptop; frequency licences on servers. Same-run ratios mitigate it.
+
+Dead-code elimination: a result that is never used can be removed; return it.
+
+Alignment: a different array start can change cache-line splits between runs, which is a source of bimodality.
+
+Tiering: BenchmarkDotNet warms up to tier one; a quick stopwatch test may time tier-zero code.
+
+One instruction set only: results on AVX2 say nothing about AVX-512 or Arm64. Name the CPU and its flags in every report; here, the i7-9750H, AVX2, no AVX-512.
+
+Correctness: a fast wrong kernel is worthless; run the property tests first.
+
+Checklist for part five. You should be able to describe CountByte, the masked select, and the guarded FMA dot product with its length check. You should be able to describe the dispatch chain and how to test each branch. You should be able to say why the base class library comes first, with the measured comparison. You should be able to describe the test that catches overruns. You should be able to quote the benchmark table's key ratios with their machine and explain each with a proposition. You should be able to say when two results really differ, and list the threats.
+
+Pitfalls and misconceptions.
+
+Each pitfall is said as the error and then the correction.
+
+Guards, tails and bounds.
+
+The error is no IsHardwareAccelerated or IsSupported guard. The result is a platform-not-supported exception for intrinsics, or a slow software fallback for Vector256 on hardware without AVX2. The correction is to guard every path and keep a scalar fallback.
+
+The error is forgetting the scalar tail, or writing i less than n instead of i at most n minus W in the main loop. The result is wrong answers or out-of-bounds reads with LoadUnsafe, as in worked example 4. The correction is the anatomy of proposition two.
+
+The error is a Dot-style kernel without a length check on the second span. The correction is to check and throw.
+
+The error is assuming Vector of int dot Count is 8. It was 4 on this machine with AVX2 disabled. The correction is to read Count.
+
+Performance traps.
+
+The error is horizontal operations, such as Sum, shuffles, or reading individual lanes, inside the inner loop. The correction is to keep them after the loop.
+
+The error is one accumulator on a long-latency operation such as a float add or an FMA, which is latency bound. The correction is lambda times theta accumulators.
+
+The error is benchmarking DRAM-resident data and concluding that SIMD does not help. The correction is to measure level-two-sized data and report DRAM separately.
+
+The error is pinning with fixed inside the hot loop. The correction is once around it.
+
+The error is gathers and strided loads where a layout change, structure of arrays from class 07, would give contiguous loads. The correction is to change the layout.
+
+The error is assuming AVX-512 exists, or that it is faster. The correction is to query and measure.
+
+Correctness and maintenance.
+
+The error is comparing float results bit for bit between scalar and vector versions. The correction is a tolerance against a double reference.
+
+The error is testing only the path your CPU takes. The correction is runs with instruction sets disabled.
+
+The error is re-implementing IndexOf, Count or SequenceEqual by hand and ending slower than the base class library, as measured here. The correction is to call the library.
+
+The error is MemoryMarshal Cast on data whose size is not a multiple of the target type: the tail bytes are silently dropped. The correction is to handle the remainder.
+
+The error is keeping a reference or pointer into a buffer after it was returned to a pool. The correction is to end all use before returning.
+
+Six misconceptions.
+
+One: "The JIT vectorises my loops." RyuJIT does not auto-vectorise; motivation one.
+
+Two: "Wider is always faster." It is bounded by bandwidth, the roofline, by the tail, by horizontal steps, and possibly by the clock.
+
+Three: "SIMD needs unsafe code." Vector256 with span indexing works; LoadUnsafe and Unsafe only remove bounds checks.
+
+Four: "Unaligned loads are slow." On modern x86 mostly not; cache-line splits are what costs.
+
+Five: "The vector float result is wrong." It is a different rounding of the same sum, often more accurate.
+
+Six: "Avx512F IsSupported means use Vector512." Test Vector512 IsHardwareAccelerated.
+
+In-class exercises.
+
+Five exercises. Each question is read, then a pause cue.
+
+Exercise 1: lanes and loop counts. Part a: how many short lanes does a Vector256 hold, and how many doubles? Part b: for the two-accumulator sum, with W equal to 8 and n equal to 100, how many times does each of the three loops run? Part c: the same for n equal to 13.
+
+Pause here and answer before going on.
+
+The answers. Part a: 256 divided by 16 is 16 shorts; 256 divided by 64 is 4 doubles. Part b: the floor of 100 over 16 is 6 paired iterations, covering 96 elements; 100 modulo 16 is 4, which is below 8, so the single-vector loop runs 0 times; the tail runs 100 modulo 8, which is 4 times. Part c: 13 is below 16, so the paired loop runs 0 times; 13 modulo 16 is 13, at least 8, so the single-vector loop runs once; the tail runs 13 modulo 8, which is 5 times.
+
+Exercise 2: a mask by hand. The 16 bytes of the text "hello, world! ok" are loaded into a Vector128 of bytes. Part a: give the result of comparing it with a vector of the letter o and extracting the most significant bits, in hex. Part b: what do PopCount and TrailingZeroCount return? Part c: which two instructions does the JIT emit for the compare and the extract on x64?
+
+Pause here and answer before going on.
+
+The answers. The positions are: h at 0, e at 1, l at 2, l at 3, o at 4, comma at 5, space at 6, w at 7, o at 8, r at 9, l at 10, d at 11, exclamation mark at 12, space at 13, o at 14, k at 15. Part a: two to the 4 plus two to the 8 plus two to the 14, which is hex 4 1 1 0. Part b: 3 and 4. Part c: the packed compare-equal of bytes and the packed move-mask of bytes, in their SSE or AVX forms; the 256-bit forms appear in the CountByte listing.
+
+Exercise 3: a roofline for SAXPY. The operation sets y of i to a times x of i plus y of i, over float arrays far larger than the caches, on a core with 20 gigabytes per second of DRAM bandwidth and a compute peak far above it. Part a: flops and DRAM bytes per element, and the arithmetic intensity? Part b: the attainable gigaflops? Part c: would Vector512 instead of Vector256 help here?
+
+Pause here and answer before going on.
+
+The answers. Part a: 2 flops, a multiply and an add; 12 bytes, reading x, reading y, writing y; so I is 2 over 12, one sixth of a flop per byte. Part b: 20 times one sixth, about 3.33 gigaflops, whatever the vector width. Part c: no; it is memory bound. Only reuse, for example fusing with the next operation over the same data, raises I.
+
+Exercise 4: accumulators for the FMA dot product. Assume an FMA latency of 4 cycles, 2 FMAs can start per cycle, and loads are not the limit. Part a: how many FMAs per cycle does the Dot loop shown earlier, with one accumulator, achieve? Part b: how many accumulators reach throughput? Part c: what must the code do after the loop, and does the result change?
+
+Pause here and answer before going on.
+
+The answers. Part a: one quarter of an FMA per cycle, one chain of latency 4, which is one eighth of peak. Part b: k equals 4 times 2, which is 8 accumulators, by proposition four. Part c: add the 8 accumulators together in a tree, then one horizontal sum. The float result can change in the last bits, by proposition three, so test with a tolerance.
+
+Exercise 5: which is safe? For each kernel over a span of n integers, with n at least 8, is an overlapping final load at n minus 8, instead of a scalar tail, correct? a, the maximum; b, the sum; c, does any element equal 0; d, the count of zeros; e, the bitwise OR of all elements.
+
+Pause here and answer before going on.
+
+The answers. Correct for the idempotent operations: a, the maximum; c, any; and e, OR. Wrong for b and d: the overlapped elements would be counted twice, unless you mask off the already-processed lanes of the last vector before combining.
+
+Spoken formula sheet.
+
+Pause after each formula's name, say it, then listen.
+
+Formula one, lanes. W equals the register bits divided by 8 times the element size in bytes.
+
+Formula two, the lane bound. With n equal to q W plus r, the speedup is n divided by q plus r, at most W, tending to W.
+
+Formula three, loop counts for the two-accumulator sum. The paired loop runs the floor of n over 16 times; the single loop once if n modulo 16 is at least 8; the tail n modulo 8 times.
+
+Formula four, accumulators. k at least lambda times theta; with k accumulators the rate is the minimum of theta and k over lambda.
+
+Formula five, intensity. I equals operations divided by bytes moved.
+
+Formula six, the roofline. The attainable rate equals the minimum of the peak and the bandwidth times I.
+
+Formula seven, the ridge. I star equals the peak divided by the bandwidth.
+
+Formula eight, the G C D test. A store at a i plus b and a load at c i plus d can depend only if the greatest common divisor of c and a divides d minus b.
+
+Formula nine, the select. ConditionalSelect of m, a and b equals a AND m, OR, b AND NOT m.
+
+Formula ten, mask to scalars. The count is the population count of the extracted mask; the first index is its trailing zero count.
+
+Formula eleven, horizontal sum steps. Log base two of W shuffle-and-add steps.
+
+Implementation routines.
+
+Routine one, the vector reduction. Inputs: a span. Steps: guard on IsHardwareAccelerated and a minimum length; zero two or more accumulators; main loop while a full group of vectors fits, adding loads into independent accumulators; a single-vector loop for a leftover vector; combine the accumulators and take one horizontal sum; scalar tail. The trap: a main-loop condition of i less than n, which reads past the end.
+
+Routine two, the mask search. Broadcast the target; per vector, compare, extract the mask, and use PopCount to count or TrailingZeroCount to locate and return early; scalar tail. The trap: reimplementing what span IndexOf and Count already do faster.
+
+Routine three, the overlapping tail. For idempotent operations only: after the main loop, process one final vector loaded at n minus W. The trap: using it for a sum or a count.
+
+Routine four, the guarded intrinsic. Validate lengths; branch on the specific instruction set's IsSupported; inside, use the intrinsic with enough accumulators; keep a scalar path. The trap: no length check on the second input.
+
+Routine five, the dispatch chain. Vector512, then AVX2 or Vector256, then AdvSimd, then scalar; test each branch by disabling instruction sets per run. The trap: testing only the branch your CPU takes.
+
+Routine six, the kernel test. Fixed seed; every length from 0 to at least 3 W; full-range values; spans ending inside a larger array; unaligned starts; runs with instruction sets disabled; tolerances for floats. The trap: bare arrays, which hide overruns.
+
+Routine seven, the SIMD benchmark. Baseline in the same run; one size that fits level two and one that comes from DRAM; data built in setup; result returned; report Ratio and RatioSD with the CPU and its flags. The trap: DRAM-sized data alone.
+
+The lab brief.
+
+The folder is Labs, lab-10-simd-intrinsics, with the code in Labs, Bench, Lab10.
+
+The task: vectorise Sum, Min and Max, and "count occurrences of a byte", over level-two-resident data, with the scalar baseline in the same run and several accumulators. Compare Vector of T, Vector256, Vector512 guarded, TensorPrimitives Sum, and span Count. Add one unsafe pointer variant and one Unsafe Add variant, and compare them in the disassembly.
+
+The targets: the Vector256 sum at a ratio of at most 0.167; within 20 per cent of TensorPrimitives Sum and span Count; and a measured Vector512 against Vector256 comparison on AVX-512 hardware, or a statement that the CPU lacks AVX-512, which is true for the i7-9750H.
+
+Record the CPU model, the instruction set flags, the level-two size, and the data size you chose. This deck's own run already meets the first target on the i7-9750H, at 0.12; your lab code must be tested before it is timed.
+
+The reading route.
+
+Hennessy and Patterson, Computer Architecture, A Quantitative Approach, sixth edition, chapter 4: section 4.2, Vector Architecture, from printed page 283; section 4.3, SIMD Extensions, from page 304; section 4.5, Loop-Level Parallelism, from page 336. Exercise 4.12 is on pages 362 and 363.
+
+Kusswurm, Modern X86 Assembly Language Programming, second edition: chapter 4, Advanced Vector Extensions, from page 87; chapter 8, Advanced Vector Extensions 2, from page 277; chapter 12, Advanced Vector Extensions 512, from page 421; chapter 15, Optimization Strategies and Techniques, from page 529.
+
+Agner Fog, Optimizing software in C plus plus, section 13 on vector operations and section 14 on multiple versions per instruction set; and Optimizing subroutines in assembly language, section 13 on vector programming.
+
+Hejlsberg and co-authors, The C sharp Programming Language, fourth edition, chapter 18, Unsafe Code, section 18.7.
+
+Watson, Writing High-Performance dot NET Code, second edition, chapter 6, the SIMD section.
+
+On the web: Microsoft Learn, Use SIMD-accelerated numeric types; the dotnet runtime's vectorization guidelines; and the Book of the Runtime's document on vectors and intrinsics.
+
+The exercises are list L10; questions 3 and 7 to 10 were the worked examples above, and questions 2, 4 and 6 were cited along the way.
+
+Self-test.
+
+Eight questions. After each, pause and answer aloud.
+
+Question one. A loop sums integers over a 512-mebibyte array, and AVX2 gives far less than 8 times. Explain with the roofline, and say which data size the lab uses instead.
+
+Pause.
+
+Question two. Why does a vector sum need two or more accumulators, and how many follow from latency and throughput?
+
+Pause.
+
+Question three. When can Avx512F IsSupported be true while Vector512 IsHardwareAccelerated is false, and what should your code check?
+
+Pause.
+
+Question four. Why is a vectorised integer sum bit-identical to the scalar one while a float sum is not?
+
+Pause.
+
+Question five. Describe two ways to handle the tail of a vector loop, and when each is valid.
+
+Pause.
+
+Question six. What does Vector256 LoadUnsafe give up compared with indexing a span, and what bug becomes silent?
+
+Pause.
+
+Question seven. Turn a Vector256 of bytes equality result into a match count and into the first match index.
+
+Pause.
+
+Question eight. When should you stop at TensorPrimitives or a base class library method instead of writing intrinsics?
+
+Pause.
 
 Glossary.
 
-SIMD: single instruction, multiple data. Lane: one element slot in a vector register. Vertical operation: lane-wise. Horizontal operation: across lanes, such as a sum. XMM, YMM, ZMM: the 128, 256 and 512-bit x86 registers. Mask register: AVX-512's per-lane predicate, k0 to k7. NEON or AdvSimd: Arm's 128-bit SIMD. FMA: fused multiply-add. Frequency licence: a clock reduction under heavy wide-vector work. Is-hardware-accelerated: the property saying the runtime will use a width. Is-supported: the property saying an instruction set exists; the JIT folds both to constants. Tensor primitives: the vectorized span math package. Scalar tail: the leftover elements after the last full vector. Arithmetic intensity: operations per byte moved. Roofline: the bound of minimum of compute peak and intensity times bandwidth. Unsafe load: a vector load with no bounds check. Memory marshal cast: reinterpreting a span without copying. Fixed: a statement that pins an array for a pointer. Disassembly diagnoser: the BenchmarkDotNet attribute that prints the generated code.
+SIMD: one instruction applying the same operation to every lane of a vector.
+
+Lane: one element slot of a vector register.
+
+W: the number of lanes per vector.
+
+Vertical operation: lane by lane, with no interaction between lanes.
+
+Horizontal operation: one that combines lanes of the same vector, such as a sum or a shuffle.
+
+Mask: a vector of all-ones and all-zeros lanes produced by a comparison.
+
+ExtractMostSignificantBits: packs the top bit of each lane into one bit of a scalar.
+
+ConditionalSelect: picks lanes from one of two vectors according to a mask.
+
+Saturation: clipping an integer result to its type's range instead of wrapping.
+
+Cache-line split: a load that spans two 64-byte lines.
+
+Peeling: scalar iterations until the address is aligned.
+
+Accumulator: an independent register that receives partial results to break a dependency chain.
+
+Reassociation: changing the grouping of a reduction, exact only for associative and commutative operations.
+
+Idempotent: an operation where combining x with itself gives x, which allows overlapping tails.
+
+Arithmetic intensity: operations per byte moved from memory.
+
+Roofline: the attainable rate, the minimum of the compute peak and bandwidth times intensity.
+
+Ridge point: the intensity at which a kernel stops being memory bound.
+
+Loop-carried dependence: an iteration reading what an earlier iteration wrote.
+
+G C D test: a quick test for possible dependence between affine array indices.
+
+Gather: a vector load from W arbitrary addresses.
+
+Fused multiply-add: x times y plus z with a single rounding.
+
+Frequency licence: a lower clock imposed by heavy wide-vector work on some cores.
+
+IsHardwareAccelerated: the property that says a vector width runs natively; folded to a constant by the JIT.
+
+LoadUnsafe: a vector load from a reference and offset with no bounds check.
+
+MemoryMarshal and Unsafe: APIs that reinterpret and offset managed references without bounds checks.
+
+Fixed: a statement that pins a managed array and yields a pointer.
+
+TensorPrimitives: a library of vectorised span operations.
 
 The whole topic in five lines.
 
-One. SIMD applies one instruction to W lanes; vertical operations are cheap, horizontal ones go after the loop.
+One. RyuJIT does not auto-vectorise; SIMD in dot net is explicit, through the base class library, Vector128, 256 and 512, or guarded intrinsics, in that order.
 
-Two. The pattern is guard, vector main loop with several accumulators, one reduction, scalar tail.
+Two. The pattern is a guard, a main loop with independent accumulators, one horizontal reduction, and a scalar tail, or an overlapping load for idempotent operations.
 
-Three. Comparison masks give branch-free filtering, counting and selection.
+Three. The bounds: speedup at most W, accumulators at least latency times throughput, and rate at most the minimum of peak and bandwidth times intensity.
 
-Four. Prefer the library, then the fixed-width vector types, then guarded intrinsics with a fallback.
+Four. Integer reductions are exact because wraparound addition is associative; float reductions are reassociated, so test with tolerances.
 
-Five. Memory-bound loops do not get faster with wider vectors; verify the generated code and measure on your CPU.
+Five. Measured on the i7-9750H under dot net 10, which has AVX2 and no AVX-512: 8.1 times in level two and 2.3 times from DRAM, the same code under two different roofs.
+
+Next class: class 11, multicore, cache coherence and the dot net memory model. From many lanes in one core to many cores sharing caches: MESI, false sharing, volatile, Interlocked and memory barriers. Today's roofline returns, because several cores share one DRAM bandwidth, so a memory-bound loop does not scale with cores either. To prepare, do list L11 question 1, and check your core count and whether hyper-threading is on; the i7-9750H has 6 cores and 12 threads.

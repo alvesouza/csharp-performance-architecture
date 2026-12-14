@@ -1,0 +1,183 @@
+Class 05, Branch Prediction and Control Flow. Part 3 of 5: conditional moves and what the JIT emits.
+
+Part six. Conditional moves.
+
+This part covers five frames: the conditional jump against the conditional move at machine level; control dependency against data dependency; Proposition 4, the break-even miss rate; the break-even picture; and when branch-free code is better.
+
+Machine level: conditional jump versus conditional move.
+
+The frame shows two short assembly shapes side by side. In both, one register holds the byte b and another holds sum. These are typical shapes, not a particular compiler's output.
+
+On the left, the branch, as in CS APP section 3.6.5. The order of operations: compare b with 128. Then a conditional jump, jump-if-less, that skips the next instruction when b is below 128. Then the add of b into sum. Then the skip label, where both paths meet. The comment on the jump says: predicted.
+
+On the right, the conditional move, as in CS APP section 3.6.6. The order of operations: first compute the candidate sum plus b into a spare register, with a single address-arithmetic instruction, an l-e-a. Then compare b with 128. Then a conditional move, c-mov-g-e, move if greater or equal, which copies the candidate into sum only if b is at least 128. In words: sum becomes sum plus b if b is at least 128, and stays sum otherwise.
+
+Three points.
+
+The branch lets the core continue speculatively. It is free if predicted, and a flush if not.
+
+The c-mov has no prediction. It waits for the condition, then selects. Its cost is constant.
+
+A set-on-condition instruction, a set-c-c, turns a flag into a zero or a one, the expression b, then one, else zero. It is also branch-free. Real JIT listings follow in part seven.
+
+Control dependency versus data dependency.
+
+The frame draws two small dependency graphs.
+
+The branch graph on the left. Load b feeds compare b with 128. The add, sum plus b, is connected to the compare only by a dashed line labelled checked later. The add runs on the predicted path and does not wait for the compare.
+
+The c-mov graph on the right. Load b feeds both the compare and the addition t equals sum plus b. Both the compare and the addition feed the conditional move that produces the new sum. The new sum waits for the load, the compare and the add: a longer data chain.
+
+Two points. A predicted branch breaks the dependency through speculation, while a c-mov makes the selected value depend on the condition. And if sum is loop-carried, the select sits on the critical path. That is class 04's latency bound.
+
+Proposition 4: the break-even miss rate for branch-free code.
+
+The claim. Let the branchy version cost T OK plus p times P per execution, and the branch-free version a constant T C. The branch-free version is faster if and only if p is greater than p star, where p star equals T C minus T OK, divided by P.
+
+The derivation, in a chain of equivalences. Branch-free wins exactly when T C is less than T OK plus p times P. Subtract T OK from both sides: exactly when p times P is greater than T C minus T OK. Divide by P, which is positive, so the inequality keeps its direction: exactly when p is greater than T C minus T OK, over P. That ends the derivation.
+
+Three points.
+
+T C minus T OK is the extra work of computing both sides, plus any lengthening of the dependency chain.
+
+With P equal to 17 cycles: one extra cycle gives p star equal to one seventeenth, about 5.9 per cent. Two extra cycles give about 11.8 per cent. Computed in numbers.py.
+
+Random fifty-fifty data is far above p star. A check that fails 0.1 per cent of the time is far below it.
+
+Break-even in a picture.
+
+The frame plots cycles per execution against the miss rate p, from zero to one half. The numbers are illustrative, not measurements: T OK equal to 2, T C equal to 3, P equal to 17. The shape is the point.
+
+The branch line starts at 2 cycles when p is zero, and rises with slope 17: two plus seventeen p, reaching 10.5 cycles at p equal to one half.
+
+The branch-free line is flat at 3 cycles.
+
+They cross at p star equal to one seventeenth, about 0.059, marked by a dashed vertical line.
+
+Left of p star, keep the branch. Right of it, remove it.
+
+When is branch-free better?
+
+Prefer branch-free when three things hold. The condition depends on data with no pattern, so p is above p star. Both sides are cheap and free of side effects. And the selected value is not on a long dependency chain.
+
+Prefer a branch when any of three things holds. It is strongly biased, like error checks and loop exits. One side is expensive or may fault, like a null dereference or a division. Or the branch lets the core skip work and run ahead.
+
+CS APP section 3.6.6: compilers use conditional moves only when both expressions are cheap and safe to evaluate.
+
+The rules file: a branch-free rewrite of a predictable branch often makes things slower.
+
+Checklist for part six. You should be able to describe the branch shape and the c-mov shape as orders of operations, and say what set-c-c does. You should be able to explain why a predicted branch breaks a dependency and a c-mov lengthens one. You should be able to derive p star equals T C minus T OK over P, and compute one seventeenth, about 5.9 per cent, and about 11.8 per cent. You should be able to read the break-even picture. And you should be able to list three reasons each to prefer branch-free code and to prefer a branch.
+
+Part seven. What the JIT emits.
+
+This part covers nine frames: four ways to write the condition in C sharp; the real listing for Branchy; BranchFree against Ternary; where the JIT does emit a c-mov or a set-c-c; the Tier1 listing with Dynamic PGO; switch against a lookup table; exceptions are not control flow; throw helpers and block layout; and making the data predictable. The agenda listed exceptions, switch, tables and data layout as an item of their own; in the deck they sit inside this section.
+
+Branch-free C sharp: four ways to write the condition.
+
+One, the plain branch: if b is at least 128, add b to sum.
+
+Two, the ternary: add to sum the expression b if b is at least 128, else zero. The comment says the JIT may if-convert this into a c-mov, or may not; see the listings.
+
+Three, mask arithmetic, always branch-free, and valid for b from 0 to 255. Compute a mask as 127 minus b, shifted right arithmetically by 31 bits. The mask is minus one if b is at least 128, and zero otherwise. Then add b bitwise-and the mask to sum.
+
+Four, library helpers: Math dot Max of two values, and Math dot Clamp of x between lo and hi.
+
+How to get the listings. Set the JIT's disassembly environment variable, DOTNET JitDisasm, to a pattern naming the methods, for example everything containing Branchy and everything containing Ternary, and optionally DOTNET JitStdOutFile to send the output to a file. Or put the DisassemblyDiagnoser attribute on a BenchmarkDotNet class. Read the optimised tier, never Tier0.
+
+Real listing: Branchy, on dot NET 10, x64, full optimisation.
+
+The loop body has three instruction groups.
+
+The first group loads and tests. A zero-extending load, movzx, reads the byte from the array; the array's data start at offset 16, hex one zero, from the object's address. Then a compare of the byte with 128. Then a jump-if-less that skips the add when b is below 128. This is the data-dependent branch.
+
+The second group is the add: a 32-bit move of the register onto itself, which clears the upper half, and a 64-bit add of the byte into sum.
+
+The third group is the loop back-edge: increment the index, compare the length with the index, and jump back to the top if the length is greater. It is taken n minus one times, so it is almost always predicted.
+
+There is no bounds check: the JIT proved that the index is below the array's length.
+
+The listing was printed on this machine, the i7-9750H, with tiered compilation switched off and the JitDisasm setting on; it shows the loop body only. The program is the scratch file jit, Program dot cs, the same source as the list's checker in Listas, check, L05.
+
+Real listings: BranchFree against Ternary, loop bodies.
+
+BranchFree, the mask version. Its order of operations: load the byte with the zero-extending load; copy it into a second register; negate the copy; add 127, which gives 127 minus b; shift right arithmetically by 31, which produces the mask; bitwise-and the byte with the mask; sign-extend the result to 64 bits; add it to sum. Then the same loop back-edge as before: increment, compare, jump back if greater. Its only branch is that loop back-edge.
+
+Ternary, the expression b at least 128, then b, else zero. Its order of operations: load the byte; compare it with 128; jump-if-less to the zero arm. If that jump is not taken, an unconditional jump skips over the zero arm to the join point. In the zero arm, an exclusive-or of the register with itself sets the value to zero. At the join point, sign-extend the value and add it to sum, followed by the loop back-edge.
+
+The ternary was not if-converted inside the loop. It keeps a data-dependent jump-if-less. That is question 10 of list L05. The mask version's only branch is the loop back-edge. These listings are from dot NET 10, x64, full optimisation, on this machine.
+
+Real listings: where the JIT does emit c-mov and set-c-c. Three small methods.
+
+The first is the maximum: x if x is greater than y, otherwise y. Its order of operations: compare x with y; move y into the result register; then a conditional move, c-mov-g, move if greater, which replaces the result with x when x was greater; return. No jump at all.
+
+The second is the expression b at least 128, then one, else zero. Its order of operations: compare the byte with 128; a set-if-above-or-equal instruction, set-a-e, writes a one or a zero into the low byte of the result; a zero-extending move widens it; return. Again, no jump.
+
+The third is Math dot Clamp of x between lo and hi, inlined. Its order of operations has three groups. First, compare lo with hi, and if lo is greater than hi, jump to a cold block that calls the throw helper. Second, compare x with lo, and if x is less than lo, jump to the block that returns lo. Third, compare x with hi, move hi into the result, and conditionally move x into it with c-mov-l-e, move if less or equal, which computes the minimum of x and hi. At the end of the listing sits the cold block: a call to the runtime's helper ThrowMinMaxException.
+
+The conclusion of the frame. Stand-alone selects become c-mov-g and set-a-e. Math dot Clamp keeps one data-dependent branch, the test x less than lo, and one c-mov. Usually compiles to c-mov is not always. Read the listing.
+
+Here the deck and the rules file differ. The rules file says that RyuJIT if-converts simple patterns, such as a ternary or an if assigning one local, and that Math dot Min, Max and Clamp on integers usually compile to a compare and a c-mov. The deck, from real listings on dot NET 10, shows the ternary inside the loop kept as a branch, and Clamp keeping one branch. The narration follows the deck. Both agree on the rule that matters: confirm in the disassembly.
+
+Real listing: Tier1 with Dynamic PGO, Branchy.
+
+This listing is labelled Tier1, and was printed on this machine under dot NET 10 after warming the method in a loop. Its order of operations, starting from the add block: the add block zero-extends the byte and adds it to sum. Then the back-edge block: increment the index, compare it with the length, and if the end is reached, jump out to the exit. Then the load block: load the next byte, compare it with 128, and if it is less, jump straight back to the back-edge block, skipping the add; otherwise take an unconditional jump to the add block.
+
+Three points.
+
+With tiering on, the method is first compiled instrumented, at Tier0, then recompiled with the profile data.
+
+It is the same decision, a jump-if-less on the data, but a different block layout: the loop was rotated using the measured edge counts.
+
+PGO changes layout and devirtualization. It does not make random data predictable.
+
+Real listings: switch against a lookup table.
+
+The first method is a switch on b bitwise-and 7, with cases that return constants: case zero returns 10, and so on. Its order of operations: zero-extend the byte; mask it with 7; compare the result with 6, and if it is above 6, jump to the default case; load the address of a jump table; load a 32-bit entry from the table at the case index, scaled by four; load the address of the method's first code block and add it to the entry, turning the entry into an absolute address; and finally an indirect jump through the register. The comment on the last instruction says: indirect.
+
+The second method reads a table, CatTable, at index b bitwise-and 7, where CatTable is a read-only span of bytes exposed as a property. Its order of operations: zero-extend the byte; mask it with 7; load the table's fixed address as a 64-bit constant; load one byte from the table at that index; return.
+
+Two points. The jump table is one indirect branch, with a random target on random input. The table is one load, with no branch and no bounds check, because bitwise-and 7 proves that the index is below 8.
+
+A note under the frame, also dot NET 10, x64, full optimisation, on this machine: a four-case switch returning one, one, two, two compiled instead to a bit test, a b-t instruction against a constant bit pattern, and two conditional jumps.
+
+Exceptions are not control flow.
+
+The frame shows two versions of a method called ParseOrZero.
+
+The first, slow when failures are common. Its order of operations: inside a try block, call int dot Parse on the string and return the result. If a FormatException is thrown, catch it and return zero.
+
+The second, a predictable branch instead. Its order of operations: call int dot TryParse on the string, which returns true or false and writes the value through an out parameter. If it returned true, return the value; otherwise return zero.
+
+Three points.
+
+A try block costs nothing when nothing is thrown. The runtime uses tables, not instructions.
+
+A throw allocates, captures a stack trace, and unwinds in two passes through the runtime. That is Richter, CLR via C sharp, fourth edition, chapter 20. It is far more expensive than a mispredicted branch.
+
+Use the Try APIs when failure is an expected outcome. The rules file lists TryParse, TryGetValue and TryAdd.
+
+Throw helpers and block layout.
+
+The frame shows a method called Doubled. Its order of operations: if x is negative, call a helper named ThrowNegative; otherwise return x times two. The comment on the test: rare, predicted not taken. The helper ThrowNegative carries the DoesNotReturn attribute, and its body throws an ArgumentOutOfRangeException naming the parameter x and its value.
+
+Three points.
+
+The throw lives in a separate method, so Doubled stays small and inlinable.
+
+C sharp has no likely annotation. The JIT treats blocks that end in a throw, or in a call to a throw helper, as cold, and lays them out of line, as in the Math dot Clamp listing with ThrowMinMaxException.
+
+The DoesNotReturn attribute informs the C sharp compiler's flow analysis: nullable analysis and definite assignment.
+
+Make the data predictable. Four fixes.
+
+One. Sort or partition first, if the data is processed many times or must be sorted anyway. Sorting costs order n log n. It pays only when the branchy pass is repeated, or when the order is useful for something else.
+
+Two. Partition by type: one array per concrete type, instead of a mixed array of IShape.
+
+Three. Separate the rare case: filter the exceptional items into their own list, then run a branch-free loop over the rest. Fabian, chapter 3, calls this existential processing.
+
+Four. Hoist decisions out of loops: test a flag once and run one of two loops, instead of testing it in every iteration.
+
+The key idea: two fixes for one problem. Change the code, so there is no branch. Or change the data, so the branch is predictable.
+
+Checklist for part seven. You should be able to list the four ways to write the condition, and how to print a JIT listing. You should be able to describe the Branchy, BranchFree and Ternary loop bodies by instruction group, and say which ones keep a data-dependent branch. You should be able to say where dot NET 10 did emit c-mov-g and set-a-e, and why Math dot Clamp is not branch-free. You should be able to explain what Dynamic PGO changed in the Tier1 listing and what it cannot change. You should be able to contrast the switch's indirect jump with the table's single load. You should be able to explain why a throw is expensive and a try is free, and what a throw helper buys. And you should be able to name the four ways to make data predictable.

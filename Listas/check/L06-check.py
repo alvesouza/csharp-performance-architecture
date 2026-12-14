@@ -73,9 +73,9 @@ assert run(8192, p619) == (1792, 256)          # only a cache holding the whole 
 # with B = 32 a line holds four 8-byte structs:
 assert 32 // 8 == 4 and 32 * 32 * 8 == 8192
 
-# Q6 original: 32 KiB, 8-way, 64 B lines, 48-bit addresses; TLB reach
-assert geometry(48, 32 * 1024, 64, 8) == (64, 36, 6, 6)
-assert 64 * 4096 == 256 * 1024 and 512 * 1024 // 4096 == 128
+# Q6 Bakhvalov 2e ch 3 Q3/4/7/8: 16 ints per 64-B line; Golden Cove TLB reach (book p. 71)
+assert 64 // 4 == 16
+assert 96 * 4 == 384 and 2048 * 4 == 8 * 1024 and 32 * 2 == 64   # KB, KB, MB
 
 # Q7 original: misses per inner-loop iteration (doubles, B bytes), large n
 for B, (ijk, ikj, jki) in {32: (1.25, 0.5, 2.0), 64: (1.125, 0.25, 2.0)}.items():

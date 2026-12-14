@@ -1,0 +1,495 @@
+Class 03, Machine Code, Calling Conventions and the JIT. Part 1 of 6: the opening, the prerequisites, where the class sits, the motivation and the formal setup.
+
+Class 03. Machine Code, Calling Conventions and the JIT. A narrated listening version, deep edition.
+
+High-Performance C sharp through Computer Architecture. A self-study course.
+
+How to listen.
+
+This is the deep spoken version of class 03. Class 03 is one of the three foundational classes of the course, so this narration is longer and more detailed than the slides. It is built from the rebuilt class 03 slide deck, all eighty frames of it, from the unit rules file for machine code and the JIT, from exercise list L03 and its solutions, and from chapters 3 and 5 of the course's primary book, Computer Systems: A Programmer's Perspective, third edition, by Bryant and O'Hallaron, published in 2015. This narration calls that book CS APP. A few facts about calling conventions come from Agner Fog's manual Calling conventions for different C plus plus compilers and operating systems, which is in the course's books folder; the narration calls it Fog's calling-conventions manual. Where the deck and the rules file disagree, the narration follows the deck, which is newer, and mentions the rules-file variant once.
+
+What makes this edition deep. Before the class proper, a part called what you need first rebuilds in words every definition the deck assumes: what a processor executes, registers and memory, the stack, compilers and virtual machines, and the C sharp type vocabulary the deck leans on. Then every key definition and result of the deck gets at least one extra worked example beyond the deck, built from small numbers or a minimal program described as steps, with every step said aloud. Most extra examples are practice problems from CS APP chapter 3, with the book's printed page; the rest are labelled as illustrations, not from the book. After each result comes a discussion: why each assumption is needed and what breaks without it, the intuition, the common confusions, a what-if variation, and where the result is used later in the course. For the class's three models, the machine-level model of operands and addresses, the procedure-call contract, and the JIT's compile-and-devirtualise decision, the five foundations are said explicitly: the formal problem, the conditions, the assumptions and what each buys, the formal statement, and how it is tested. And every part ends with think-aloud checks: two or three questions, a pause, then the answer with its reasoning.
+
+There are thirteen teaching parts. Part one is what you need first. Part two places the class in the course. Part three is the motivation: one C sharp loop, three machine codes. Part four is the formal setup: the machine state, registers, operand forms, assembly syntax, calling conventions, the stack frame, and the vocabulary of the JIT. Part five is the core mechanism: how array accesses, address arithmetic, division, branches, conditional moves and calls look in real machine code, and what the common language runtime adds to the platform's calling convention. Part six is the JIT itself: its phases, tiered compilation, on-stack replacement, and the environment variables that expose it. Part seven is inlining. Part eight is virtual and interface dispatch, devirtualisation, and generics. Part nine is the six worked examples of the deck. Part ten is the empirical side: getting the JIT's output, BenchmarkDotNet, a measured experiment, statistics, hardware counters and profiling. Part eleven is pitfalls. Part twelve is the five in-class exercises. Part thirteen is the wrap-up: the lab, the readings, the self-check questions, the summary and the next class.
+
+Then come seven support parts, which are where listening beats reading: a pitfall review, a spoken formula sheet, the implementation routines, the reading route and exercises, a self-test, a glossary, and the whole topic in five lines.
+
+The file is long, about four and a half hours at 150 words per minute, so it is also available as six separate tracks. Track one holds the opening and parts one to four: the prerequisites, where the class sits, the motivation and the formal setup. Track two holds part five, the core mechanism. Track three holds parts six to eight: the JIT, inlining, and dispatch. Track four holds part nine, the worked examples. Track five holds parts ten to thirteen: the empirical side, the pitfalls, the exercises and the wrap-up. Track six holds the support parts.
+
+Four conventions. First, every formula is spoken in words, the way you would dictate it to someone writing on a board, and then its meaning is said. Second, no code is ever read aloud. C sharp methods, C functions, assembly listings, benchmark attributes and command lines are described as the order of operations they perform. For an assembly listing that means the instruction groups in order: what is loaded, what is compared, which jump skips what, what is added, what is stored, and which check is present or was removed. An instruction is named as a word only when the instruction itself is the point, for example a conditional move, c-mov, or an lea. Third, every table is walked as a spoken enumeration. Fourth, register names such as rax, rcx or xmm6 are said as plain names, and hexadecimal numbers are said as "hex" followed by the digits, then their decimal value when it matters, for example hex 28, which is 40.
+
+One scope rule governs the whole course: every performance claim is a ratio against a baseline, measured in the same run, on a CPU you name. Absolute nanoseconds from someone else's machine are not evidence.
+
+When this narration quotes a measured number or an observed listing, it names the machine and the runtime with it. The course's reference machine is the Intel Core i7-9750H, a Coffee Lake laptop part, running dot NET 10, exactly dot NET 10.0.1, on Windows x64. Every assembly listing in this deck was observed on that machine with that runtime, using the environment variable DOTNET JitDisasm. Numbers and listings that come from a textbook are said to come from there. Every number added in this deep edition that is not quoted from a source was computed by a small script kept with the course build files, and none of those added numbers is a measurement.
+
+Part one. What you need first.
+
+This part is not in the deck. The deck assumes you already know twelve things, and this part rebuilds each one in words, with a small example, so that nothing later rests on a definition you have not heard. The twelve are: bits, bytes, hexadecimal and two's complement; what a processor executes; registers and memory; the stack; what a function call has to solve; compilers, bytecode and just-in-time compilation; value types and reference types in C sharp; arrays and the bounds-check guarantee; virtual methods, interfaces and sealed classes; generics and constraints; attributes and exceptions; and floor, ceiling and the arithmetic shift, together with how a benchmark table is read.
+
+One. Bits, bytes, hexadecimal and two's complement.
+
+This is class 02 in one minute. A bit is a zero or a one. A byte is eight bits, so it has 2 to the 8, which is 256, possible patterns. An int in C sharp is 32 bits, four bytes; a long is 64 bits, eight bytes. One hexadecimal digit stands for four bits, so a byte is two hex digits and a 64-bit register is sixteen. Hex 10 is sixteen, hex 28 is forty, hex 3E8 is one thousand: you will hear all three later.
+
+A signed integer uses two's complement: the top bit carries a negative weight. In 32 bits, minus 1 is all ones, which read as an unsigned number is 4,294,967,295, one less than 2 to the 32. Keep that fact in your pocket: it is why one unsigned comparison can check an array index, in part five.
+
+On x86-64 the bytes of a number are stored lowest byte first, which is called little-endian. The int 42, which is hex 2A, sits in memory as the bytes 2A, 00, 00, 00, in increasing address order.
+
+Two. What a processor executes.
+
+A processor runs a list of instructions stored in memory. Each instruction is a few bytes that encode a small action: add two numbers, load a value from memory, compare, jump. The processor keeps one special register, the program counter, that holds the address of the next instruction. The basic cycle is: fetch the instruction at the program counter, advance the program counter past it, do what it says. A jump is simply an instruction that writes a new value into the program counter.
+
+An illustration, not from the book. Suppose three instructions: put 5 into register A; add 7 to register A; if A is not zero, jump back to the first instruction. After the first, A holds 5. After the second, A holds 12. The third compares A with zero, finds it is not zero, and writes the address of the first instruction into the program counter, so the processor goes around again. That loop never ends, which is the point: control flow is nothing more than writing the program counter, and a loop is a backward jump.
+
+Three. Registers and memory.
+
+Registers are a handful of named storage cells inside the processor, each 64 bits wide on x86-64. Reading one costs nothing measurable. Memory is the large store outside, seen by the program as one long array of bytes, each with a numeric address. A pointer, or in C sharp a reference, is just such an address held in a register or in memory.
+
+Most instructions work on registers. To use a value that lives in memory, the processor loads it into a register, or, on x86-64, an arithmetic instruction may read one operand straight from memory. Moving data between memory and registers is a large part of what machine code does, and a large part of what an optimising compiler tries to avoid.
+
+Four. The stack.
+
+A stack is a last-in, first-out pile. You push a value on top and pop the top value off. The machine stack is a region of memory used exactly this way, with a register, the stack pointer, that holds the address of the current top.
+
+On x86-64 the stack grows towards lower addresses. An illustration, not from the book: say the stack pointer holds hex 7F00. Pushing an 8-byte value first lowers the pointer by 8, to hex 7EF8, then writes the value there. Popping reads the value at the pointer, then raises the pointer by 8, back to hex 7F00. Nothing is erased by a pop; the old bytes simply become free space that the next push will overwrite.
+
+Five. What a function call has to solve.
+
+When one method calls another, four problems appear. The callee must know where to return when it finishes. The arguments must be put somewhere the callee can find them. The result must come back somewhere the caller can find it. And both sides use the same small set of registers, so they must agree who may overwrite which register. The machine stack solves the first problem: the call instruction pushes the return address. A calling convention, defined in part four, solves the other three by agreement. Without such an agreement, code compiled separately, your method and a library, could not call each other.
+
+Six. Compilers, bytecode and just-in-time compilation.
+
+A compiler translates a program from one language to another. An ahead-of-time compiler, like a C compiler, produces machine code before the program runs. C sharp takes two steps instead. The C sharp compiler, Roslyn, produces intermediate language, IL, a compact bytecode for an imaginary stack machine. At run time, a just-in-time compiler, the JIT, translates each method's IL into real machine code for the processor it finds itself on, the first time that method is called.
+
+What a stack machine is, as an illustration, not from the book. To compute 2 plus 3, times 4, a stack machine pushes 2, pushes 3, then an add pops both and pushes 5; then it pushes 4, and a multiply pops 5 and 4 and pushes 20. There are no registers in the description at all. The JIT's job is to turn that description into register-based x86-64 code, and to optimise it on the way.
+
+Seven. Value types and reference types.
+
+In C sharp, a class is a reference type. A variable of a class type holds a reference, an address, and the object itself lives on the managed heap. Every such object starts with a pointer to its type's runtime descriptor, called the MethodTable, followed by its fields. A struct is a value type. A variable of a struct type holds the field values themselves, and an array of structs holds the structs inline, one after another, with no per-element pointer.
+
+An illustration, not from the book: an array of three objects of a class with one double field holds three 8-byte references, and each reference leads to a separate object elsewhere. An array of three structs with one double field holds just the three doubles, 24 bytes in a row. Part eight shows what that difference does to machine code.
+
+Eight. Arrays and the bounds-check guarantee.
+
+A C sharp array is an object. It carries its element count, the Length, inside the object. Every access a of i is guaranteed to be checked: if i is negative or not less than the Length, the runtime throws an IndexOutOfRangeException instead of reading some other memory. The guarantee is part of the language. Whether a check instruction actually runs on every access is the JIT's business: it may remove the check when it can prove the index is always in range. Part five and part nine show both outcomes.
+
+Nine. Virtual methods, interfaces and sealed classes.
+
+An interface, such as IShape with a method Area, is a contract that many types can implement. A virtual method in a base class can be overridden by derived classes. An abstract class has methods without a body that derived classes must supply. In all three cases, a call through the interface or the base type does not say which code will run: that depends on the actual type of the object at run time. This is polymorphism, and it is why such a call needs a look-up at run time. A sealed class cannot have derived classes, so a call through a sealed type has exactly one possible target.
+
+Ten. Generics and constraints.
+
+A generic method has a type parameter, conventionally T, filled in at each use. A constraint restricts what T may be. "Where T is a struct implementing IShape" means T must be a value type that has an Area method. The deck's central question about generics is whether the runtime compiles one shared copy of the machine code for all choices of T, or a separate copy per T. Part eight answers it: separate copies for value types, one shared copy for reference types.
+
+Eleven. Attributes and exceptions.
+
+An attribute is a label attached to code that tools and the runtime can read. Three appear in this class. MethodImpl with the option NoInlining tells the JIT never to inline a method; with AggressiveInlining it asks the JIT to try harder. DoesNotReturn tells the compiler a method always throws. An exception, created with new and raised with throw, abandons the normal flow; allocating and throwing one takes many instructions, which is why part seven keeps throws out of small hot methods.
+
+Twelve. Floor, ceiling, the arithmetic shift, and the benchmark table.
+
+The floor of a number is the largest integer not above it; the ceiling is the smallest integer not below it. The floor of minus 2.125 is minus 3; the ceiling is minus 2. C sharp integer division rounds toward zero, so minus 17 divided by 8 is minus 2, the ceiling for a negative result. An arithmetic right shift by k divides by 2 to the k and rounds down, to the floor: minus 17 shifted right by 3 gives minus 3. Those two answers differ, and part five shows the three extra instructions the JIT spends to reconcile them.
+
+Last, the benchmark table, from class 01. BenchmarkDotNet reports a mean time per operation and, when a baseline is marked, a Ratio: the method's time divided by the baseline's. A ratio of 0.5 means twice as fast as the baseline. Dividing a time for the whole array by the number of elements gives a time per element, which is the unit this class compares in.
+
+Think-aloud checks for part one.
+
+Question one. A stack pointer holds hex 1000. Three 8-byte values are pushed. What does the stack pointer hold, and where is the first value pushed?
+
+Pause here and answer before you go on.
+
+Each push lowers the pointer by 8 before writing, so after three pushes it is lower by 24, which is hex 18: the pointer holds hex FE8. The first value went to hex FF8, the highest of the three slots, because the stack grows downward. The last value pushed is at the pointer itself, and it is the first one a pop returns.
+
+Question two. Why can a call through IShape not simply be compiled as a jump to Circle's Area method?
+
+Pause here and answer before you go on.
+
+Because the array or variable typed as IShape may hold any implementing type, and the type is known only at run time. A direct jump would be wrong for a Square. Unless the compiler can prove which type arrives, or checks it at run time, it must look the target up. That look-up, and how the JIT avoids it, is part eight.
+
+Part two. Where this class sits.
+
+This part covers the title frame, the agenda, the frame called where this sits, and the learning goals.
+
+The class title is Machine Code, Calling Conventions and the JIT. The course is High-Performance C sharp through Computer Architecture.
+
+The agenda has twelve items. One, motivation: one C sharp loop, three machine codes. Two, the machine model: registers, operands, and the lea instruction. Three, control flow and conditional moves. Four, procedures: call and return, application binary interfaces, and the stack frame. Five, the common language runtime's additions to the binary interface. Six, how C sharp becomes machine code: intermediate language, the RyuJIT compiler, tiers, on-stack replacement, and profile-guided optimisation. Seven, inlining and the throw-helper pattern. Eight, virtual and interface dispatch, and devirtualisation. Nine, generics: specialised versus shared code. Ten, worked examples from chapter 3 of CS APP and from the course exercise list L03. Eleven, the empirical side: JIT dumps, BenchmarkDotNet, statistics, hardware performance counters, and profiling. Twelve, pitfalls, exercises, the lab and the readings.
+
+A word on names. CS APP is the course's name for the book by Bryant and O'Hallaron, Computer Systems: A Programmer's Perspective, third edition. RyuJIT is the just-in-time compiler of dot NET, the JIT for short.
+
+Where this sits. The previous class, class 02, covered bits, and integer and floating-point representation.
+
+This class covers the path from C sharp to machine code, how to read what the JIT emits, and what makes calls cheap or expensive.
+
+The next class, class 04, covers how the core executes that code: pipelines and instruction-level parallelism.
+
+The model-course lectures behind this class are three groups. First, CMU 15-213, lectures 3 to 6, Machine-Level Programming one to four, which follow CS APP sections 3.1 to 3.11. Second, Cornell CS 3410, fall 2025, weeks 5 to 8: the instruction-set architecture, RISC-V, and the calling convention. Third, MIT 6.172, fall 2018: lecture 4, Assembly Language and Computer Architecture; lecture 5, C to Assembly; and lecture 9, What Compilers Can and Cannot Do. The rules file also lists the Harvard CS 61 assembly unit with its BinaryBomb exercise.
+
+The learning goals. By the end of this class you can do six things.
+
+One. Trace C sharp to intermediate language, to the JIT, to x64 or Arm64 machine code, and know when each step happens.
+
+Two. Read a short x64 listing: registers, addressing modes, loops, calls, and bounds checks.
+
+Three. State the argument registers of Windows x64, of System V, and of Arm64; which registers a callee must preserve; and what a stack frame holds.
+
+Four. Get the JIT's output with the DOTNET JitDisasm environment variable and with BenchmarkDotNet's DisassemblyDiagnoser attribute, and say which tier you are reading.
+
+Five. Explain inlining, virtual and interface dispatch, and static and guarded devirtualisation.
+
+Six. Design a BenchmarkDotNet experiment that isolates one JIT decision, and read its statistics.
+
+The unit rules file states the goals a little differently, in five lines: read x86-64 JIT output and recognise Arm64; explain the platform calling conventions and the runtime's additions, namely this, the hidden return buffer and the generic context; trace a method through the tiers, Tier0, then instrumented, then Tier1, plus on-stack replacement and Dynamic PGO; predict when the JIT inlines and devirtualises, and use sealed, generics over structs and PGO to get it; and produce disassembly and connect each instruction to a C sharp line. The deck's six goals cover all of these.
+
+Checklist for part two. You should be able to say what this class is for, name the class before it and the class after it, and say the course rule: a ratio against a baseline, in the same run, on a named CPU.
+
+Think-aloud checks for part two.
+
+Question one. Class 02 was about representation and class 04 is about pipelines. Why does a class on reading machine code have to sit between them?
+
+Pause here and answer before you go on.
+
+Because class 02 told you what the bits mean, and class 04 will tell you how fast the core executes instructions, but neither tells you which instructions your C sharp actually became. Without that middle step, every pipeline argument in class 04 would be about imagined code. This class gives you the real instruction stream, so that the cost models of the later classes have something concrete to apply to.
+
+Question two. The learning goals ask you to "say which tier you are reading". Why is that a goal in itself, and not a detail?
+
+Pause here and answer before you go on.
+
+Because the same method exists as several different machine codes during one run, a quick unoptimised one and an optimised one, and they can differ by a factor of six in size, as part six shows. A conclusion drawn from the wrong one is not a small error; it is a conclusion about a different program.
+
+Part three. Motivation.
+
+This part covers three frames: what you write is not what runs; one loop, three machine codes; and the questions this class answers.
+
+What you write is not what runs.
+
+The frame draws the pipeline from source to machine as a row of boxes. First, C sharp source. It goes into Roslyn, the C sharp compiler, whose command-line name is csc. Roslyn produces intermediate language plus metadata, stored in a dot dll file. That intermediate language, IL for short, goes into RyuJIT at run time, and RyuJIT produces x64 or Arm64 machine code. A side branch leaves the IL box and goes to a box labelled ReadyToRun or Native AOT, ahead-of-time compilation, which is the subject of class 14; that branch also ends in machine code.
+
+Three points follow from that picture.
+
+First, Roslyn does almost no optimisation. The IL is close to your source.
+
+Second, the JIT does the real work: inlining, register allocation, bounds-check removal, devirtualisation. It does that work with knowledge of the actual CPU it is running on and, with profile-guided optimisation, of the actual run-time behaviour of your program.
+
+Third, therefore, the only reliable view of cost is the machine code. MIT 6.172, lecture 9, says the same thing in its title: know what compilers can and cannot do.
+
+One loop, three machine codes.
+
+Take one small method, SumAreas. It receives an array of IShape, an interface with a method Area. It starts an accumulator s at zero, walks the array with a foreach loop, adds each shape's Area to s, and returns s.
+
+That one source line was compiled into three very different machine codes on the reference machine, the Intel Core i7-9750H under dot NET 10.0.1 on Windows x64. The frame walks them in a table with four columns: the variant, what the loop body does, the code size, and whether there is a call in the loop.
+
+Variant one: an array of IShape, with profile-guided optimisation off. The loop body makes an indirect call through a dispatch cell. The code is 72 bytes. There is a call for every element.
+
+Variant two: the same array of IShape, with profile-guided optimisation on. The loop body does a type test, then runs an inlined copy of Circle's Area method, with a fallback for anything that is not a Circle. The code is 124 bytes. There is a call only if the element is not a Circle.
+
+Variant three: an array of SealedCircle, a sealed class. The loop body does a load, two multiplies and an add. The code is 61 bytes. There is never a call.
+
+Same source line, three very different instruction streams. And notice the second variant: the bigger code is the faster one.
+
+By the end of this class you can read all three listings and predict which one the JIT will give you.
+
+A deeper look at the motivation: why the bigger code can be the faster code.
+
+The intuition most people bring is that fewer bytes of code means less work. That is true of the bytes the processor executes, not of the bytes the compiler emits. What matters is the dynamic path: the instructions executed per element of the array. The 124-byte version is bigger because it contains two paths, a fast inlined one and a slow fallback, but for an all-Circle array every element runs only the fast path, a guard and three floating-point instructions. The 72-byte version is smaller, but every element runs a call, a dispatch stub with its own type check, and the callee's prologue and epilogue.
+
+An illustration of the arithmetic, using the measured numbers that part ten presents, on the Intel Core i7-9750H under dot NET 10.0.1. The interface loop with profile-guided optimisation off took 71.77 microseconds for 10,000 elements, which is about 7.18 nanoseconds per element. With profile-guided optimisation on, the bigger code took 29.26 microseconds, about 2.93 nanoseconds per element. The sealed loop, 61 bytes and no call at all, took 22.82 microseconds with optimisation on, about 2.28 nanoseconds per element. So per element: the middle-sized code, 72 bytes, is the slowest; the biggest code, 124 bytes, is in the middle, close to the sealed one; and the smallest code, 61 bytes, is the fastest. Size and speed are simply not the same axis.
+
+A common confusion here is to think the JIT "chose badly" for the 72-byte version. It did not choose at all: with profile-guided optimisation off, it had no information about which types arrive, and an interface call was the only correct code it could emit. The difference between the three rows is a difference in what the compiler knew.
+
+A what-if variation. What if the array held a different implementing type in every slot, twenty of them in equal shares? The 124-byte strategy, one guard for the most common type, would rarely hit, and its advantage over the 72-byte code would mostly vanish. Part nine, worked example five, case f, classifies exactly this site as mostly indirect.
+
+Where this is used later. Class 04 reads the sealed loop's three floating-point instructions as a dependency chain and asks how fast the core can run it. Class 05 asks what the indirect call costs when the predictor cannot guess its target. Class 14 compares all of this with ahead-of-time compiled code, which has no run-time profile.
+
+Questions this class answers. The frame lists five.
+
+One. Why does sealed, or a struct type argument, sometimes make a loop several times faster, and sometimes do nothing?
+
+Two. A Stopwatch says method X is slow; the benchmark says it is fast. Which code did each one time?
+
+Three. Why is a five-line getter free in one place and a real call in another?
+
+Four. Where do the arguments live when the call happens, and what does a call cost beyond the call and return instructions?
+
+Five. What did the JIT do with the bounds check in my loop?
+
+The key idea of the frame: the question is never "is C sharp fast?" but "what did the JIT emit for this loop, and why?"
+
+Checklist for part three. You should be able to draw the pipeline from C sharp source to machine code and say which step does the optimising. You should be able to name the three machine codes of SumAreas, with their sizes, 72, 124 and 61 bytes, and say which one calls in every iteration, which one calls only for non-Circle elements, and which one never calls. And you should be able to explain why the larger code can be the faster one.
+
+Think-aloud checks for part three.
+
+Question one. Roslyn does almost no optimisation. Name two consequences for you as a performance engineer.
+
+Pause here and answer before you go on.
+
+First, reading the IL tells you almost nothing about cost, because the IL is close to your source; the cost is decided later, by the JIT. Second, the same IL becomes different machine code on different processors and in different phases of one run, because the JIT uses the actual CPU and, with profile-guided optimisation, the actual run-time behaviour. So the only place to look is the machine code the JIT emitted, in the tier that runs in steady state.
+
+Question two. A colleague says: "sealed made my loop several times faster, so sealing classes always helps". Using the three rows of the motivation table, what would you check before agreeing?
+
+Pause here and answer before you go on.
+
+Check the static type at the call site. The sealed row is fast because the array's element type is SealedCircle, so the JIT knows the target. If the loop iterates over an IShape array, sealing the classes stored in it changes nothing at that call site, because the JIT reasons about the static type there. That is the "sometimes do nothing" half of the first motivating question, and it is answered in part eight.
+
+Part four. Formal setup.
+
+This part covers nine frames: the machine state seen by a program; the x86-64 integer registers and their views; x86-64 and Arm64 side by side; operand forms; the two assembly syntaxes; the definition of a calling convention; the three conventions you will meet; the stack frame; and the vocabulary of IL, JIT, tiers, on-stack replacement and profile-guided optimisation.
+
+Definition: the machine state seen by a program. This is the instruction-set architecture view, CS APP section 3.2.1.
+
+An instruction-set architecture, an ISA, fixes the state a program can observe and the instructions that change it. That state has five parts.
+
+First, the program counter, called rip on x86-64: the address of the next instruction.
+
+Second, the integer register file: sixteen registers of 64 bits each.
+
+Third, the condition codes, also called flags. They are set by the last arithmetic or compare instruction, and read by jumps and by conditional moves.
+
+Fourth, the vector registers, xmm0 to xmm15. With AVX-512 they extend to ymm and zmm, numbered zmm0 to zmm31. They are used for all scalar float and double work too, not only for vectors.
+
+Fifth, memory: a byte-addressed array. The operating system and the hardware make it look this way, which is class 08.
+
+Caches, pipelines and register renaming are not part of the ISA. They are invisible to correctness and decisive for speed, which is the subject of classes 04 to 06.
+
+An extra example and the discussion of the ISA definition.
+
+An illustration, not from the book: watching the five parts of the state change. Take the first three instructions of the SumLen listing from part five, run on an array of three ints. Before the first instruction, the program counter points at it, and rcx holds the array's address. The first instruction, an exclusive or of eax with itself, writes zero into eax, sets the zero flag because the result is zero, and advances the program counter by the length of the instruction. The second loads the 4-byte Length from memory at rcx plus 8 into edx: memory is read, a register changes, the flags do not, because a move does not set flags. The third, a test of edx with itself, computes edx and edx without storing anything and sets the flags: the zero flag clears because 3 is not zero, the sign flag clears because 3 is not negative. Every step touched only the five parts of the definition: program counter, integer registers, flags, and memory, with the vector registers waiting for floating-point work.
+
+Why the definition leaves caches and pipelines out. The ISA is a contract about results, not about time. A processor with no cache and a processor with three levels of cache must give the same result for every program, so the cache cannot be part of what a program observes as state. The price of that clean contract is that the ISA says nothing about speed: two instruction sequences with identical results can differ by a factor of ten in time, and nothing in the ISA tells you which. That is why the course needs classes 04 to 06 after this one.
+
+A common confusion is to think the flags are "the result of the comparison". They are four separate bits, zero, sign, carry and overflow, and each conditional jump reads a different combination of them. The same compare serves both a signed and an unsigned jump; the jump, not the compare, decides how the bits are read. Part five works an example.
+
+A what-if variation. What if a processor had no flags at all? Then every conditional branch would have to compare and branch in one instruction, which is what RISC-V does. Arm64 keeps flags, but most of its arithmetic does not set them, as the next frame shows. The x86-64 choice, almost every arithmetic instruction sets flags, is what lets the JIT end a loop with a decrement and a conditional jump and no compare.
+
+The x86-64 integer registers and their views.
+
+The frame draws one 64-bit register, rax, as a long bar with bit 63 on the left and bit 0 on the right. Under it, the low half, bits 31 down to 0, is labelled eax, the 32-bit view. Under that, the low 16 bits are ax, and the lowest 8 bits are al.
+
+Then a table of the registers and their typical roles on Windows x64, walked row by row.
+
+rax, with its 32-bit view eax and its 16 and 8-bit views ax and al, holds the return value.
+
+rcx, rdx, r8 and r9, with 32-bit views ecx, edx, r8d and r9d, hold arguments one to four.
+
+rbx, rsi, rdi, rbp, and r12 to r15 are callee-saved.
+
+r10 and r11, with 32-bit views r10d and r11d, are scratch registers; r11 is also used for dispatch cells, which you will meet in part eight.
+
+rsp is the stack pointer.
+
+Two rules follow, from CS APP section 3.4. Writing a 32-bit view, for example moving a value into eax, zeroes the upper 32 bits of the full register. Writing an 8-bit or 16-bit view does not.
+
+That is why the JIT uses eax and edx for a C sharp int, and rax for a long and for pointers.
+
+Extra examples on register views and zero-extension.
+
+The first is from CS APP, third edition, the aside called comparing byte movement instructions, printed page 222. Register rax starts with the 8-byte value hex 00 11 22 33 44 55 66 77, and the low byte of rdx, called dl, holds hex AA. Then three different instructions each copy dl into the low byte of rax, starting each time from that same rax.
+
+A plain byte move, movb, writes only the lowest byte. The other seven are untouched, so rax becomes hex 00 11 22 33 44 55 66 AA.
+
+A sign-extending move, movsbq, copies the byte and fills the other seven bytes with copies of the byte's top bit. Hex A is the bit pattern one, zero, one, zero, so the top bit is one, and every higher byte becomes hex FF: rax becomes FF FF FF FF FF FF FF AA. As a signed number, that is the same value as the signed byte hex AA, which is minus 86.
+
+A zero-extending move, movzbq, fills the other seven bytes with zeros: rax becomes 00 00 00 00 00 00 00 AA, the unsigned value 170.
+
+So for 8-bit and 16-bit destinations you must choose the behaviour explicitly. For 32-bit destinations x86-64 has one fixed rule, the one the deck states: any write to a 32-bit view zeroes the upper 32 bits. An illustration, not from the book: if rax holds any value at all and the instruction moves minus 1 into eax, rax afterwards holds hex 00 00 00 00 FF FF FF FF, which is 4,294,967,295, not minus 1. That is correct for a C sharp uint and for a non-negative int, and it is exactly why the JIT must emit a sign-extending move, movsxd, before using a possibly negative int as a 64-bit index.
+
+A second worked example: CS APP, third edition, practice problem 3.4, printed page 223, with the solution in the book on pages 362 to 363. It asks for the pair of instructions that copies a value through two pointers with a cast. Take the row where the source is an unsigned char and the destination a long. The book's answer reads the byte with a zero-extending move into the 32-bit register eax, then stores all 8 bytes of rax. Why is that enough, when the destination is 8 bytes? Because the 32-bit write already zeroed the upper half of rax. The rule saves an instruction.
+
+A third: CS APP, third edition, practice problem 3.11, printed page 233, solution page 365. Compilers emit an exclusive or of a register with itself even when the source has no exclusive or. The book's answer: x exclusive-or x is zero for any x, so it sets the register to zero; the direct alternative, moving the constant zero, takes 7 bytes against 3; and the 32-bit forms are shorter still, 2 bytes for the exclusive or of ecx with itself and 5 for moving zero into ecx, both of which also clear the upper half. That is why SumLen begins with an exclusive or of eax with eax.
+
+Why the upper half is zeroed for 32-bit writes but not for 8 and 16-bit writes. The usual explanation is performance: if a 32-bit write left the upper bits alone, every such write would depend on the old value of the full register, and the processor would have to wait for it. Zeroing makes the write independent of the past. The 8 and 16-bit behaviour was inherited from older x86 and could not change.
+
+Where this is used later. Class 07 lays out struct fields of 1, 2 and 4 bytes, and reading such a field into a full register uses the extending moves you just heard. Class 10 meets the same idea for vector registers: writing a 128-bit xmm register with a VEX-encoded instruction zeroes the upper part of the ymm register.
+
+x86-64 and Arm64 side by side. The frame compares the two architectures in six rows.
+
+General registers. x86-64 has 16: rax, rbx, rcx, rdx, rsi, rdi, rbp, rsp, and r8 to r15. Arm64, also called AArch64, has 31: x0 to x30, where the w names are the low 32 bits.
+
+Stack and link. On x86-64, the stack pointer is rsp, and the return address is pushed on the stack by the call instruction. On Arm64, the stack pointer is sp, and the return address is kept in register x30, the link register, lr.
+
+Flags. On x86-64, rflags is set by most arithmetic and logic operations. On Arm64, the flags register nzcv is set only by instructions with an s suffix and by compare.
+
+Vector and floating point. x86-64 has xmm0 to xmm15, and zmm0 to zmm31 with AVX-512. Arm64 has v0 to v31, each 128 bits.
+
+Memory operands. On x86-64, arithmetic instructions can read memory directly. Arm64 is a load-store architecture: only loads and stores touch memory.
+
+Instruction length. x86-64 instructions are 1 to 15 bytes long. Arm64 instructions are a fixed 4 bytes.
+
+Dot NET runs on both, on Windows, Linux and macOS on Arm64. The concepts of this class carry over; the listings look different.
+
+All listings in this deck are x64 from the course machine. Learn to read one instruction set well, then the other is a table lookup.
+
+Definition: operand forms. This is CS APP section 3.4.1, figure 3.3.
+
+An operand is one of three things.
+
+An immediate, written Imm: a constant inside the instruction.
+
+A register, r a, whose value is written R of r a.
+
+Or a memory reference, with the general form Imm, then in parentheses r b, r i, s. That form denotes the memory contents at the address Imm plus R of r b plus R of r i times s, where s is one of 1, 2, 4 or 8.
+
+Missing parts count as zero, and a missing s counts as one. r b is called the base, r i the index, and s the scale.
+
+Two remarks. First, the scale is a two-bit field in the instruction encoding: only 1, 2, 4 and 8 exist. Two CS APP exercises forget this, and you will see the corrections in the worked examples.
+
+Second, this one form is exactly "base of the array, plus index times element size, plus offset". That is why indexing an array element is one operand.
+
+Extra examples on operand forms.
+
+The first is CS APP, third edition, practice problem 3.36, printed page 292, with the solution in the book on page 377. Given the C declarations of five arrays, an int array P of 5 elements, a short array Q of 2, an array R of 9 pointers, an array S of 10 pointers, and an array T of 2 pointers, fill in the element size, the total size and the address of element i. The book's answer: an int is 4 bytes, so P is 20 bytes in total and element i is at x P plus 4 i. A short is 2 bytes, so Q is 4 bytes and element i is at x Q plus 2 i. Every pointer is 8 bytes whatever it points to, so R is 72 bytes, S is 80, T is 16, and each element i is at the start plus 8 i. Every one of those addresses has the shape "base plus index times a scale of 2, 4 or 8", so each is one operand.
+
+The book's own table on page 293, for an int array E whose start is in rdx and index i in rcx, gives two more that show the displacement at work. The address of E of 2 is x E plus 8, computed with an lea of displacement 8 and base rdx. And the element at E plus i minus 3 is at x E plus 4 i minus 12: one load with displacement minus 12, base rdx, index rcx, scale 4. A constant offset in the index costs nothing; it folds into the displacement.
+
+A second example, an illustration, not from the book, using the memory and registers of practice problem 3.1 from part nine. With rax holding hex 100, rcx holding 1 and rdx holding 3, the operand with displacement 8, base rax, index rcx and scale 4 has address 8 plus hex 100 plus 4, which is hex 10C, where the value is hex 11. The operand with displacement minus 4, base rax, index rdx and scale 4 has address minus 4 plus hex 100 plus 12, which is hex 108, where the value is hex 13.
+
+Why the scale is limited. The encoding has two bits for it, and two bits name four values: 1, 2, 4 and 8. Those are exactly the sizes of the primitive types, byte, short, int and long or pointer or double, so the restriction costs nothing for ordinary arrays. It costs something for arrays of structs whose size is not a power of two: a 12-byte struct cannot be indexed with one scale, and the compiler must first compute 3 i and then scale by 4, the same trick as the correction to problem 3.37 in part nine.
+
+A common confusion is to read the general form as a memory read every time. In a move or an add, it is. In an lea, the same form is only arithmetic, and no memory is touched. The form describes an address; the instruction decides what to do with it.
+
+AT and T syntax, which CS APP uses, versus Intel syntax, which the JIT uses. The frame compares them in five rows.
+
+Operand order. AT and T writes the source first and the destination last. Intel writes the destination first and the source second.
+
+Registers. AT and T puts a per cent sign before the register name. Intel writes the bare name, rax.
+
+Immediates. AT and T puts a dollar sign before a constant. Intel writes the bare number.
+
+Memory. AT and T writes the displacement, then base, index and scale in parentheses, for example hex 10, then rcx, rdx and 4 in parentheses. Intel writes the same reference in square brackets as rcx plus 4 times rdx plus hex 10.
+
+Size. AT and T marks size with a suffix on the instruction: movq for 8 bytes, movl for 4, movw for 2, movb for 1. Intel writes a size word before the memory operand: qword, dword, word or byte pointer.
+
+The frame gives one instruction in both syntaxes. In AT and T it is an addl whose source is the memory word at hex 10 plus rcx plus 4 times rdx, and whose destination is eax. In Intel it is an add whose destination is eax and whose source is the dword at that same address. It is the same instruction: add the 4-byte value at that address into eax.
+
+The exercises from CS APP use AT and T syntax and the System V binary interface. The JIT listings use Intel syntax and the Windows binary interface. Translate deliberately: the order flips, and nothing else changes meaning.
+
+An extra example on translating the two syntaxes.
+
+The first is CS APP, third edition, practice problem 3.3, printed page 222, with the solution on page 362. Each of seven AT and T lines makes the assembler report an error, and the book explains each. Three of the explanations are worth keeping. A 32-bit register such as ebx cannot serve as an address register in 64-bit code. A move cannot have both its source and its destination in memory: x86-64 moves data from memory to memory only through a register. And the size suffix must match the register named: a movl, a 4-byte move, cannot name the 8-byte register rax.
+
+A common confusion is to read a CS APP subtraction backwards after switching syntax. In AT and T, subq with source rsi and destination rdi computes rdi minus rsi into rdi. In Intel, sub rdi, rsi means the same thing, destination first. Read the destination, then "minus" the source, in either syntax, and you will not go wrong.
+
+Definition: calling convention, also called the application binary interface, or ABI.
+
+A calling convention is the contract between caller and callee. It fixes four things.
+
+One. Where arguments are passed: which registers, then which stack slots.
+
+Two. Where the result is returned.
+
+Three. Which registers the callee must preserve, called callee-saved or non-volatile, and which it may destroy, called caller-saved or volatile.
+
+Four. Stack alignment, and any reserved stack area. On Windows that is a 32-byte shadow space. On System V it is a 128-byte red zone below the stack pointer.
+
+Separately compiled code, meaning your method, the runtime, and a native library, interoperates only because both sides obey the same contract.
+
+The sources for this frame are CS APP section 3.7; Agner Fog's manual optimizing assembly, section 4, ABI standards, table 4.1; and the Book of the Runtime document clr-abi.
+
+Discussion of the calling-convention definition: why each clause is needed.
+
+Remove any one of the four clauses and separately compiled code breaks. An illustration, not from the book, for each.
+
+Without clause one, where arguments go, the caller might put the first argument in rcx while the callee reads rdi. The callee computes with whatever rdi happened to hold. No error is reported; the result is simply wrong.
+
+Without clause two, where the result goes, the callee leaves its answer in rax and the caller reads rdx.
+
+Without clause three, who preserves which registers, consider a caller that keeps its loop counter in rbx and calls a library routine that uses rbx as scratch. When the call returns, the counter is garbage, and the loop runs a random number of times. The convention avoids this by splitting the registers in two sets. For a callee-saved register, the callee promises the value is unchanged at return, so if it wants to use the register it must save the old value first and restore it before returning. For a caller-saved register, the callee may destroy it, so a caller that needs the value after the call must save it itself, or keep it in a callee-saved register instead.
+
+Without clause four, stack alignment, some instructions that require 16-byte aligned memory, and some library code that assumes it, would fault or slow down at random depending on how deep the call chain is. Fog's calling-conventions manual, section 5, stack alignment, pages 9 to 10, states the 64-bit rule precisely: the stack must be aligned by 16 before any call instruction, so at the entry of a procedure the stack pointer is always 8 modulo 16, because the call just pushed an 8-byte return address. Part five checks this rule against two real listings.
+
+Why have two sets of registers at all, instead of making every register caller-saved or every register callee-saved? If all were callee-saved, a small leaf method could never use a register without paying a push and a pop. If all were caller-saved, every caller with live values would have to spill them around every call. The split lets short leaf methods use the caller-saved scratch registers for free, and lets callers keep long-lived values in callee-saved registers across many calls, paying the save once in the prologue.
+
+The three conventions you will meet. The frame compares Windows x64, System V x64, which is Linux and macOS, and Arm64, whose convention is called AAPCS64, in five rows.
+
+Integer arguments. Windows x64: rcx, rdx, r8, r9. System V: rdi, rsi, rdx, rcx, r8, r9. Arm64: x0 to x7.
+
+Floating-point arguments. Windows x64: xmm0 to xmm3. System V: xmm0 to xmm7. Arm64: v0 to v7.
+
+Return value. Windows x64 and System V: rax for integers, xmm0 for floating point. Arm64: x0 or v0.
+
+Callee-saved registers. Windows x64: rbx, rsi, rdi, rbp, r12 to r15, and xmm6 to xmm15. System V: rbx, rbp, and r12 to r15. Arm64: x19 to x28, plus the frame pointer and the link register.
+
+Extras. Windows x64 has the 32-byte shadow space. System V has the red zone. On Arm64 the link register holds the return address.
+
+The x64 rows come from Fog, optimizing assembly, table 4.1 and section 4.3.
+
+Note that Windows treats xmm6 to xmm15 as callee-saved. A method that needs many floating-point registers must save them in its prologue. You will see it in class 04's loop with sixteen accumulators.
+
+And note that Windows x64 counts positions, not types. A method F that takes an int a and then a double b puts a in ecx, the first integer slot, and b in xmm1, the second floating-point slot, because b is the second argument.
+
+An extra example on the three conventions: counting positions or counting types.
+
+An illustration, not from the book. A static method takes four arguments in the order int a, double b, int c, double d.
+
+On Windows x64, positions are counted regardless of type. Position one is integer, so a goes to ecx. Position two is floating point, so b goes to the second floating-point register, xmm1, and rdx is left unused. Position three, c, goes to r8d. Position four, d, goes to xmm3. Four positions, four registers, and four registers are never filled from both banks at once.
+
+On System V, integer and floating-point arguments are counted separately. a is the first integer, edi. b is the first floating-point argument, xmm0. c is the second integer, esi. d is the second floating-point argument, xmm1.
+
+On Arm64, also counted separately: a in w0, b in d0, the low half of v0, c in w1, d in d1.
+
+Fog's calling-conventions manual, section 7, pages 19 to 20, gives the consequence in numbers: 64-bit Windows can pass at most four parameters in registers in total, while 64-bit Linux, BSD and Mac can pass up to fourteen, six integer and eight floating point. A method with many small arguments therefore touches the stack sooner on Windows.
+
+The shadow space and the red zone, with their purposes. Fog's manual, page 19, says the 32 bytes of shadow space are reserved by the caller immediately after the return address, even for a method with no parameters, and are intended as a home for the four register parameters, which the callee may store there if it needs those registers for something else; the callee owns those bytes and may use them for anything. The red zone, page 20, is the 128 bytes below the stack pointer that a System V function may use for temporaries without moving the stack pointer, as long as it makes no calls and no pushes; it is not available on Windows.
+
+Where this is used later. Class 04's sixteen-accumulator loop runs out of caller-saved vector registers on Windows and must save xmm6 to xmm15 in its prologue. Class 14 meets native interop, where this contract is exactly what the runtime has to match when managed code calls a native library.
+
+Definition: the stack frame. CS APP section 3.7.1.
+
+The frame draws a stack, with higher addresses at the top and lower addresses at the bottom, and the stack pointer rsp pointing at the bottom. From top to bottom: the caller's frame; the stack arguments five, six, and so on; the shadow space, 32 bytes; the return address; the saved callee-saved registers; the locals and spills; and the outgoing shadow space, where rsp points.
+
+A procedure's frame is the stack region it owns between entry and return.
+
+The prologue pushes the callee-saved registers the method will use, and subtracts from rsp to make room. The epilogue undoes both, then returns.
+
+A leaf method, one that calls nothing, with few live values may need no frame at all.
+
+The JIT also records, for each instruction range, which stack slots and registers hold object references. This is called GC info, and it lets the garbage collector find those references and update them.
+
+An extra example on the stack frame: following the stack pointer through a call.
+
+An illustration, not from the book, using the CallInLoop method of part five. Suppose that just before CallInLoop's caller executes its call instruction, the stack pointer holds hex 7F00, a multiple of 16 as the rule requires. The call pushes the return address: the pointer drops by 8, to hex 7EF8. The prologue pushes three callee-saved registers, rdi, rsi and rbx, 24 bytes: the pointer reaches hex 7EE0. Then it subtracts 32 for the shadow space of its own call to Ext: hex 7EC0. That is again a multiple of 16, as it must be, because the next instruction of interest is a call.
+
+Check the alignment in general: 8 for the return address, plus 24 for three pushes, plus 32, is 64, a multiple of 16. If the method had pushed only two registers, the sum would be 56, and the compiler would have had to subtract 40 instead of 32, an odd multiple of 8, exactly as Fog's rule says. You can see that case in part seven: the UseGet listing subtracts 40 with no pushes at all, and 8 plus 40 is 48, a multiple of 16.
+
+Why a frame is "popped by moving the stack pointer". The epilogue adds 32 back and pops the three registers, restoring the caller's values, and the return instruction pops the return address. The bytes below the stack pointer still hold the old locals until the next call overwrites them. That is why reading an uninitialised local in C shows stale values, and why C sharp insists on definite assignment.
+
+The GC info, in one more sentence. Because the garbage collector may move objects, it must update every reference that points at a moved object, including references held in registers and stack slots of methods that are in the middle of running. The GC info is the JIT's map, per instruction range, of where those references are. It is invisible in the listing, but it is one reason the JIT is careful about which registers hold object references across a call.
+
+Definition: IL, JIT, tiers, OSR, PGO. Five terms.
+
+IL, Common Intermediate Language: a stack-machine bytecode stored in the assembly, plus metadata, which describes types and signatures.
+
+JIT: RyuJIT compiles one method to machine code the first time it is called. The sources are Richter, chapter 1, and Watson, chapter 3.
+
+Tier: which compilation of a method is running. Tier0 is fast to compile and barely optimised. Instrumented Tier0 is Tier0 plus counters. Tier1 is fully optimised. FullOpts means optimised without tiering, which is what you get with the environment variable DOTNET TieredCompilation set to zero.
+
+OSR, on-stack replacement: a method stuck in a long loop at Tier0 switches, in the middle of the loop, to optimised code.
+
+Dynamic PGO: profile-guided optimisation from data collected in this very process. It has been on by default since dot NET 8. It records the receiver types at call sites, and branch and block counts.
+
+Every JIT listing header names its tier. Reading the wrong tier is the most common mistake in this class.
+
+An extra example on the vocabulary: IL as a stack machine.
+
+An illustration, not from the book. In SumLen, the statement "add a of i into s" becomes IL that works on an evaluation stack, in this order: push the value of s; push the array reference a; push the index i; replace the top two with the element a of i, an operation that includes the bounds check; add the top two; store the top into s. Six stack operations for one line of C sharp. The deck's tier history in part six gives SumLen's IL size as 24 bytes for the whole method. Tier0 translates those stack operations almost one by one into loads and stores of stack slots, which is why its loop is long. Tier1 analyses them, keeps s, i and the element pointer in registers, and proves the check redundant.
+
+The five foundations of the tiering model are said at the end of part six, once the observed history has been heard.
+
+Checklist for part four. You should be able to list the five parts of the machine state an ISA exposes, and say why caches are not one of them. You should be able to name the 32-bit, 16-bit and 8-bit views of rax and say which write zeroes the upper half. You should be able to state the operand formula, Imm plus base plus index times scale, with the scale limited to 1, 2, 4 or 8. You should be able to translate between AT and T and Intel order. You should be able to recite the integer argument registers of Windows x64, System V and Arm64, the callee-saved sets, and the shadow space and red zone. You should be able to draw a stack frame from the caller's frame down to the stack pointer. And you should be able to define Tier0, instrumented Tier0, Tier1, FullOpts, on-stack replacement and Dynamic PGO.
+
+Think-aloud checks for part four.
+
+Question one. On Windows x64, a static method takes, in order, a double, an int and a long. Which registers hold them at entry?
+
+Pause here and answer before you go on.
+
+Windows counts positions. Position one is a double, so xmm0. Position two is an int, so the second integer register, edx, the 32-bit view of rdx. Position three is a long, so r8. rcx and xmm1 and xmm2 go unused. Under System V the answer would be xmm0, edi and rsi, because there the integer and floating-point arguments are counted separately.
+
+Question two. Why does the JIT use eax rather than al to hold a C sharp bool or byte result, even though the value fits in 8 bits?
+
+Pause here and answer before you go on.
+
+Because writing al leaves the upper 56 bits of rax as they were, which makes the new value depend on the old contents of the register and leaves garbage above it. Writing eax, for example with a zero-extending move from a byte, defines all 64 bits in one instruction, with no dependence on the past. That is the 32-bit zeroing rule, CS APP section 3.4, put to work.
+
+Question three. In the general memory operand, which part can be any 32-bit constant, and which part is restricted to four values? Give one array access that needs more than one instruction because of the restriction.
+
+Pause here and answer before you go on.
+
+The displacement can be any signed 32-bit constant; the scale is restricted to 1, 2, 4 or 8. An array of 12-byte structs needs more than one instruction: element i is at 12 i, and 12 is not a legal scale, so the compiler computes 3 i first, with an lea, and then uses scale 4. Practice problem 3.37 in part nine is the same situation with a short array and the index expression 6 i minus 5.

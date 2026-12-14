@@ -15,7 +15,7 @@ throughput-bound one, predicting each step's cycles per element (CPE) before mea
 - Operations: sum and product (two `[Params]` values or two classes). Size $N$ small enough to
   stay in L1 (e.g. 1,000 doubles) so memory is not the bottleneck.
 - Latency and throughput of `vaddsd`/`vmulsd` for your core from Fog's *instruction tables*
-  (not on disk; free at <https://www.agner.org/optimize/>).
+  (`Livros/instruction_tables.pdf`, version 2025-09-20; also free at <https://www.agner.org/optimize/>).
 
 ## Tasks
 
@@ -47,4 +47,4 @@ throughput-bound one, predicting each step's cycles per element (CPE) before mea
 ## Readings
 
 CS:APP 3e 4.4, 5.1-5.12; H&P 6e ch 3 and App. C; Stallings 8e ch 12, 14; Fog
-microarchitecture §2 and the chapter for your core; Fog optimizing_cpp §11.
+microarchitecture §2 and the chapter for your core; Fog optimizing_cpp §12; Bakhvalov 2e ch 3 and §9.1.

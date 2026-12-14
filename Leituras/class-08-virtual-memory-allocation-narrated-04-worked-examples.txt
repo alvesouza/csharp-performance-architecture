@@ -1,0 +1,163 @@
+Class 08, Virtual memory, allocators, and allocation-free C sharp, part 4 of 5: the eight worked examples. A narrated script for listening, one track of the full class narration.
+
+A word on vocabulary before we start. The translation lookaside buffer is abbreviated T L B; after this paragraph the narration says "the T L B". The virtual page number is V P N, the virtual page offset is V P O, the physical page number is P P N, the physical page offset is P P O, and a page table entry is a P T E. The large object heap is the L O H, the small object heap is the S O H, and the garbage collector is the G C. The book Computer Systems, A Programmer's Perspective, by Bryant and O'Hallaron, is called CS APP. Modern Operating Systems, by Tanenbaum and Bos, is called MOS.
+
+Part seven. Worked examples.
+
+There are eight worked examples. For the ones taken from books, you hear the source, the data, the method, the steps, the answer and the interpretation. Hexadecimal numbers are spoken digit by digit, prefixed with the word hex.
+
+Worked example 1. CS APP homework problems 9.11 and 9.13, which is question 3 of list L08.
+
+Source: CS APP third edition, chapter 9, homework problems 9.11 and 9.13, printed pages 912 to 915. The book gives no answer; the second edition's instructor's manual has the same problems.
+
+The setting is the small memory system of section 9.6.4. Memory is byte-addressable and accesses are one byte. Virtual addresses have 14 bits, physical addresses 12 bits, and the page size is 64 bytes. The T L B is four-way set associative with 16 entries, so it has 4 sets. The level-one data cache is physically addressed, direct mapped, with 4-byte lines and 16 sets.
+
+For the virtual address hex 0 2 7 c, which is problem 9.11, and the virtual address hex 0 0 4 0, which is problem 9.13, you must give the T L B entry, the physical address, the cache byte, and whether there is a T L B miss, a page fault and a cache miss.
+
+The entries of figure 9.20 that you need, in hex. T L B set 1 holds four entries: tag 0 3 with physical page 2 d, valid; tag 0 2, invalid; tag 0 4, invalid; tag 0 a, invalid. Page table entry 0 1 is invalid. Page table entry 0 9 is valid, with physical page 1 7. Cache set f has tag 1 4 and is invalid.
+
+The fields. The virtual page number is bits 13 down to 6; the virtual page offset is bits 5 down to 0. The T L B index is bits 1 and 0 of the virtual page number; the T L B tag is bits 7 down to 2 of it. On the physical side, the cache offset is bits 1 and 0, the cache index is bits 5 down to 2, and the cache tag is bits 11 down to 6.
+
+Problem 9.11, virtual address hex 0 2 7 c, in five steps.
+
+Step one. In binary the address is 00, 0010, 0111, 1100. The virtual page number is hex 0 9 and the virtual page offset is hex 3 c.
+
+Step two. The T L B index is 9 modulo 4, which is 1. The T L B tag is 9 shifted right by 2, which is hex 0 2. Set 1 does contain tag 0 2, but that entry is invalid. So this is a T L B miss.
+
+Step three. Page table entry 0 9 holds physical page hex 1 7 and is valid, so there is no page fault.
+
+Step four. The physical address is hex 1 7 times 64 plus hex 3 c, which is hex 5 f c.
+
+Step five. The cache offset is 0, the cache index is hex f, and the cache tag is hex 1 7. Set f is invalid, so this is a cache miss, and the byte is left as a dash.
+
+Problem 9.13, virtual address hex 0 0 4 0, in three steps.
+
+Step one. In binary the address is 00, 0000, 0100, 0000. The virtual page number is hex 0 1 and the offset is 0.
+
+Step two. The T L B index is 1 and the tag is 0. Set 1 has no tag 0 0, so this is a T L B miss.
+
+Step three. Page table entry 0 1 is invalid, so this is a page fault. The physical page is a dash and the rest of the answer stays blank.
+
+A method check: the same procedure reproduces the book's own example, where hex 0 3 d 4 translates to physical address hex 3 5 4 and the byte hex 3 6.
+
+The answer, read as a comparison of the two problems. For 9.11: virtual page number 0 9, T L B index 1, T L B tag 0 2; T L B hit, no; page fault, no; physical page 1 7; physical address 5 f c; cache offset 0, cache index f, cache tag 1 7; cache hit, no; byte, a dash. For 9.13: virtual page number 0 1, T L B index 1, T L B tag 0 0; T L B hit, no; page fault, yes; physical page, a dash; and the physical address and every cache field are blank.
+
+This agrees with the CS APP second edition instructor's solution manual for problems 9.11 and 9.13.
+
+The interpretation. A T L B entry with the right tag but a valid bit of zero is a miss; the page table, not the T L B, decides whether there is a fault. And the cache is indexed with physical address bits 5 to 2, which equal virtual address bits 5 to 2: the virtually indexed, physically tagged trick of part three, in miniature.
+
+Worked example 2. MOS fourth edition, problem 3.11, which is question 4 of list L08.
+
+Source: Tanenbaum and Bos, Modern Operating Systems, fourth edition, chapter 3, problem 11, printed page 255. In the third edition's manual it is problem 7.
+
+The program, described: an integer array X of N elements, and a step equal to some predefined constant M. A loop runs i from 0 while i is below N, increasing i by the step, and each iteration adds 1 to X of i.
+
+Part a: with a 4-kilobyte page size and a 64-entry T L B, what values of M and N cause a T L B miss for every execution of the inner loop? Part b: would the answer differ if the loop were repeated many times?
+
+The method. A 4-kilobyte page holds 1024 integers. Consecutive accesses are 4 M bytes apart. Count the distinct pages per pass and compare with the 64 entries, treating the T L B as idealised: fully associative with least-recently-used replacement.
+
+Step one, part a. Two accesses can share a page only if 4 M is less than 4096, that is, if M is less than 1024. With M of 1024 or more, every iteration touches a new page, so one pass misses on every access, whatever N is.
+
+Step two, part b. With repeated passes, if one pass touches the ceiling of N over M pages, and that number is at most 64, those pages stay in the T L B and later passes hit. Every access misses only if least-recently-used replacement always evicts the page needed next, and that happens when the ceiling of N over M is at least 65, which is equivalent to N greater than 64 M.
+
+Step three. With the smallest stride, M equal to 1024, you need N greater than 65,536 integers, that is, an array X larger than 64 times 4 kilobytes, which is 256 kilobytes, which is exactly the T L B reach.
+
+A manual correction. The third edition manual says M must be at least 4096. That is the page size in bytes; in integer elements, the minimum stride is 1024, although 4096 also works. The manual's part b, that X should exceed 256 kilobytes, agrees.
+
+The interpretation: the T L B is a cache with 4-kilobyte lines. The stride and working-set rules of class 06 apply unchanged.
+
+Worked example 3. Question 8 of list L08: T L B reach with large pages.
+
+Origin: an original exercise of list L08 on T L B reach, built from self-check question 1 of the rules file. It is not a book problem.
+
+A core has a 64-entry level-one data T L B and a 1,536-entry second-level T L B that holds 4-kibibyte and 2-mebibyte translations alike. The program works on a 4-gibibyte array of doubles.
+
+Step one, reach. Level one: 64 times 4 kibibytes, which is 256 kibibytes. Second level: 1536 times 4 kibibytes, which is 6 mebibytes. With 2-mebibyte pages: 1536 times 2 mebibytes, which is 3 gibibytes.
+
+Step two, streaming once. 4 gibibytes divided by 4 kibibytes is 1,048,576 pages, against 2048 pages with large pages. So there is one second-level T L B miss per 4096 divided by 8, which is 512 doubles, against one per 262,144 doubles.
+
+Step three, uniform random reads. The hit probability is approximately the reach divided by the data size: 6 mebibytes over 4 gibibytes, about 0.15 per cent, against 3 over 4, which is 75 per cent.
+
+Step four, 4 mebibytes of data in a 12-mebibyte level-three cache. That exceeds the 256-kibibyte level-one T L B reach, so random accesses still walk. But the page table entries are cached data, so the walk costs a few cache hits, not four DRAM reads.
+
+The interpretation: large pages matter for big random-access data such as hash tables and graphs, and the dot net garbage collector can use them through the GCLargePages setting, which is class 09.
+
+Worked example 4. MOS fourth edition, problem 3.16, which is question 5 of list L08.
+
+Source: MOS fourth edition, chapter 3, problem 16, printed page 255; no answer is available on disk.
+
+The data. A T L B of 1024 entries that answers in 1 clock cycle, 1 nanosecond. A page table entry is found in 100 nanoseconds. The average page replacement time is 6 milliseconds. 99 per cent of references are handled by the T L B, and 0.01 per cent lead to a page fault. What is the effective address-translation time?
+
+The method: proposition three, with t T L B equal to 1, t walk equal to 100, and t fault equal to 6 times ten to the six nanoseconds; h equal to 0.99 and f equal to ten to the minus four.
+
+The computation, case by case. The hit case: 0.99 times 1. The resident-miss case: 0.0099 times 1 plus 100. The fault case: 0.0001 times 1 plus 100 plus 6 million. That is 0.99, plus 0.9999, plus 600.0101, which is approximately 602 nanoseconds.
+
+If you charge each case only its own cost, you get 0.99 plus 0.99 plus 600, which is 601.98 nanoseconds: the same to three digits.
+
+The interpretation: one fault in ten thousand references costs 300 times as much as all the T L B hits together. Reserved but untouched memory is harmless; touched memory that must be paged in from disk is not.
+
+Worked example 5. CS APP homework problem 9.15, which is question 6 of list L08: block sizes and headers.
+
+Source: CS APP third edition, chapter 9, homework problem 9.15, printed page 915; no answer in the book.
+
+An implicit free list with double-word alignment and the block format of figure 9.35: a 4-byte header with the size in bits 31 to 3 and the allocated bit in bit 0. Sizes are rounded up to a multiple of 8. What are the block size and the header for malloc of 4, malloc of 7, malloc of 19 and malloc of 22?
+
+The method: the block size is the ceiling of the request plus 4, divided by 8, times 8; the header is the size with the low bit set to 1.
+
+Four plus 4 is 8, which stays 8. Seven plus 4 is 11, which rounds to 16. Nineteen plus 4 is 23, which rounds to 24. Twenty-two plus 4 is 26, which rounds to 32.
+
+The answer, request by request. Malloc of 4: block 8, header hex 9. Malloc of 7: block 16, header hex 1 1. Malloc of 19: block 24, header hex 1 9. Malloc of 22: block 32, header hex 2 1.
+
+The interpretation: internal fragmentation is 4 plus 9 plus 5 plus 10, which is 28 of 80 bytes. The dot net equivalent is the 24-byte minimum and the 8-byte rounding: a new byte array of length 1 is 32 bytes.
+
+Worked example 6. CS APP homework problem 9.16, which is question 7 of list L08: the minimum block size.
+
+Source: CS APP third edition, chapter 9, homework problem 9.16, printed page 915. An explicit free list with 4-byte predecessor and successor pointers in each free block; zero-size payloads are not allowed; headers and footers are 4-byte words. Find the minimum block size for single-word and double-word alignment, with and without footers in allocated blocks. Free blocks always have a header and a footer.
+
+Step one. Any block may become free, and a free block needs header 4, plus predecessor 4, plus successor 4, plus footer 4, which is 16 bytes. The pointers reuse the free block's payload area.
+
+Step two. The smallest allocated block, with a payload of at least 1 byte. Single-word alignment with header and footer: 4 plus 4 plus 1 rounds to 12. Single-word alignment with header only: 8. Double-word alignment with header and footer: 16. Double-word alignment with header only: 8.
+
+Step three. The minimum is the maximum of the allocated minimum and 16, rounded to the alignment. That gives 16 bytes in all four rows.
+
+A manual correction. The second edition manual lists 20 and 24 bytes for the rows with header and footer. That would follow only if the predecessor and successor pointers coexisted with a payload, but a free block has no payload, as CS APP figure 9.48 shows.
+
+Worked example 7. Question 11 of list L08: predict the parser's bytes.
+
+Origin: an original exercise of list L08, here applied to the log line of motivation three.
+
+The line from motivation three is split on commas. The method uses the size rules: a string array of 5 elements is 24 plus 5 times 8, which is 64 bytes; a string of n characters is r8 of 22 plus 2 n.
+
+The fields, one by one. The timestamp has 20 characters: 64 bytes. GET has 3 characters: 32 bytes. The items path has 10 characters: 48 bytes. The status 200 has 3 characters: 32 bytes. The count 1532 has 4 characters: 32 bytes.
+
+The total per line is 64 for the array, plus 64, plus 32, plus 48, plus 32, plus 32, which is 272 bytes. The integer and long parse calls allocate nothing.
+
+The second line of the test, with POST, 201 and 88, also gives 272 bytes.
+
+Measured: 544 bytes per call over the two lines, exactly the prediction.
+
+List L08 question 11 does the same for the input "space 12, space minus 7, 300 space, 4, two spaces 5", with Trim: 336 bytes predicted, and 336 measured.
+
+Worked example 7, continued: the span version.
+
+The routine is called TotalBytesSpan. It takes the array of lines. The order of operations: set the total to zero; stackalloc a span of 6 ranges, once, outside the loop. Then for each line: view it as a read-only span of characters; split it on commas into the range buffer, and skip the line if fewer than 5 fields were found; parse the field at the fourth range as an integer, and if it equals 200, parse the field at the fifth range as a long and add it to the total. Return the total.
+
+The facts. The memory extensions Split method, available since dot net 8, writes the field ranges into a stack buffer; the fields themselves are never copied. Span overloads of the parse methods parse in place. Measured: 0 bytes per call, with the same result, 1532. Dot net 9 and later also offer an enumerator form, a foreach over the ranges of a split. And the input strings still exist; the lab removes them too, by parsing UTF-8 bytes from a pooled buffer.
+
+Same algorithm, same branches: only the memory traffic changed. So the time difference measures allocation plus garbage collection.
+
+Worked example 8. Question 10 of list L08: the ArrayPool length bug.
+
+Origin: an original exercise of list L08, built from self-check question 5 of the rules file.
+
+The sequence. Rent 1000 bytes from the shared pool and fill the whole array with hex f f, standing for a previous renter that leaves data behind. Return it. Rent 1000 bytes again. Write the value 1 into exactly the first 1000 bytes. Then sum every byte of the array with a foreach over the whole array.
+
+The steps. The buckets are powers of two, so the array length is 1024. The same thread gets the same array back. So the sum reads 1000 ones plus 24 stale bytes of value 255: 1000 plus 24 times 255, which is 7120, not 1000.
+
+The fix: sum over the span from 0 to 1000 only, and keep rent, use and return in a try and finally.
+
+Measured: renting 1000 gave length 1024, the same array came back, which printed True, and the sums were 7120 for the buggy loop and 1000 for the fixed one.
+
+The same family of bugs, all silent: returning twice, using after return, and assuming a rented array is zeroed.
+
+Checklist for part seven. You should be able to translate an address in the CS APP small memory system and tell a T L B miss from a page fault. You should be able to find the stride and size at which a loop misses the T L B on every access. You should be able to compute reach and miss rates with large pages. You should be able to compute the effective translation time and see that faults dominate. You should be able to compute block sizes, headers and minimum block sizes. You should be able to predict a parser's bytes to the byte. You should be able to explain the 7120.

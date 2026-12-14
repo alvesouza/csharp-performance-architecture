@@ -1,227 +1,1025 @@
-Class 12. Lock-free synchronization and concurrent data structures. A narrated script for listening.
+Class 12. Lock-Free Synchronization and Concurrent Data Structures. A narrated script for listening.
 
 How to listen.
 
-This is the listening version of class 12 of the course on efficient C sharp and dot net through computer architecture. It carries the content of the slides and the unit rules file. Formulas are spoken in words. Code is never read aloud: you hear what each routine takes, what it does step by step, and the trap that breaks it. Instruction names such as lock cmpxchg are said as names only.
+This is the listening version of class 12 of the course High-Performance C sharp through Computer Architecture. It carries every frame of the rebuilt slide deck for class 12, plus the unit rules file for lock-free synchronization. It is not a summary. Every definition, every proof step, every worked example and every measured number from the deck is here, re-voiced for the ear.
 
-There are seven teaching parts: progress guarantees; compare-and-swap and the retry loop; the Treiber stack; ABA, version tags and contention; the library's concurrent collections; the single-producer single-consumer ring buffer; and testing, with the lab. Then come pitfalls, a spoken formula sheet, the implementation patterns, the reading route, a self-test with pauses, a glossary, and the whole topic in five lines.
+Formulas are spoken in words, the way you would dictate them to someone writing on a board. Code and machine code are never read aloud. Instead you hear the routine's name, its inputs, the steps in the order they run, and the one trap that breaks it. Instruction names such as lock cmpxchg are said as names only.
 
-The course rule: a lock-free structure is kept only if a stress test passes and a benchmark against the library's structure, on your machine, shows a gain.
+Measured numbers always come with their machine. The course machine is an Intel Core i7-9750H laptop running Windows 11 and dot net 10, specifically dot net 10.0.1, in Release builds. When you hear a number, you also hear that it was measured there, and it is one machine: re-run before quoting it.
 
-Part one. Where this sits, and progress guarantees.
+The class has eleven teaching parts. Part one: where this sits, the learning goals, and three motivations. Part two: the formal setup, meaning histories, linearizability, progress conditions, compare-and-swap, load-linked and store-conditional, the ABA problem, and producer and consumer contracts. Part three: compare-and-swap retry loops and their guarantees. Part four: the Treiber stack. Part five: ABA and version tags. Part six: contention, backoff and spin-waiting. Part seven: inside the base class library's concurrent queue, concurrent dictionary and channels. Part eight: the single-producer single-consumer ring, with its design, its proofs, its code and its machine code. Part nine: seven worked examples from list L12. Part ten: the empirical side, meaning stress tests, BenchmarkDotNet and contention profiling. Part eleven: in-class exercises and the lab brief.
 
-Class 11 covered coherence, false sharing, acquire and release, and atomics. This class builds data structures directly on compare-and-swap: progress guarantees, the ABA problem, contention, and the library's concurrent collections. Class 13 turns to the operating system, input and output, and async.
+Then come the support parts: pitfalls, a spoken formula sheet, the implementation routines described, the reading route, a self-test with pauses, a glossary, and the whole topic in five lines.
 
-Model courses: MIT 6.172 lecture 16, Nondeterministic Parallel Programming, and lecture 17, Synchronization Without Locks; the Cornell CS 3410 assignment, Concurrent Hash Table; and Carnegie Mellon 15-213 lecture 23, Synchronization: Advanced. The theory book is Herlihy, Shavit and co-authors, The Art of Multiprocessor Programming, a missing book for this course.
+In the in-class exercises and the worked examples you will hear a question, then the words "Pause here and answer before going on." Stop the player at that point. The answer follows.
 
-By the end you can define blocking, obstruction-free, lock-free and wait-free progress, and what linearizability means; write a correct compare-exchange retry loop; implement a Treiber stack and explain why the garbage collector prevents most ABA bugs in C sharp, and when it does not; reduce contention with backoff and by removing sharing; explain how the concurrent queue, the concurrent dictionary and channels are built and what they cost; and build and stress-test a single-producer single-consumer ring buffer with only volatile reads and writes.
+One course rule frames everything in this class. A hand-made lock-free structure is kept only if a stress test passes and a benchmark against the library's structure, on your own machine, shows a gain.
 
-Why not just lock? A lock holder that is preempted, page-faults or stalls blocks every waiter: convoys and priority inversion.
+Part one. Where this sits, the learning goals, and three motivations.
 
-Four progress guarantees, from weakest to strongest. Blocking: a thread may wait forever, because a thread holding a lock can stop everyone. Obstruction-free: a thread running alone finishes. Lock-free: some thread always completes in a finite number of steps, whatever the scheduler does — progress is system-wide, and individual threads may starve. Wait-free: every thread completes in a bounded number of its own steps.
+This part covers the opening frames of the deck: the agenda, where the class sits in the course, the model-course mapping, the learning goals, and three motivating measurements.
 
-Linearizability: each operation appears to take effect atomically at one instant between its invocation and its response. That instant is the linearization point, usually the successful compare-and-swap.
+Where this sits. The previous class, class 11, covered cache coherence, false sharing, the padded long structure, acquire and release ordering, atomics and fences. This class builds data structures directly on compare-and-swap and on acquire and release. It covers progress guarantees, linearizability, the ABA problem, contention, the base class library's concurrent collections, and a single-producer single-consumer ring. The next class, class 13, turns to the operating system, input and output, and async: what happens when the thread waits instead of computing.
 
-Lock-free is a progress property, not a speed guarantee. Contended retry loops can be slower than a good lock. The key idea: choose lock-free when a stalled thread must not stall the others, or when a measured lock is the bottleneck — not by default.
+The model-course mapping. MIT 6.172, lecture 16, Nondeterministic Parallel Programming, and lecture 17, Synchronization Without Locks. The Cornell CS 3410 assignment Concurrent Hash Table. Carnegie Mellon 15-213, lecture 23, Synchronization: Advanced. For theory, Herlihy, Shavit and co-authors, The Art of Multiprocessor Programming, second edition, 2021, chapters 3, 5, 7 and 10.
 
-Checklist for part one. Define the four guarantees in order of strength. Define linearizability and the linearization point.
+The learning goals. By the end of this class you can do six things. First, define linearizability and the four progress conditions, and classify an algorithm with a proof. Second, write a correct Interlocked compare-exchange retry loop and name its linearization point. Third, implement a Treiber stack, explain why the garbage collector removes classic ABA and when ABA returns, and fix it with a version tag. Fourth, reduce contention with backoff, sharding and caching, and choose a waiting policy that does not sleep by accident. Fifth, explain how the concurrent queue, the concurrent dictionary and channels are built and what they cost. Sixth, build, prove and stress-test a single-producer single-consumer ring with only volatile reads and writes.
 
-Part two. Compare-and-swap, and the retry loop.
+Motivation one. A lock is only as fast as its slowest holder.
 
-Compare-and-swap, CAS, takes a location, an expected value and a new value. As one indivisible step: read the old value at the location; if the old value equals the expected one, store the new value; return the old value.
+Picture three threads on a time line. Thread one takes the lock. Then thread one is preempted, or takes a page fault, while it still holds the lock. For that whole stretch, thread two waits, and thread three waits. Only when thread one is scheduled again and releases the lock can thread two run its critical section, and then thread three.
 
-In C sharp, the interlocked compare-exchange method takes a reference to the location, the new value, and the comparand, and returns the original value. Success means the returned value equals the comparand. On x64 it is lock cmpxchg. On Arm64 it is the LSE cas instruction, casal, where the CPU has it, or a load-linked, store-conditional pair, ldaxr and stlxr, which fails if anyone touched the line. In dot net it is a full fence. It works on int, long, float, double, native int, and object references — by reference identity, not by equals. The other interlocked operations — add, increment, exchange, and, or — are full fences too.
+With a lock, nobody progresses while the holder is descheduled. That produces convoys and priority inversion, which list L12 question 5 explores. A lock-free structure guarantees that some thread finishes, whatever the scheduler does to the others. The price is harder reasoning, contention on one cache line, and subtle bugs such as ABA and missing barriers.
 
-The pitfall: CAS compares bits or references, not logical equality. Two different objects that are equal by the equals method do not match.
+Motivation two. The waiting policy is part of the algorithm.
 
-The retry loop has four boxes: read current, compute new, CAS; on success, done; on failure, back to read.
+The setup: one producer, one consumer, 2 times 10 to the 7 long integers, that is twenty million, pushed through a ring of 1024 slots. This is the stress loop of list L12 question 10. Only the code that runs when the ring is full or empty differs between the three runs.
 
-The worked routine is an atomic maximum: make target the maximum of target and value. Read the current value of target with a volatile read. While value is greater than current: compare-exchange target with value, expecting current, and call the result seen. If seen equals current, the value was installed — that is the linearization point — and return. Otherwise someone else won the race; set current to seen and retry. If the loop exits, target was already at least value.
+Here are the three waiting policies, with wall time over three runs and the ratio of CPU time to wall time, measured on the i7-9750H under Windows 11 and dot net 10.0.1, in Release.
 
-Two rules. The compute step must be pure, because it may run many times; allocations, logging, or input and output inside it repeat on every failed attempt. And reuse the value CAS returned instead of re-reading: one less load of a contended line, and no risk of checking one value and acting on another.
+First policy: call the spin-wait structure's spin-once method, and reset the spin-wait after each success. Wall times: 118,123 milliseconds, 80,657 milliseconds, and 98,458 milliseconds. That is roughly 80 to 118 seconds. CPU time over wall time: 0.01.
 
-Checklist for part two. State what compare-exchange returns and how to tell success from failure. Recite the four boxes of the loop. State the two rules.
+Second policy: spin-once with the sleep-one threshold set to minus one, which disables the sleeping phase. Wall times: 529, 496 and 440 milliseconds. CPU over wall: 1.9 to 2.0.
 
-Part three. The Treiber stack.
+Third policy: Thread spin-wait with an argument of one. Wall times: 509, 504 and 487 milliseconds. CPU over wall: 2.0.
 
-The stack holds one field, head, a reference to the top node. Each node holds a read-only value and a next reference.
+So the first policy is about 200 times slower, with the CPU 99 per cent idle. Both threads end up in the spin-wait structure's Thread sleep of one millisecond phase, about 5 milliseconds per lap of the ring. The data structure is correct in all three runs: every sequence number was checked. Its performance was decided by one line. The details come back in the empirical side, part ten.
 
-Push takes a value. Allocate a new node holding it, and a spin-wait helper. Loop: read head with a volatile read; set the node's next to that head; compare-exchange head with the node, expecting that head. If the result equals the head you read, return. Otherwise spin once and retry.
+Motivation three. A hand-made queue is not automatically faster.
 
-Try-pop. Loop: read head with a volatile read. If it is null, the stack is empty: return false. Otherwise compare-exchange head with head's next, expecting head. If it succeeded, output head's value and return true. Otherwise spin once and retry.
+Same producer and consumer harness, twenty million items, capacity 1024, pure spinning, median of three rounds, measured with a stopwatch on the i7-9750H under dot net 10.0.1. Five structures, each with median milliseconds and millions of items per second.
 
-The linearization point of both push and pop is the successful CAS: each operation appears to take effect at that instant. The stack is lock-free, not wait-free: some thread's CAS always succeeds, but a particular thread can keep losing.
+The single-producer single-consumer ring with padded long indices, value at offset 64: 974 milliseconds, 20.5 million items per second.
 
-Checklist for part three. Describe push and pop. Name their linearization points. Classify the stack.
+The same ring with unpadded indices: 775 milliseconds, 25.8 million items per second.
 
-Part four. ABA, version tags, and contention.
+The library's concurrent queue of long: 468 milliseconds, 42.7 million items per second.
 
-The ABA problem, on a timeline. Thread 1 reads head equals A and A's next equals B, then is preempted. Thread 2 pops A, pops B, and pushes A again, a reused node. Thread 1 resumes and its CAS, from A to B, succeeds. Now head is B, but B was popped: the stack is corrupted.
+The ring with offset 64 plus a cached copy of the other side's index: 435 milliseconds, 46.0 million items per second.
 
-CAS checks "same value", not "nothing happened". A value that went from A to B and back to A fools it.
+The bounded channel of long, used through try-write and try-read: 2790 milliseconds, 7.2 million items per second.
 
-In C sharp with fresh nodes, ABA cannot happen. Thread 1 still holds a reference to A, so the garbage collector cannot free A and recycle its address for a new node. A Treiber stack that allocates a new node per push has no ABA.
+The textbook ring loses to the library queue by a factor of 2. Padding alone does not fix it. One more idea, caching, does. This class explains why, and how to find such ideas by reasoning about cache lines. A warning comes with the numbers: they are noisy. The concurrent queue alone measured 742, 468 and 455 milliseconds across its three rounds. One machine; re-run before quoting.
 
-ABA returns when you pool and reuse nodes, or when nodes are indices into an array — struct-of-arrays queues, free lists — or packed integers. The fix is a version tag: pack an index and a counter into one long and CAS the pair, with the counter changing on every update. Or do not recycle.
+Checklist for part one. You should be able to say why a preempted lock holder stalls every waiter. You should be able to state the three waiting-policy results and why the first one was about 200 times slower. You should be able to list the five queue results and say which single idea put the ring ahead.
 
-The version-tag pop, step by step. The head long holds a version in its upper 32 bits and an index in its lower 32 bits. Read the old head with a volatile read. Take the index from the low 32 bits. Build the next head: the old version plus one, shifted back into the upper 32 bits, combined with the next index of the node at that index, from a next array. Compare-exchange head with the next value, expecting old. If it returns old, the index was popped. Because the version changed, a head that went A, B, A in between now carries a different version and the CAS fails.
+Part two. The formal setup.
 
-Contention. With k threads CASing one line, at most one wins per round; the others retry and keep pulling the line, as class 11 showed. All of them serialize on that cache line, and failed attempts waste work. Throughput can drop as threads are added.
+This part covers the definitions and the first proposition: objects, operations and histories; linearizability; progress conditions and their hierarchy; compare-and-swap and its machine code; load-linked and store-conditional; the ABA problem; and producer and consumer contracts.
 
-The remedies. Spin-wait's spin-once: an escalating pause that spins, then yields to the scheduler, then sleeps. Exponential backoff with jitter. And remove the hot spot: per-core or per-thread structures merged on read, which is sharding or striping; batching; combining; and elimination, which matches a push with a pop without touching the shared head. Spinning without a spin-wait burns the core the other thread needs, especially with SMT or few cores.
+Definition one. Objects, operations, histories.
 
-Checklist for part four. Construct the ABA interleaving. Explain why fresh nodes in C sharp are immune and pooled or index-based nodes are not. Describe the version-tag fix. Explain why adding threads can reduce a CAS counter's throughput, and name the remedies.
+A concurrent object, such as a stack, a queue or a counter, has a sequential specification: what each operation returns when operations run one at a time.
 
-Part five. The library's concurrent collections.
+An operation call has an invocation event and a response event. Between them, the call is pending.
 
-Five point one. Inside the concurrent queue.
+A history is the sequence of invocation and response events of all threads.
 
-Picture two ring arrays linked by an arrow: segment 1, and segment 2, which is larger. Under each slot sits a sequence number. Below, the head index, then padding, then the tail index.
+Operation A precedes operation B if A's response comes before B's invocation. Otherwise the two overlap.
 
-The concurrent queue is a linked list of bounded ring segments. Each slot carries a sequence number that tells producers and consumers whether the slot is free, filled, or in use — a design in the style of a bounded multi-producer multi-consumer queue. Enqueue: CAS to claim the tail index, write the item, then publish by updating the slot's sequence number. Dequeue mirrors it on the head. Head and tail sit on separate cache lines, padded as in class 11. Moving to a new, larger segment when one fills is the rare slow path. It is multi-producer multi-consumer, lock-free in the common case, with no allocation per item once segments exist.
+The deck draws an example on a time line. Thread one runs push of 1. Thread two runs push of 2, starting before thread one's push has responded, so the two pushes overlap. Later, thread one runs try-pop, which starts after both pushes have responded, so both pushes precede it. The question: which values may that try-pop return?
 
-Five point two. The concurrent dictionary.
+Definition two. Linearizability.
 
-Reads, try-get-value, take no lock. Writes take one of several striped locks, each guarding a subset of buckets, chosen by hash. Count, to-array, and resizing take all the locks, so keep them off hot paths. Get-or-add with a factory may run the factory more than once under a race; only one result is stored. To make an expensive factory run once, store a lazy wrapper as the value, so that only the stored wrapper's factory runs.
+A history is linearizable if each operation can be assigned a single instant, its linearization point, lying between its invocation and its response, such that the operations, ordered by these instants, form a legal sequential history of the object.
 
-The concurrent bag keeps per-thread lists and is good when the same thread produces and consumes.
+Five consequences follow. First, if A precedes B in real time, A is ordered before B. Second, overlapping operations may be ordered either way. Third, in the example, try-pop may return 2, if the order is push 1 then push 2, or it may return 1, if the order is push 2 then push 1. It may never return empty. Fourth, in compare-and-swap based structures, the linearization point is usually the successful compare-and-swap; for a read-only outcome, it is the read that decided it. Fifth, linearizability composes: a program built from linearizable objects can be reasoned about object by object.
 
-Five point three. Channels.
+The sources are the rules file, section Progress guarantees, and Herlihy, Shavit and co-authors, second edition, chapter 3.
 
-The System Threading Channels library provides async producer-consumer queues: readers and writers await instead of blocking threads or spinning. A bounded channel gives backpressure: with the full mode set to wait, a writer waits when the channel is full. The single-reader and single-writer options let the library pick a cheaper implementation. Channels are the right default between pipeline stages, as class 13 shows. A concurrent queue with polling is the wrong tool where a channel with await gives backpressure and no busy wait.
+Definition three. Progress conditions.
 
-The rules file's example: create a bounded int channel of capacity 1,024, single reader, single writer, full mode wait. Start a consumer task that loops asynchronously over all items read, keeping an expected counter, and throws an invalid-operation exception if an item is out of order. The producer awaits a write of each number from zero to one million minus one, then completes the writer, then awaits the consumer.
+Assume the scheduler may stop any thread at any point, for any length of time. Four conditions, from weakest to strongest.
 
-The key idea: the library types are tuned and tested on x64 and Arm64. Build your own only for a narrower contract, such as single producer and single consumer, that they cannot exploit — and prove the gain.
+Blocking: a stopped thread can prevent all others from completing, because it holds a lock.
 
-Checklist for part five. Describe the queue's segments and sequence numbers. Name the dictionary operations that take all locks. Explain why get-or-add can run the factory twice. Say when to prefer a channel, and what the wait mode gives.
+Obstruction-free: a thread that runs alone, with the others paused, completes in a finite number of its own steps.
 
-Part six. The single-producer single-consumer ring buffer.
+Lock-free: whenever threads take steps, some operation completes in a finite number of steps. That is system-wide progress; one thread may starve.
 
-Picture a ring of eight slots, numbered 0 to 7. Slots 3, 4 and 5 hold items. The head arrow points at slot 3, the next read. The tail arrow points at slot 6, the next write.
+Wait-free: every operation completes in a bounded number of its own steps. That is per-thread progress.
 
-The design. Capacity C is 2 to the k. The slot of index i is i masked with C minus 1, a bitwise and, which replaces the modulo. Head and tail are 64-bit counters that only grow, so there is no wrap-around ambiguity; they never wrap in practice. The ring is empty when head equals tail, and full when tail minus head equals C. Only the producer writes tail; only the consumer writes head. No variable has two writers, so no CAS is needed. Release on publish, acquire on observe, as in class 11. Head and tail are padded apart.
+Picture them as a ladder, strongest at the top. Wait-free: every thread finishes. Lock-free: someone finishes. Obstruction-free: alone, it finishes. Blocking: it may wait forever.
 
-The state. The class holds a read-only buffer array, a read-only mask, and two padded longs, head and tail — the 128-byte struct from class 11, with the value at offset 64 on the slide or offset zero in the rules file. The constructor takes a capacity; if it is not a power of two, it throws an argument exception; otherwise it allocates the buffer and sets the mask to capacity minus one.
+Proposition one. The hierarchy.
 
-The producer side, try-enqueue. Read its own tail with a plain read, since nobody else writes it. Read head with a volatile read, an acquire. If tail minus head equals the buffer length, the ring is full: return false. Otherwise write the item into the slot at tail masked. Then volatile-write tail plus one: a release, so the slot write above is visible before the new tail. Return true.
+The claim: wait-free implies lock-free, and lock-free implies obstruction-free. And any algorithm in which a thread holds a lock while it can be descheduled is not obstruction-free. The proof has four steps.
 
-The consumer side, try-dequeue. Read its own head with a plain read. Read tail with a volatile read, an acquire. If they are equal, the ring is empty: output the default and return false. Otherwise read the item from the slot at head masked. Clear that slot to the default — the rules file does this only if the element type is a reference or contains references. Then volatile-write head plus one: a release, so the slot is free again. Return true.
+Step one. Wait-free means every operation finishes in a bounded number of steps. So while any thread runs, some operation finishes. That is lock-free.
 
-Why it is correct. Publish: the producer writes the slot, then release-writes tail; a consumer that acquire-reads the new tail is guaranteed to see the slot's contents. Free: the consumer reads and clears the slot, then release-writes head; a producer that acquire-reads it can safely overwrite the slot. Each thread reads its own index with a plain read. Each side reads the other side's index with acquire and publishes its own with release.
+Step two. Take a lock-free algorithm with only one thread running. The "some operation" that must finish can only be that thread's own operation. That is obstruction-free.
 
-Why it is fast. No atomics: on x64 a release store and an acquire load are ordinary mov instructions, and the JIT only must not reorder them. On Arm64 they become stlr and ldar. No false sharing of the two indices. No method allocates: zero bytes per operation once the ring exists. It is wait-free for both sides. A further step for the lab: cache the other side's index in a private field, and re-read the shared one only when the cached value says full or empty — fewer cross-core reads.
+Step three. Take a lock. Stop the holder inside the critical section. A thread running alone that needs the lock never gets it. So the algorithm is not obstruction-free.
 
-Clearing the slot matters for reference types: otherwise the ring keeps dead objects alive, and the collector promotes them, as class 09 showed.
+Step four. The converses fail. List L12 question 2 shows writers starving a reader: there is system progress while one thread starves. That is lock-free behaviour, not wait-free.
 
-What breaks on Arm64 without release and acquire: the consumer could see the new tail before the item write, and read a stale or empty slot; or the producer could see the new head before the consumer finished reading, and overwrite an item still in use.
+The key idea: lock-free is a statement about progress under adversarial scheduling, not about speed. It can be slower than a good lock.
 
-The pitfall: two producers on this ring corrupt it silently, because tail would have two writers. Enforce the contract, one dedicated thread per side, and document it on the type.
+Definition four. Compare-and-swap.
 
-Checklist for part six. State the empty and full conditions and the slot index. Explain why no CAS is needed. Say which acquire pairs with which release. Say why the slot is cleared.
+Compare-and-swap, abbreviated CAS, takes a location, an expected value and a new value. As one indivisible step, it does three things: read the old value stored at the location; if the old value equals the expected value, store the new value at the location; and return the old value.
 
-Part seven. Testing lock-free code, and the lab.
+In C sharp, the method is Interlocked compare-exchange. It takes a reference to the location, then the value to store, then the comparand. Note the argument order: the new value comes before the expected value.
 
-The sequence-number stress test. The producer enqueues 0, 1, 2, and so on up to N minus 1. The consumer asserts it receives exactly the next number every time. Lost, duplicated or reordered items fail at once — which a check on the sum of all items would miss, since a reordering keeps the sum, and offsetting loss and duplication can too.
+It returns the original value. The call succeeded if and only if the returned value equals the comparand.
 
-Run long: N is 10 to the 8, a hundred million operations, in the lab. Use a small buffer, to hit full and empty constantly, and a large one. Vary timing: random short spins on one side, different thread counts and capacities, Debug and Release, because the JIT reorders differently. Run on Arm64 if you can — Apple silicon, Graviton, Ampere — because weaker ordering exposes missing barriers that x86 hides. x86's total store order hides a missing release or acquire that Arm64 will expose.
+In dot net it is a full fence, as class 11 explained: no reordering across it in either direction.
 
-Passing tests do not prove correctness. Write down the invariant — who writes what, which release pairs with which acquire — next to the code. The key idea: a lock-free structure without a stress test and a written invariant is a bug waiting for a different CPU.
+Overloads exist for int, long, float, double, native int, references to class types, and, since dot net 9, smaller integer types.
 
-The lab: lab 12 under Labs. Implement the ring, and benchmark it against the concurrent queue and a bounded channel with single reader and single writer set, with one producer and one consumer thread. Targets: the ring at least 2 times the concurrent queue's throughput, with zero bytes allocated per operation; and it passes a 10 to the 8 operation stress test with sequence-number checks. Record the CPU model, whether producer and consumer share a physical core through SMT, and the buffer capacity. Run once with the two threads on SMT siblings and once on different cores, if you can pin them, and explain the difference with class 11. Optionally, remove the padding and measure the false-sharing cost on this real structure.
+References compare by identity, not by the equals method. Floating point compares bits.
 
-Checklist for part seven. Describe the sequence-number test and what it catches. Design a test that would catch a missing volatile write. State the lab targets.
+The pitfall: two different objects that are equal by the equals method do not match. And a CAS on a double compares bit patterns, so minus zero and plus zero differ, and a NaN compares by its bits.
 
-Pitfalls. The error, then the correction.
+CAS in machine code.
 
-The error is a side-effecting compute step inside a CAS loop. The correction: keep it pure; it runs again on every retry.
+The deck shows a tiny routine, Cas, that takes a reference to a long, a value and a comparand, and simply calls Interlocked compare-exchange. The real JIT disassembly, produced by dot net 10.0.1 on x64 on the i7-9750H with tiered compilation switched off, so full optimisation, has three instructions in its body. Move the comparand from register r8 into rax. Then a lock-prefixed cmpxchg on the memory location, with the new value in rdx. Then return.
 
-The error is reading the shared field twice per iteration, once to check and once to CAS, and acting on two different values. The correction: use the value CAS returned.
+How it works on x64: cmpxchg compares rax, which holds the comparand, with memory. If they are equal, it stores rdx. Either way, rax ends up holding the old value, and that is the return value.
 
-The error is assuming lock-free means faster than a lock. Uncontended, a lock is a few atomics; under high contention both serialize. The correction: measure.
+The lock prefix holds the cache line in the Modified state for the whole read-modify-write, and drains the store buffer. That makes it a full fence.
 
-The error is pooling nodes or using indices without version tags. The correction: a version tag, or no recycling.
+On Arm64 with the large system extensions, called LSE, the same operation is one casal instruction. Without LSE, it is a loop of ldaxr and stlxr. That Arm64 form is the typical shape only; it was not generated on this machine.
 
-The error is spinning without spin-wait or backoff. The correction: spin-wait, which escalates and yields.
+Definition five. Load-linked and store-conditional.
 
-The error is calling the dictionary's count or to-array in a hot loop. The correction: keep them off the hot path; they take every lock.
+Load-linked, also called load reserved, loads a value and sets a reservation on its address.
 
-The error is a hand-written structure where the concurrent queue or a channel would do, or a queue with polling where a channel gives backpressure. The correction: library first.
+Store-conditional stores only if the reservation is intact, meaning there was no write to the location and no context switch since the load-linked. It reports success or failure.
 
-The error is head and tail in adjacent fields, or slots never cleared. The correction: pad them apart, and clear reference slots.
+Hennessy and Patterson, section 5.5, printed pages 413 to 414, say it this way: “If the reservation of the load is broken by a write to the same memory location, the store conditional fails ... If the processor does a context switch between the two instructions, then the store conditional always fails.”
 
-The error is testing only on x86. The correction: Arm64 too, or at least reason from the memory model.
+In principle, load-linked and store-conditional is stronger than CAS against ABA, because any intervening write breaks the reservation. But store-conditional may also fail spuriously, so it is always used in a loop.
 
-Spoken formula sheet. Pause after each name, say it, then hear it.
+Examples are Arm64's ldaxr and stlxr, and RISC-V's lr and sc. Worked example one builds CAS from them.
 
-One, CAS. Pause. Read old; if old equals expected, store new; return old; all in one step.
+Definition six. The ABA problem.
 
-Two, success. Pause. The returned value equals the comparand.
+A thread reads value A from a location and later does a CAS on it, expecting A. Between the read and the CAS, other threads change the location from A to B and back to A. The CAS succeeds, although the state the thread reasoned about no longer exists.
 
-Three, progress order. Pause. Blocking, obstruction-free, lock-free, wait-free.
+CAS checks "same bits", not "nothing happened".
 
-Four, the ring's slot. Pause. Index masked with capacity minus one, capacity 2 to the k.
+ABA is harmless when the value is the whole state, such as a counter or a maximum.
 
-Five, empty. Pause. Head equals tail.
+ABA is harmful when the value stands for something else: a pointer to a node whose next field changed, or an index into a pool slot that was recycled.
 
-Six, full. Pause. Tail minus head equals capacity.
+Two families of fixes. Never reuse what a pending CAS may still compare against, which is what the garbage collector or hazard pointers give you. Or make every change produce new bits, which is what version tags do.
 
-Seven, the version tag. Pause. Version in the upper 32 bits, index in the lower 32, version plus one on every success.
+Definition seven. Producer and consumer contracts.
 
-Eight, the ring's ordering. Pause. Write slot, then release tail; acquire tail, then read slot.
+SPSC means exactly one producer thread and one consumer thread. MPSC, SPMC and MPMC mean many threads on one side or on both sides: multi-producer single-consumer, single-producer multi-consumer, and multi-producer multi-consumer.
 
-Nine, the lab targets. Pause. At least 2 times the concurrent queue, zero bytes per operation, 10 to the 8 operations stress-tested.
+Bounded means fixed capacity. A full bounded queue rejects, blocks or waits, which is backpressure. Unbounded means it grows.
 
-Implementation. The rules-file patterns as orders of operations.
+A narrower contract permits a cheaper algorithm. Single-producer single-consumer needs no read-modify-write at all, as proposition 6 will show.
 
-Routine one, the interlocked maximum: the CAS loop of part two. The trap: re-reading target instead of using seen.
+The pitfall: a contract that the type cannot enforce must be documented on the type and in its tests. Two producers on a single-producer ring corrupt it silently.
 
-Routine two, the generic lock-free stack with a primary-constructor node class: push and try-pop as in part three, each with a spin-wait. The trap: recycling nodes.
+Checklist for part two. You should be able to define a history, precedence and overlap. You should be able to state linearizability and use it to say what the try-pop in the example may return. You should be able to define the four progress conditions and prove the hierarchy in four steps. You should be able to state what compare-and-swap does, the argument order of Interlocked compare-exchange, and how it compares references and doubles. You should be able to describe lock cmpxchg and load-linked store-conditional. You should be able to define ABA and say when it is harmless and when it is harmful.
 
-Routine three, the ring: a 128-byte padded long struct; a sealed generic class with buffer, mask, head and tail; the power-of-two check; try-enqueue and try-dequeue as in part six. The trap: a second producer.
+Part three. Compare-and-swap retry loops and their guarantees.
 
-Routine four, the bounded channel of 1,024 with a sequence-checking consumer and a million writes. The trap: forgetting to complete the writer, so the consumer never ends.
+This part covers the retry loop, its machine code, proposition 2, and the linearization points of the atomic maximum.
 
-Reading route. Addresses only.
+The CAS retry loop.
 
-Bryant and O'Hallaron, CS APP third edition, section 12.5, Synchronizing Threads with Semaphores, and section 12.7, Other Concurrency Issues. Richter, CLR via C sharp fourth edition, chapter 29, Primitive Thread Synchronization Constructs, and chapter 30, Hybrid Thread Synchronization Constructs. Albahari, C sharp 5.0 in a Nutshell, chapter 22, Advanced Threading. MIT 6.172 lecture 17, Synchronization Without Locks, the OCW slides. Stephen Toub, Performance Improvements in dot net 10 and in dot net 11, the threading sections. The Microsoft Learn page on System Threading Channels, and the runtime sources of the concurrent queue and concurrent dictionary. Herlihy, Shavit and co-authors, The Art of Multiprocessor Programming, second edition, a gap book not on disk. Practice: lab 12, and the Cornell Concurrent Hash Table assignment.
+The deck's routine is Interlocked max. Its job: atomically set target to the maximum of target and value. Its inputs are a reference to a long called target, and a long called value.
 
-Self-test. Stop at each pause and answer aloud.
+The order of operations. First, read the current value of target with a volatile read, and call it current. Then loop while value is greater than current. Inside the loop, call Interlocked compare-exchange on target, with value as the new value and current as the comparand, and call the returned value seen. If seen equals current, the value was installed: return. Otherwise this thread lost the race; set current to seen and go round again. When value is no longer greater than current, the loop ends and the method returns without writing.
 
-Question one. Lock-free versus wait-free: which is the ring, which the Treiber stack, and is a CAS-loop counter wait-free? Pause. The ring is wait-free; the stack is lock-free; a CAS-loop counter is lock-free, not wait-free, because one thread can keep losing.
+The shape of the loop is four boxes: read current; compute the new value, which must be a pure computation; CAS; on success, done; on failure, back to read current.
 
-Question two. Where are the linearization points of push and pop? Pause. At their successful CAS.
+Two rules follow. First, the compute step may run many times, so it must be pure: no allocation, no logging, no input or output. Second, reuse the value CAS returned instead of re-reading. That saves one load of a contended line, and it means the decision and the CAS act on the same value.
 
-Question three. What does compare-exchange return, and how do you tell success? Pause. The original value; success when it equals the comparand.
+The source is the rules file's code pattern "atomic maximum", and list L12 question 8.
 
-Question four. Describe ABA on a stack with index-based pooled nodes, and the fix. Pause. Thread 1 reads A with next B and stalls; others pop A and B and push A back; thread 1's CAS succeeds and installs popped B. A version tag in the upper bits makes the stale CAS fail.
+The CAS loop in machine code.
 
-Question five. Why does a fresh-node C sharp stack not suffer from ABA? Pause. A thread holding a reference keeps A alive, so its address cannot be reused.
+The real JIT output for the max routine, on the i7-9750H under dot net 10.0.1 with full optimisation, runs in this order. Load target into rax with a plain move. Compare value with it; if value is less than or equal, jump to the exit. Otherwise, in the loop body: spill the comparand to a stack slot, issue lock cmpxchg on target with value, reload the spilled comparand, and compare it with what came back in rax. If equal, jump to the exit. If not, the returned old value becomes the new current, value is compared with it, and if value is still greater, jump back to the loop body. The exit adds 8 to the stack pointer and returns.
 
-Question six. Why can adding threads reduce a CAS counter's throughput, and why can per-thread counters win? Pause. One winner per round, failed retries, and the line bouncing; per-thread counters merged on read touch private lines.
+Four observations. The volatile read is just the plain move into rax, because x64 loads already have acquire semantics. When value is less than or equal to current, the method returns after one load, with no read-modify-write and no change of line ownership. Otherwise, lock cmpxchg runs, and the old value comes back in rax and becomes the next current, with no re-read. The comparand is spilled to a stack slot so it can be compared after the read-modify-write; that is an allocation-free stack slot.
 
-Question seven. Why does the ring need no CAS, and which acquire pairs with which release? Pause. Each index has one writer. The consumer's acquire of tail pairs with the producer's release of tail; the producer's acquire of head pairs with the consumer's release of head.
+Proposition two. A CAS retry loop is lock-free, not wait-free.
 
-Question eight. Why may get-or-add run the factory twice, and how to run it once? Pause. Two threads can miss and both call it before one stores; store a lazy wrapper.
+The claim: in Interlocked max, and in any loop of the form read, pure compute, CAS, retry on failure, every failed CAS implies that some other thread's CAS succeeded in the meantime. Hence the loop is lock-free. It is not wait-free. The proof has four steps.
 
-Question nine. Which dictionary operations stay off hot paths? Pause. Count and to-array, and anything causing a resize: they take every lock.
+Step one. The CAS fails if and only if target is not equal to current at that instant.
 
-Question ten. When choose a channel over a concurrent queue, and what does wait mode give? Pause. Between async stages; it gives backpressure without busy waiting.
+Step two. Current was the value of target at the thread's last read, or at its last CAS. Only a successful write by another thread changes target.
 
-Question eleven. What does a sequence-number test catch that a sum check misses, and how would it catch a missing volatile write? Pause. Reordering and offsetting loss and duplication; on Arm64 with a small buffer, a stale slot shows up as a wrong next number.
+Step three. So each failure coincides with another thread's successful operation. That is system-wide progress: lock-free.
 
-Glossary.
+Step four. An adversarial schedule can make one thread fail every time while others keep winning. There is no per-thread bound, so it is not wait-free.
 
-Compare-and-swap: a conditional atomic store that returns the old value. Retry loop: read, compute purely, CAS, retry with the returned value. Blocking: progress can depend on a stalled thread. Obstruction-free: a thread alone finishes. Lock-free: some thread always finishes. Wait-free: every thread finishes in bounded steps. Linearizability: each operation appears atomic at one instant. Linearization point: that instant. Treiber stack: a lock-free stack built on CAS of the head. ABA: a value returning to its old bits and fooling a CAS. Version tag: a counter packed with an index so CAS detects change. Backoff: waiting longer after each failure. Spin-wait: the dot net helper that spins, yields, then sleeps. Striping: splitting one lock or counter into several. Backpressure: slowing a producer when the consumer falls behind. Channel: an async producer-consumer queue. SPSC ring: a single-producer single-consumer circular buffer.
+One extra remark. For Interlocked max, the retries are also bounded in practice: target only grows, and each failure raises current.
 
-The whole topic in five lines.
+Linearization points of Interlocked max.
 
-One. Lock-free means system-wide progress, not automatic speed.
+The deck draws a time line. Call A is max of 10. Call B is max of 20. Target starts at 5. A reads 5. Then B, which started after A's read, does CAS from 5 to 20, and succeeds: that successful CAS is the linearization point of B. Then A does its CAS from 5 to 10. It fails and sees 20. Since 20 is greater than or equal to 10, A returns.
 
-Two. CAS loops: read, compute purely, CAS, retry with the returned value, and back off under contention.
+The linearization point of A is the failed CAS that returned 20.
 
-Three. The collector removes ABA for fresh nodes; pooled nodes and indices need version tags.
+The general rule has three parts. A call that writes: its linearization point is its successful CAS. A call that returns without writing: its linearization point is the last read, either the initial volatile read or a failed CAS, that returned a value greater than or equal to value; at that instant the maximum already covered it. Both instants lie inside the call, so the object behaves like a sequential max register.
 
-Four. The concurrent queue, the concurrent dictionary and channels cover most needs; know their slow paths.
+Checklist for part three. You should be able to describe the atomic maximum step by step. You should be able to state the two rules: pure compute, and reuse the returned value. You should be able to prove in four steps that the loop is lock-free and not wait-free. You should be able to place the linearization point of a call that writes and of one that does not.
 
-Five. A narrower contract, single producer and single consumer, allows a faster structure with only acquire and release — prove it with a stress test and a benchmark.
+Part four. The Treiber stack.
+
+This part covers the lock-free stack known as the Treiber stack, its push step by step, and proposition 3.
+
+The structure. A node is a sealed class holding a read-only value and a mutable next reference. The stack holds one field, head, a reference to the top node, which may be null.
+
+The push routine. Its input is a value. The order of operations: allocate a new node holding the value, and create a spin-wait helper. Then loop forever. In each iteration: read head with a volatile read, into a local h. Set the new node's next to h. Call Interlocked compare-exchange on head, with the new node as the new value and h as the comparand. If the returned value equals h, return. Otherwise call the spin-wait helper's spin-once, and go round again.
+
+The try-pop routine. Its output is a value and a success flag. The order of operations: create a spin-wait helper, then loop forever. In each iteration: read head with a volatile read, into a local h. If h is null, the stack is empty: set the output to the default value and return false. Otherwise, call Interlocked compare-exchange on head, with h's next as the new value and h as the comparand. If the returned value equals h, set the output to h's value and return true. Otherwise spin once and go round again.
+
+A note on the spin-wait helper. Short CAS retries rarely reach its sleeping phase. Long waits for another thread can, as the empirical side will show.
+
+The source is the rules file's code pattern "Treiber stack".
+
+Treiber push, step by step.
+
+The deck draws three panels. Panel one: read h equals head. Head points to node A, and A points to node B. Panel two: set the new node's next to h. The new node, X, now points to A, but this is private: head still points to A. Panel three: CAS head from h to X. Now head points to X, X points to A, and A points to B.
+
+Three remarks. Steps one and two touch only the new node, which is invisible to other threads, so there is nothing to undo on failure. Step three publishes it. Because CAS is a full fence, the node's next and value are visible before head points to X. If another push or pop changed head after step one, the CAS fails and the loop rereads.
+
+Proposition three. The Treiber stack is linearizable and lock-free.
+
+The claim: with fresh nodes and a garbage collector, push and try-pop are linearizable, with linearization points at their successful CAS, or, for an empty try-pop, at the read of null. Both are lock-free. The proof has four steps.
+
+Step one, the invariant. Head always points to a well-formed list. Nodes reachable from head are never modified, because next is set only before publication.
+
+Step two, push. A successful CAS from h to X, with X's next equal to h, prepends exactly X. That is the sequential push.
+
+Step three, pop. A successful CAS from h to h's next removes exactly the top, provided h's next is still h's successor. That means h was not popped and re-pushed in the meantime: no ABA.
+
+Step four, progress. Every failed CAS means another operation's CAS succeeded, by proposition 2.
+
+Step three's proviso is where the garbage collector enters, and that is the next part.
+
+Checklist for part four. You should be able to describe push and try-pop in order. You should be able to explain why steps one and two of push need no undo, and why the full fence makes the node's contents visible before head changes. You should be able to give the four-step proof and point to the proviso in step three.
+
+Part five. ABA and version tags.
+
+This part covers ABA on a stack, proposition 4 on why the garbage collector removes classic ABA for fresh nodes, and version tags.
+
+ABA on a stack.
+
+The interleaving has three moments. Thread one reads head equals A, and A's next equals B, and then is preempted. Thread two pops A, pops B, and pushes A again, reusing the node. Thread one resumes and does CAS of head from A to B. It succeeds. Now head equals B, but B was popped: the stack is corrupted.
+
+Three remarks. Thread one's CAS compares only the reference A; the successor it read, B, is stale. The result: B, which thread two owns and may be using, is back on the stack, and whatever thread two pushed under A is lost. And for ABA to happen, A's identity must reappear after A was removed: the node, or its memory, must be reused.
+
+Proposition four. The garbage collector removes classic ABA for fresh nodes.
+
+The claim: if every push allocates a new node and nodes are never pooled, a reference that thread one read from head cannot denote a different, re-pushed node when thread one's CAS executes. The proof has four steps.
+
+Step one. Thread one holds the reference A in a local variable, which is a garbage-collection root, from its read to its CAS.
+
+Step two. The garbage collector never frees or reuses the memory of a reachable object. A stays A.
+
+Step three. A node pushed later is a new object with a different reference. So head equal to A at the CAS means A itself is on top again.
+
+Step four. A can be on top again only if it was never popped, because nodes are not re-pushed. Then A's next is unchanged, by proposition 3, step one. The CAS is correct.
+
+The pitfall: ABA returns as soon as identity is recycled. That happens with pooled nodes, with indices into arrays, such as free lists and struct-of-arrays queues, and with packed integers. In unmanaged code, freed memory is reused, which is why unmanaged lock-free code needs hazard pointers and epochs.
+
+Version tags: make every change produce new bits.
+
+The deck's routine packs an index and a version into one long. The pack step shifts the version left by 32 bits and combines it with the index taken as an unsigned 32-bit number. The index step takes the low 32 bits back out.
+
+The pop from an index-linked pool stack, whose head is a tagged long, runs in this order. Read head with a volatile read into h. Extract the index i from h. Build the new head n by packing the successor index, read from the next array at position i, together with h's version plus one. Then call Interlocked compare-exchange on head with n as the new value and h as the comparand. If the returned value equals h, return i.
+
+Three remarks. The CAS compares all 64 bits, the index and the version. Every successful push or pop increments the version, so a change from A to B to A on the index becomes A with version 3, then B with version 4, then A with version 5: different bits.
+
+The failure mode: the 32-bit version wraps after 2 to the 32, that is 4,294,967,296, successful operations during one delay, and the index matches again.
+
+Wider tags would need a 128-bit CAS, which dot net does not expose. So keep indices to 32 bits.
+
+The source is list L12 question 9, replayed deterministically in the L12 lock-free check program, as worked example 4 shows.
+
+Checklist for part five. You should be able to tell the ABA story on a stack in three moments. You should be able to prove in four steps that fresh nodes and a garbage collector remove classic ABA. You should be able to name the three ways identity gets recycled. You should be able to describe how a version tag is packed and when a 32-bit tag fails.
+
+Part six. Contention, backoff and spin-waiting.
+
+This part covers proposition 5 on contention on one CAS location, and the remedies.
+
+Proposition five. Contention on one CAS location.
+
+The claim: if k threads repeatedly run a CAS loop on one location, at most one CAS succeeds per ownership transfer of its cache line. The other k minus 1 attempts of that round fail and must re-read the line. The proof has four steps.
+
+Step one. All k threads read the same current value, call it c.
+
+Step two. A CAS needs the line in the Modified state, by class 11, proposition 1. So the CASes execute one after another.
+
+Step three. The first finds c and succeeds. It changes the value, so the remaining k minus 1 find a value different from c, and fail.
+
+Step four. Each failure still costs a line transfer. Useful throughput stays at about one success per transfer, while the traffic grows with k. So throughput can drop as threads are added.
+
+This is the same diagnosis as class 11's shared Interlocked counter: 6173 milliseconds with 4 threads and 8988 milliseconds with 6 threads, measured on this laptop, the i7-9750H, under dot net 10.
+
+Remedies for contention.
+
+There are two families.
+
+The first family is to back off. Spin a little before retrying: Thread spin-wait with an argument n issues pause-style hints, and you grow n with jitter. The spin-wait structure's spin-once escalates: spins, then Thread yield, then sleep of zero, and eventually sleep of one millisecond, unless you pass a sleep-one threshold of minus one. Backoff lowers traffic. It does not add capacity.
+
+The second family is to remove the hot spot. Shard: per-core or per-thread counters, merged on read, which is class 11's variant d. Batch: one CAS per batch of items. Combine or eliminate: pair a push with a pop without touching head. Cache: read the shared line less often, as the single-producer ring's cached index will do.
+
+The key idea: the cheapest contended CAS is the one you do not issue.
+
+Checklist for part six. You should be able to prove in four steps why throughput can drop as threads are added. You should be able to quote class 11's 6173 and 8988 millisecond counter results with their thread counts. You should be able to list the backoff options and the four ways to remove a hot spot.
+
+Part seven. Inside the library's concurrent queue, concurrent dictionary and channels.
+
+This part covers the base class library's structures: the concurrent queue's segments and slot protocol; the concurrent dictionary, the concurrent bag and channels; and how to choose a structure.
+
+Inside the concurrent queue: segments.
+
+The concurrent queue of T is a linked list of bounded ring segments. A full segment is frozen, and a new, larger one is linked after it. That is the rare slow path.
+
+The segment fields, read by reflection on dot net 10, are: the slots array, the slots mask, the head-and-tail structure, a flag called preserved for observation, a flag called frozen for enqueues, and the next segment reference.
+
+Head and tail are padded apart, with a padding line before head. The padded head-and-tail structure is 192 bytes, with head at offset 64 and tail at offset 128. That is the offset-64 pattern of class 11.
+
+It is multi-producer multi-consumer, lock-free in the common case, and allocates nothing per item once the segments exist.
+
+The sources: the padding scan probe on this machine, the rules file's section on base class library structures, and the dotnet runtime sources.
+
+Inside the concurrent queue: the slot protocol.
+
+Each slot holds an item and a sequence number. With capacity C, slot i masked with C minus 1 starts with sequence number i.
+
+Enqueue at position t, where t is the tail. Three steps. One: if the slot's sequence equals t, the slot is free for this lap, so CAS the tail from t to t plus 1 to claim it. Two: write the item. Three: release-write the sequence as t plus 1, which marks it full. If instead the sequence is less than t, the segment is full.
+
+Dequeue at position h, where h is the head. Three steps. One: if the sequence equals h plus 1, the item is ready, so CAS the head from h to h plus 1. Two: read the item, and clear the slot if it holds references. Three: release-write the sequence as h plus C, which frees it for the next lap. If instead the sequence is less than h plus 1, the queue is empty, or the item is not yet published.
+
+The CAS claims a slot; the sequence number publishes it. That is the claim and publish split of a bounded multi-producer multi-consumer queue, in the style the rules file describes. It costs two read-modify-writes per item, one per side, instead of a lock. The protocol is summarized from the dotnet runtime's concurrent queue segment source.
+
+The concurrent dictionary, the concurrent bag, and channels.
+
+The concurrent dictionary of key and value. Reads, through try-get-value, take no lock. Writes take one of several striped locks, chosen by hash. Count, to-array and resizing take all the locks, so keep them off hot paths. Get-or-add with a factory may run the factory more than once; one result is stored. Worked example 6 shows it.
+
+The concurrent bag of T uses per-thread lists. It is good when the same thread produces and consumes.
+
+The System Threading Channels library provides async producer and consumer queues: readers and writers await instead of spinning or blocking threads. Channel create-bounded gives backpressure with the bounded full mode called Wait. The single-reader and single-writer options let the library pick cheaper implementations. Its synchronous try-write and try-read loop was the slowest in motivation three, at 7.2 million items per second on the i7-9750H under dot net 10.0.1. Its strength is async waiting, not tight spinning.
+
+Choosing a structure.
+
+Six needs, each with its choice.
+
+For pipeline stages, async code and bounded memory, choose a bounded channel: backpressure, no busy wait.
+
+For many producers and consumers, with threads that spin or poll, choose the concurrent queue.
+
+For a shared cache or map that is mostly read, choose the concurrent dictionary, with lazy values for expensive factories.
+
+When the same thread adds and takes, in work-stealing style, choose the concurrent bag.
+
+For exactly one producer and one consumer, on a hot path, with a measured bottleneck, choose a hand-written single-producer single-consumer ring, with a stress test and a benchmark.
+
+For a counter or a statistic, choose per-thread accumulation, merged on read.
+
+The key idea: the base class library types are tuned and tested on x64 and Arm64. Build your own only for a narrower contract they cannot exploit, and prove the gain.
+
+Checklist for part seven. You should be able to describe the concurrent queue as a list of ring segments, and give the size and offsets of its padded head and tail. You should be able to walk the enqueue and dequeue slot protocol in three steps each. You should be able to say which concurrent dictionary operations take all locks, and why get-or-add may run a factory twice. You should be able to choose a structure for each of the six needs.
+
+Part eight. The single-producer single-consumer ring.
+
+This part covers the ring's design, its producer and consumer code, proposition 6 on correctness, proposition 7 on wait-freedom, its machine code, why the textbook ring was slow, and the version with cached indices.
+
+Design.
+
+Picture a ring of 8 slots, numbered 0 to 7. Slots 3, 4 and 5 hold items. Head equals 3: the next read. Tail equals 6: the next write.
+
+Five design rules. First, the capacity C is a power of two, 2 to the k, and position i lives in slot i masked with C minus 1. Second, head and tail are 64-bit counts of items dequeued and enqueued; they only grow. Third, the occupancy is tail minus head, which lies between 0 and C inclusive: the ring is empty if and only if it is 0, and full if and only if it is C. Fourth, and most important: only the producer writes tail, and only the consumer writes head. No variable has two writers, so no read-modify-write is needed. Fifth, use release on publish and acquire on observe, as in class 11, and put the two indices on separate cache lines with the padded long structure.
+
+State and the producer side.
+
+The ring's state is a read-only buffer array of T, a read-only mask, a padded long called head that the consumer writes, and a padded long called tail that the producer writes.
+
+The constructor takes a capacity. If the capacity is not a power of two, it throws an argument exception. Otherwise it allocates the buffer and sets the mask to capacity minus 1.
+
+The try-enqueue routine runs on the producer only. Its input is an item. The order of operations: read the producer's own tail with a plain read, into t. Read head with a volatile read, into h. If t minus h equals the buffer length, the ring is full: return false. Otherwise, write the item into the slot at t masked. Then volatile-write tail as t plus 1. That release write makes the slot write visible before the new tail. Return true.
+
+The padded long is class 11's struct: explicit layout, size 128 bytes, with the value at field offset 64. A power-of-two capacity turns the modulo into a mask.
+
+Here the deck and the rules file disagree, once. The rules file's code pattern places the padded long's value at field offset 0. The deck, and the lab, place it at offset 64, the class 11 pattern, and the pitfalls of this class warn that a padded long with offset 0 used as a class field shares a line with the fields before it. Follow the deck: offset 64.
+
+The consumer side.
+
+The try-dequeue routine runs on the consumer thread only. Its output is an item and a success flag. The order of operations: read the consumer's own head with a plain read, into h. Volatile-read tail; this acquire read makes the slot visible. If h equals tail, the ring is empty: set the output to the default and return false. Otherwise compute the slot index i as h masked. Read the item from the buffer at i. If T is a reference type or contains references, clear that slot to the default. Then volatile-write head as h plus 1: a release write saying the slot is free again. Return true.
+
+Three remarks. It is the mirror image of try-enqueue: each side acquire-reads the other's index and release-writes its own. Clearing the slot matters for references: otherwise up to C dead objects stay alive, and get promoted, as class 09 explained. The JIT folds the is-reference-or-contains-references test to a constant. And no method allocates: 0 bytes per operation once the ring exists.
+
+Proposition six. The ring is a correct first-in first-out queue without any read-modify-write.
+
+The claim: with one producer calling try-enqueue and one consumer calling try-dequeue, every enqueued item is dequeued exactly once, in order, and no slot is overwritten before it is read. The proof has five steps.
+
+Step one, single writers. Tail is written only by the producer and head only by the consumer. Each reads its own index with a plain read, which is current.
+
+Step two, publish. The producer writes slot t, then release-writes tail as t plus 1. A consumer whose acquire read returns a value of at least t plus 1 sees the slot's contents, by class 11, proposition 6.
+
+Step three, free. The consumer reads, and clears, slot h, then release-writes head as h plus 1. A producer whose acquire read returns a value of at least h plus 1 knows that slot h's old item is consumed.
+
+Step four, bounds. The producer writes position t only if t minus head is less than C. So the slot's previous occupant, at position t minus C, which is less than head, was already consumed, by step three.
+
+Step five, order. Positions are consumed in increasing h and produced in increasing t. That is first-in first-out.
+
+Proposition seven. The ring is wait-free for both sides.
+
+The claim: try-enqueue and try-dequeue each complete in a constant number of their own steps, whatever the other thread does. The proof has four steps.
+
+Step one. Each method is straight-line code: two reads, a compare, one slot access, one release write. No loop, no CAS, no lock.
+
+Step two. Full or empty is reported immediately. Waiting is the caller's policy, as motivation two showed.
+
+Step three. So each call is bounded: wait-free, by definition 3. That is stronger than the Treiber stack, which is only lock-free.
+
+Step four, the limit. Wait-freedom holds only under the single-producer single-consumer contract. A second producer creates two writers of tail: two items in one slot, or a lost one.
+
+The pitfall: the contract is not enforced by the type. Name it, as in Spsc ring, document it, and keep each side on one dedicated thread.
+
+The ring in machine code: no atomics at all.
+
+The JIT output of try-enqueue for a ring of longs, on the i7-9750H under dot net 10.0.1 with full optimisation, runs in this order. Load tail's value from offset hex D8 of the object. Copy it, and subtract head's value, loaded from offset hex 58. Load the buffer reference from offset 8, and the buffer length from the array header. Compare the difference with the length; if equal, jump to the full exit. Otherwise mask the tail with the mask field at offset hex 10, bounds-check it against the length, store the item into the slot, increment the tail in its register, and store it back to offset hex D8. That last store is the release.
+
+Three observations. The volatile read of head is the plain load at offset hex 58, and the volatile write of tail is the plain store at offset hex D8. Total store order, TSO, on x86 supplies acquire and release; the volatile calls stop the JIT from reordering. The offsets confirm the layout: the mask at offset hex 10, head's value at hex 58, which is 72 bytes later, and tail's value at hex D8, which is 128 bytes later. That is the padded long with offset 64. On Arm64, the two marked accesses become ldar and stlr; that is the typical shape, not generated here.
+
+Why the textbook ring was slow: who reads which line.
+
+Picture two cores and two lines. The producer core writes the tail line on every operation, and the consumer core reads the tail line on every operation. The consumer core writes the head line on every operation, and the producer core reads the head line on every operation.
+
+Padding keeps head and tail on different lines. But each line is still written by one core and read by the other on every operation. That is a coherence miss per operation on each side: true sharing of the indices.
+
+That is why the padded ring, at 974 milliseconds, was no better than the unpadded one, at 775, in motivation three. The dominant traffic is not false sharing.
+
+The fix: read the other side's index only when your cached copy says full, or empty.
+
+The ring with cached indices.
+
+Two new padded long fields: a head cache, which is the producer's private copy of head, and a tail cache, which is the consumer's private copy of tail.
+
+The new try-enqueue runs in this order. Read the own tail into t. If t minus the head cache equals the buffer length, the ring looks full. In that case refresh: volatile-read head into the head cache, which is one cross-core read. If t minus the refreshed head cache still equals the buffer length, the ring is really full: return false. Otherwise, or if it never looked full, write the item into the slot at t masked, volatile-write tail as t plus 1, and return true.
+
+The consumer mirrors it with the tail cache, refreshed only when the ring looks empty.
+
+Why the cached ring is still correct, and faster.
+
+Five points.
+
+Lower bound. The head cache holds a value that head had at some earlier acquire read, and head only grows. So t minus the head cache is greater than or equal to t minus head. If the cache says "not full", the ring is not full.
+
+Same ordering. The refresh is the same acquire read as before, and publication still goes through the release write of tail. Proposition 6 applies unchanged.
+
+Mirror. The tail cache is an upper bound on what the consumer may read: "not empty" according to the cache is true.
+
+Traffic. The producer reads the consumer's line about once per refill instead of once per item, and the same holds for the consumer.
+
+Measured. 435 milliseconds against 974 for the plain padded ring, medians from motivation three, on the i7-9750H under dot net 10.0.1. And ahead of the concurrent queue, at 468.
+
+The sources: the lab 12 readme, which asks for "a producer-side cached copy of head", and the ring probe on this machine.
+
+Checklist for part eight. You should be able to state the five design rules of the ring. You should be able to describe try-enqueue and try-dequeue step by step. You should be able to give the five-step correctness proof and the four-step wait-freedom proof, including the limit. You should be able to read the offsets hex 10, hex 58 and hex D8 as a confirmation of the layout. You should be able to explain true sharing of the indices, and why caching the other side's index is still correct.
+
+Part nine. Worked examples from list L12.
+
+This part covers seven worked examples. Each one opens with its source, gives the question, and then a pause cue before the answer.
+
+Worked example one. Hennessy and Patterson, sixth edition, chapter 5, exercise 5.32, printed page 461; also list L12 question 6.
+
+The problem, quoted: “5.32, worth 10 points, section 5.5. Implement the classical compare-and-swap instruction using the load linked slash store conditional instruction pair.”
+
+The referenced material is Hennessy and Patterson, section 5.5, printed pages 413 to 414. It shows two routines written with the RISC-V lr and sc instructions.
+
+The first is an atomic exchange. Its order of operations: label the start try. Copy the exchange value into a scratch register. Load-reserved from the address into a second register. Store-conditional the scratch register to the address; the store-conditional writes a status into the scratch register. If the status is non-zero, the store failed: branch back to try. Finally, move the loaded value into the register that held the exchange value.
+
+The second is an atomic fetch-and-increment. Its order of operations: load-reserved from the address, add one into a scratch register, store-conditional the scratch register, and branch back to the start if it failed.
+
+The text adds a constraint, quoted: “only register-register instructions can safely be permitted”, between lr and sc, “otherwise, it is possible to create deadlock situations where the processor can never complete the sc.”
+
+The question: write compare-and-swap with lr and sc.
+
+Pause here and answer before going on.
+
+The method: compare inside the reservation; store only if equal; retry only on a lost reservation.
+
+The answer, as an order of operations. The inputs are the address, the expected value and the new value; the value seen is returned in its own register. Label the start cas. Load-reserved from the address into the result register; this sets the reservation and captures the current value. If the current value differs from the expected value, branch to done: the CAS fails. Otherwise copy the new value into a scratch register, because store-conditional overwrites its register with a status. Store-conditional the scratch register to the address; it stores only if the reservation still holds. If the status is non-zero, the reservation was lost: branch back to cas and retry. At done, the CAS succeeded if and only if the value seen equals the expected value.
+
+Three remarks. Only register-to-register instructions sit between lr and sc, as the text requires. The branch back on a failed store-conditional makes it a strong CAS; without that branch it is a weak CAS that may fail spuriously.
+
+The interpretation. The solutions manual's answer, which loads one into a register, then does lr and sc, is a test-and-set, not a CAS: it never compares with an expected value. List L12 question 6 disagrees with the manual on that point. In dot net, Interlocked compare-exchange on Arm64 without the large system extensions has this shape, with ldaxr and stlxr. On x64 it is one lock cmpxchg, as in the frame on CAS in machine code.
+
+Worked example two. Hennessy and Patterson, sixth edition, chapter 5, exercise 5.33, printed page 461; also list L12 question 7.
+
+The problem, quoted: “5.33, worth 15 points, section 5.5. One performance optimization commonly used is to pad synchronization variables so as not to have any other useful data in the same cache line. Construct an example demonstrating that this optimization can be extremely useful in some situations. Assume a snoopy write invalidate protocol.”
+
+The referenced material, from section 5.5, in summary: a spin lock spins on a cached copy of the lock variable. Reads hit locally while the lock is held. Only the release write invalidates the spinners.
+
+The method: put the lock word L and the data D it protects in one line. Processor A holds L and writes D n times. Processors B and C spin reading L. Count the coherence transactions with and without padding.
+
+Pause here and answer before going on.
+
+The steps. Unpadded: each write by A to D needs the line in the Modified state, so it invalidates B's and C's copies. Their next spin read misses and pulls the line back, and A drops to Shared. A's next write upgrades again. That is about one invalidation plus two read misses per write: roughly 3 n useless transactions, and A's critical section slows down while it runs.
+
+Padded: L is alone in its line. B and C hit in their caches during the whole critical section. A's writes to D stay local, in the Modified state. There is no traffic until the release, and then one invalidation and the spinners' misses.
+
+The answer is the example above. It agrees with the Hennessy and Patterson manual: false sharing between the lock and the data, fixed by padding.
+
+The interpretation. The same reasoning puts head and tail of the ring, and head and tail of the concurrent queue, on separate lines. And it shows its limit: padding removes false sharing only. The ring's indices are truly shared, as the frame on who reads which line explained.
+
+Worked example three. List L12 question 8, an original exercise; checked by the L12 lock-free program. A CAS loop under attack.
+
+Take Interlocked max, from the frame on the CAS retry loop. Five questions.
+
+Part a: where is the linearization point of a call that changes target, and of one that returns without writing?
+
+Part b: is the method lock-free? Is it wait-free?
+
+Part c: a colleague "improves" it. The initial read becomes a plain read of target, and inside the loop the compare-exchange uses a fresh read of target as its comparand, and its result is compared with another fresh read of target. Give an interleaving that loses a larger maximum.
+
+Part d: another version logs each attempt inside the loop, with an interpolated string that includes current. What goes wrong under contention?
+
+Part e: 8 threads call it on 4,000,000 random integers. Why are there only a handful of CAS attempts?
+
+Pause here and answer before going on.
+
+Answers a and b, from the frame on linearization points and from proposition 2. A call that writes linearizes at its successful CAS; a call that returns without writing, at its last read that returned a value greater than or equal to value. The method is lock-free, not wait-free.
+
+Answer c. The comparand is a fresh read of target, not the value the decision was based on. Thread A, with value 10, reads 5 and enters the loop. Thread B stores 20. A's comparand read now returns 20, and the CAS of target, writing 10, expecting 20, succeeds. Target drops from 20 to 10. The rule: compare against the value you decided on; never read a shared field twice in one iteration.
+
+Answer d. The side effect repeats on every failed attempt: duplicate log lines, and allocations from the string interpolation. And the longer window between read and CAS raises the failure rate. Keep the body pure; log once after the loop.
+
+Answer e. Observed on the i7-9750H under dot net 10: the result equals the maximum of the values, with 13 and 11 CAS attempts in two runs, and 14 in the list's own run. The running maximum quickly nears the largest int value. After that, almost every call returns after one plain read: no read-modify-write, no line transfer. Only the maximum is asserted; the attempt count varies.
+
+Worked example four. List L12 question 9, an original exercise; replayed in the L12 lock-free program. ABA in an index-based pool stack.
+
+The setup, quoted from the list, with the code described: “A lock-free stack stores nodes in a preallocated array and links them by index; head is an int, minus 1 meaning empty.” Try-pop reads h from head, reads n from the next array at h, and if a CAS of head from h to n returns h, it returns h. “Popped indices are pushed back later, recycled. Initially the stack is 0, then 1, then 2.”
+
+Four questions.
+
+Part a: thread one starts try-pop, reads h equals 0 and n equals 1, and is preempted. Thread two pops 0, pops 1, and pushes 0 back. Thread one resumes. Show the stack after thread one's CAS and explain what is wrong.
+
+Part b: why can the reference-based Treiber stack not suffer this in C sharp?
+
+Part c: fix it with a 32-bit version packed with the index in one long. Replay it: give the versions and the CAS outcome.
+
+Part d: what would it take for the 32-bit tag to fail?
+
+Pause here and answer before going on.
+
+The steps, in three panels. At the start, head points to 0, 0 to 1, and 1 to 2. After thread two pops 0, pops 1 and pushes 0, head points to 0 and 0 points to 2, while node 1 is owned by thread two. Then thread one's CAS of head, writing 1, expecting 0, succeeds. Head now points to 1, and 1 to 2. Node 0 is lost.
+
+Answer a. The CAS compares only the index, which went from 0 to 1 and back to 0. Node 0 is lost, and node 1, owned by thread two, is back on the stack.
+
+Answer b. Thread one would hold a reference. The garbage collector cannot reuse a reachable object, so a recycled "0" would be a different reference, by proposition 4.
+
+Answer c. Three initial pushes give version 3, with index 0. Thread two's pop, pop and push give version 6, with index 0. Thread one's 64-bit CAS compares version 3 index 0 with version 6 index 0. It fails, and thread one rereads.
+
+Answer d. 2 to the 32 successful operations during thread one's delay, ending on the same index.
+
+Verified, and interpreted. The program's output on this machine, the i7-9750H under dot net 10, in two runs: “plain index CAS succeeds (ABA) and makes popped node 1 the head again”, and “tagged CAS fails (version 3 to 6), head stays 0”.
+
+The replay is single-threaded and deterministic. It executes the interleaving step by step, so it can assert the outcome, unlike a stress test, which only samples interleavings.
+
+The interpretation. ABA is a property of identity reuse, not of CAS. In C sharp, avoid it by not pooling nodes. When you must pool, for allocation-free structures as in class 08, tag every change. Struct-of-arrays queues and free lists in game engines and allocators are index-based, so they need the tag. A Python check script for list L12 walks the same chain.
+
+Worked example five. List L12 question 10, an original exercise; checked by the L12 lock-free program. Proving and stress-testing the ring.
+
+Use the single-producer single-consumer ring of the previous part, with capacity 2 to the k and head and tail as padded longs. Five questions.
+
+Part a: with capacity 1024, which slot holds item number 1,000,000? Why may the indices be 64-bit counters that never wrap, and how long would a wrap take at 10 to the 9 items per second?
+
+Part b: what do the release on tail and the acquire on it guarantee? What breaks on Arm64 with a plain store?
+
+Part c: why is the ring wait-free for both sides, and why does it need no Interlocked operation?
+
+Part d: why clear the slot after reading when T is a reference type?
+
+Part e: write a stress test that would catch the bug of part b, and report what it observes on this machine.
+
+Pause here and answer before going on.
+
+Answer a. 1,000,000 masked with 1023 equals 576. A signed 64-bit counter reaches 2 to the 63 minus 1, about 9.2 times 10 to the 18. That is more than 292 years at 10 to the 9 items per second. And with 32-bit counters the tests would still work modulo 2 to the 32, because C divides 2 to the 32.
+
+Answer b. By proposition 6, step two: if the consumer sees tail equal to t plus 1, it sees item t. With a plain store on Arm64, or a JIT reordering, tail may become visible first, and the consumer reads a stale slot: the previous lap's value. The pair on head protects the producer from overwriting an unread slot.
+
+Answer c. By proposition 7: bounded straight-line code, and one writer per index, so ordered plain stores suffice.
+
+Answer d. Otherwise the array keeps every dequeued object alive until its slot is overwritten one lap later: up to C objects retained, and possibly promoted to generation 2.
+
+Answer e, the stress test, as an order of operations. Start a consumer thread that keeps an expected counter starting at zero. While expected is below N, it tries to dequeue. On success, it compares the value with expected, counts an out-of-order event if they differ, and increments expected. On failure, it calls Thread spin-wait with one, which never sleeps. On the main thread, the producer loops i from zero to N minus 1, and for each i keeps trying to enqueue i, calling Thread spin-wait with one between failed attempts. Then join the consumer, and assert that expected equals N and the out-of-order count is zero.
+
+The payload is its own sequence number. A lost, duplicated or stale item fails at once; a sum check would miss swaps.
+
+Observed on the i7-9750H under dot net 10: 5 times 10 to the 7 items, that is fifty million, with 0 out of order in the L12 program; and twenty million items in every run of the ring and spin programs, with 0 out of order.
+
+The catch: on x86 the test passes with or without the release, because TSO keeps write-to-write order. It can only catch the bug of part b on Arm64, or after a JIT reordering. That is the reason to run it there.
+
+Worked example six. List L12 question 11, an original exercise; checked by the L12 lock-free program. Get-or-add and backpressure.
+
+Three questions, quoted.
+
+Part a: “Two threads call dict dot GetOrAdd of key, Factory, on an empty ConcurrentDictionary of string and int at the same time. How many times can Factory run, how many values are stored, and what do both callers get? Why does the dictionary not run the factory under its lock?”
+
+Part b: “The factory opens a database connection. Make it run once with Lazy of T and explain which part may still run twice.”
+
+Part c: “A producer writes 1, 2, 3 into Channel dot CreateBounded of int, with capacity 2, with FullMode equal to Wait. What do TryWrite of 3 and WriteAsync of 3 do, and when does the latter complete? Why is this better than a ConcurrentQueue that the consumer polls?”
+
+Pause here and answer before going on.
+
+All three answers were observed on this machine, the i7-9750H under dot net 10.
+
+Answer a. Both calls miss the lock-free lookup, and both run the factory. Then each tries to add under its stripe lock. One wins; the loser discards its value and returns the stored one. So up to 2 runs, 1 value, and the same result for both callers. User code under the lock would block every key of that stripe for an unbounded time and could deadlock. Observed, with both threads forced into the factory by a barrier: the factory ran 2 times, both callers got 3, and the count was 1.
+
+Answer b. Store a lazy value instead. The get-or-add call's factory builds a new lazy wrapper whose body opens the connection, and the caller then reads the lazy's value. Two cheap lazy objects may be created, but only the stored one is evaluated, and its default mode runs the body once. Observed: the body ran once.
+
+Answer c. Try-write of 3 returns false. Write-async of 3 returns an incomplete value task that completes when the reader takes an item. Observed: pending, then completed after try-read returned 1; the order was 1, 2, 3. That is backpressure: the producer runs at the consumer's rate, with bounded memory and no spinning.
+
+Worked example seven. Bryant and O'Hallaron, Computer Systems: A Programmer's Perspective, third edition, chapter 12, section 12.7.5, practice problem 12.15, printed pages 1065 to 1066, with the answer on printed page 1075; also list L12 question 1.
+
+The problem, quoted: “Consider the following program, which attempts to use a pair of semaphores for mutual exclusion. Initially: s equals 1, t equals 0.” Thread one and thread two run the same four operations in the same order: P of s, V of s, P of t, V of t.
+
+“A. Draw the progress graph for this program. B. Does it always deadlock? C. If so, what simple change to the initial semaphore values will eliminate the potential for deadlock? D. Draw the progress graph for the resulting deadlock-free program.”
+
+The referenced material, from sections 12.5.1 to 12.5.2 and 12.7.5, in summary: P of s waits until s is greater than zero and decrements it. V of s increments it. The states in which a semaphore would be negative form its forbidden region. A deadlock state is one from which no trajectory can progress.
+
+Pause here and answer before going on.
+
+Answer A. On the progress graph, thread one's progress runs along the horizontal axis and thread two's along the vertical axis, each marked P of s, V of s, P of t, V of t. Semaphore s forbids the square between P of s and V of s on both axes. With t equal to 0, nobody can pass P of t, so t's forbidden region covers everything beyond P of t on either axis.
+
+Answer B. Every trajectory goes around the s square and reaches the point where both threads are at P of t. So yes, it always deadlocks. The list's exhaustive search finds that single terminal state.
+
+Answers C and D. Set t equal to 1. The graph then has two disjoint forbidden squares on the diagonal, and no deadlock. This agrees with the book.
+
+The interpretation. A blocked thread progresses only when another acts. That is the bottom of the progress hierarchy.
+
+Checklist for part nine. You should be able to write CAS from lr and sc in words, and say why the manual's answer is a test-and-set. You should be able to count roughly 3 n transactions in the unpadded lock example. You should be able to give the interleaving that makes the "improved" max lose a value. You should be able to replay the ABA chain with and without tags, versions 3 and 6. You should be able to compute slot 576 and the 292-year bound, and describe the sequence-number stress test. You should be able to state what get-or-add and a bounded channel do under the races in example six. You should be able to explain why the semaphore program always deadlocks and how t equal to 1 fixes it.
+
+Part ten. The empirical side.
+
+This part covers how to stress-test lock-free code, the spin-wait lockstep measured, a BenchmarkDotNet queue benchmark, how to read the console measurement, and contention profiling.
+
+Empirical side one. How to stress-test lock-free code.
+
+Six practices.
+
+First, sequence-number payloads. Producers emit 0, 1, 2 and so on, per producer, and consumers assert the exact next number. This detects loss, duplication, reordering and stale reads.
+
+Second, long runs in both regimes: 10 to the 8 operations, as in the lab; a tiny capacity to hit full and empty constantly, and a large one.
+
+Third, vary timing: random short spins on one side, different thread counts, Debug and Release, tier-0 and tier-1 code.
+
+Fourth, vary the hardware. Run on Arm64 if you can, such as Apple silicon, Graviton or Ampere: weaker ordering exposes missing barriers that x86 hides.
+
+Fifth, deterministic replays for known interleavings, as in worked example 4, and exhaustive model checking for small models, as the list L12 Python check script does.
+
+Sixth, write the invariant next to the code: who writes what, and which release pairs with which acquire.
+
+The key idea: a passing stress test samples interleavings; it never proves their absence. The proof is proposition 6; the test checks that you implemented it.
+
+Empirical side two. The spin-wait lockstep, measured.
+
+The policy in the L12 stress test: on full or empty, call the spin-wait structure's spin-once; after each success, reset it.
+
+Spin-once escalates: spins, then yields, then Thread sleep of one millisecond, which on Windows can last longer than 1 millisecond.
+
+The lockstep: the consumer drains the ring and sleeps. The producer fills it in microseconds and sleeps too. One lap per sleep. Picture the producer filling 1024 slots in a short burst and then sleeping, and the consumer draining 1024 in a short burst and then sleeping, over and over.
+
+The arithmetic. Twenty million divided by 1024 is 19,531 laps. They took 80.7 to 118.1 seconds. That is 4.1 to 6.0 milliseconds per lap, with CPU over wall time at 0.01. Measured on the i7-9750H under Windows 11 and dot net 10.0.1.
+
+The fix, measured on the same machine: spin-once with the sleep-one threshold set to minus one, or Thread spin-wait with one. Either gives 0.44 to 0.53 seconds. For long waits, block properly, with a channel or with events, instead of spinning.
+
+A side note from the sources: the L12 check program's second run took about 4 minutes this way.
+
+Empirical side three. A BenchmarkDotNet queue benchmark.
+
+The benchmark class, as an order of operations. It carries the memory diagnoser and the threading diagnoser. It moves 10,000,000 items per invocation. It has one parameter, capacity, set to 1024. It has three benchmark methods: a concurrent queue used as single-producer single-consumer, marked as the baseline; a bounded channel of that capacity; and the hand-made ring of that capacity. Each method calls one shared run routine, which starts a producer thread and a consumer thread with the same spin policy, and returns a checksum.
+
+One invocation moves 10 to the 7 items with two dedicated threads. BenchmarkDotNet repeats invocations and reports the mean; the error, which is the half-width of the 99.9 per cent confidence interval; the ratio against the baseline; and allocated bytes per operation.
+
+Use the same waiting policy in every method: motivation two shows it can dominate everything else.
+
+The lab target: a ring ratio of at most 0.5, and 0 bytes allocated per operation. This benchmark was not run for the deck; measure it in the lab. The source is the lab 12 readme.
+
+Empirical side four. Reading the console measurement.
+
+Six structures, three rounds each, in milliseconds for twenty million items, plus the ratio of the median to the concurrent queue's median. Measured with a stopwatch on the i7-9750H under dot net 10.0.1.
+
+Ring, unpadded: 775, 834 and 652. Ratio 1.66.
+
+Ring with padded long at offset 0: 981, 1042 and 921. Ratio 2.10.
+
+Ring with padded long at offset 64: 1004, 974 and 792. Ratio 2.08.
+
+Ring with offset 64 and cached indices: 511, 435 and 318. Ratio 0.93.
+
+The concurrent queue of long: 742, 468 and 455. Ratio 1, the reference.
+
+The bounded channel of long: 3676, 2557 and 2790. Ratio 5.96.
+
+Three readings. Offset 0 against offset 64 makes no visible difference here: the dominant cost is the true sharing of the indices, not false sharing. The cached ring is the only one ahead of the concurrent queue, by 7 per cent, which is within the run-to-run spread; the lab's target of 2 times is not shown by this run. And the threats to validity: a stopwatch, no pinning, so producer and consumer may land on simultaneous multithreading siblings, only 3 rounds, and laptop turbo.
+
+Empirical side five. Contention profiling for lock-free code.
+
+Five tools.
+
+Count retries: an Interlocked increment on a diagnostic counter per failed CAS, as list L12 question 8 does. Report only; remove it from production.
+
+Lock contention, where locks remain: the threading diagnoser's Lock Contentions column, and the runtime's contention start and stop events through dotnet-trace or PerfView, for example concurrent dictionary writes on one stripe.
+
+Line-level contention: on Linux, perf c2c, which shows cross-core HITM events on the line holding tail; on Windows, Intel VTune.
+
+Sleeping instead of spinning: compare CPU time with wall time, as in empirical side two, or use a thread-time view in PerfView, which shows waits in Thread sleep inside the spin-wait.
+
+Placement: record whether the two threads share a physical core through simultaneous multithreading and, on chips with core clusters, which cluster; pin them if you can.
+
+Checklist for part ten. You should be able to list the six stress-testing practices and say why a passing test proves nothing. You should be able to compute 19,531 laps and 4.1 to 6.0 milliseconds per lap. You should be able to describe the benchmark's baseline, its four reported columns, and the lab target. You should be able to read the six-row console table and name its threats. You should be able to name a tool for retries, for lock contention, for line-level contention, for accidental sleeping, and say what to record about placement.
+
+Part eleven. In-class exercises and the lab brief.
+
+This part covers five in-class exercises, the lab brief, and the bridge to the next class.
+
+In-class exercise one. Classify.
+
+For each, is it lock-free, and is it wait-free? Part a: a counter incremented by Interlocked increment. Part b: a counter incremented by a CAS loop. Part c: the ring's try-enqueue. Part d: a stack protected by a lock.
+
+Pause here and answer before going on.
+
+Part a: wait-free on x64. It is one lock inc instruction, with no retry loop in the program. On a load-linked store-conditional machine, the loop is in the hardware sequence, so it is lock-free there. Part b: lock-free, not wait-free, by proposition 2. Part c: wait-free under the single-producer single-consumer contract, by proposition 7. Part d: blocking, so neither, by proposition 1.
+
+In-class exercise two. Find the bug.
+
+A push routine, described. Allocate a new node. Loop forever. At point 1, set the node's next to the field head, read directly. At point 2, call Interlocked compare-exchange on head, with the node as the new value, and with a second direct read of head as the comparand. If the returned value equals the node's next, return. What can go wrong between point 1 and point 2?
+
+Pause here and answer before going on.
+
+The comparand re-reads head. If a push of X lands between point 1 and point 2, the comparand is X, the CAS succeeds, and it installs the node with the stale next: X is lost. Then the check fails, because X is not equal to the node's next. So the loop runs again, sets the node's next to head, which is now the node itself, and does the CAS again: a cycle. The fix: read head once into a local and use it for both next and the comparand.
+
+In-class exercise three. Ring arithmetic.
+
+A ring has capacity 4096. Part a: which slot holds item 10,000? Part b: tail equals 70,000 and head equals 65,904. How many items are in the ring, and can the producer enqueue? Part c: why must the capacity be a power of two for the mask?
+
+Pause here and answer before going on.
+
+Part a: 10,000 masked with 4095 equals 1808. Part b: 70,000 minus 65,904 equals 4096 items. The ring is full, and try-enqueue returns false. Part c: i masked with C minus 1 equals i modulo C only when C is 2 to the k, because the mask keeps the low k bits. Otherwise use the remainder operator, which is a division.
+
+In-class exercise four. Version tags.
+
+A tagged head packs version and index as the version shifted left by 32, combined with the index as an unsigned 32-bit number. The head is version 7, index 2. Thread A reads it. Thread B pops 2, pushes 5, pops 5, pushes 2. Part a: what is the head after B? Part b: what is A's CAS outcome? Part c: what happens in the same scenario with an untagged int head?
+
+Pause here and answer before going on.
+
+Part a: four successful operations, so version 11, index 2. Part b: A compares version 7 index 2 with version 11 index 2: it fails and rereads. Part c: the head is 2 again, so A's CAS succeeds with A's stale successor: ABA.
+
+In-class exercise five. Which line is hot?
+
+In the cached-index ring, the producer's head cache and the consumer's tail cache are padded long fields. Part a: which core writes each? Part b: why pad them, if each has a single user? Part c: how often does the producer now read the consumer's line?
+
+Pause here and answer before going on.
+
+Part a: the head cache is written by the producer only; the tail cache by the consumer only. Part b: without padding they could share a line with head or tail, or with each other, and each private write would invalidate the other core's copy: false sharing. Part c: only when the cache says full, so at most once per refill of the ring, instead of once per item.
+
+The lab brief.
+
+The folder is the lab 12 lock-free folder under Labs, with the code in the Lab12 folder under the benchmark project.
+
+The task: a single-producer single-consumer ring with a power-of-two capacity; head and tail as padded longs, size 128, with the value at offset 64; cached copies of the other side's index; volatile reads and writes; no allocation. Benchmark it against the concurrent queue of long and a bounded channel of long. Run a stress test of 10 to the 8 sequence-numbered items, 10 times. Write a Treiber stack with the ABA note. And sweep the capacity from 64 to 65,536.
+
+The targets: the ring at least 2 times the concurrent queue's throughput, which is a ratio of at most 0.5; 0 bytes allocated per operation; and the stress test passing every run.
+
+Record: the CPU, whether the two threads share a physical core, the capacity, and the waiting policy.
+
+Use a waiting policy that never sleeps in the timed loop, either Thread spin-wait or spin-once with the sleep-one threshold at minus one, and say which.
+
+The next class.
+
+Class 13 is the operating system, input and output, and async. It covers what happens when a thread blocks: system calls, context switches and the scheduler. Then input and output completion, the thread pool, and the async and await state machines. And the channel again, as the async pipeline stage it was designed to be.
+
+The key idea of the bridge: today the thread spun while waiting. Next class: how to wait without spinning, and what that costs.
+
+Checklist for part eleven. You should be able to classify the four counters and stacks. You should be able to find the double-read bug and the cycle it creates. You should be able to do ring arithmetic with masks. You should be able to replay a tagged head through four operations. You should be able to state the lab's task, targets and what to record.
+
+Support part one. Pitfalls.
+
+Each pitfall is said as the error, then the correction. They come in three groups, as in the deck: CAS loops; memory reuse and layout; and waiting, contracts and testing.
+
+Group one, CAS loops.
+
+The error is a side-effecting compute step inside a CAS loop. The correction is to keep the body pure, because it runs again on every retry, and to log or allocate once after the loop.
+
+The error is re-reading the shared location for the comparand instead of using the value the decision was based on, as in worked example 3, part c. The correction is to read once into a local, decide on it, CAS against it, and retry with the value CAS returned.
+
+The error is swapping the compare-exchange arguments. The correction is to remember that the new value comes before the expected value.
+
+The error is expecting CAS to compare objects by their equals method. The correction is to remember that CAS uses reference identity, and that a double compares bits.
+
+The error is assuming lock-free means faster than a lock. The correction is to remember that, uncontended, a lock is one read-modify-write, and, contended, both serialize on a line. Lock-free is about progress, not speed.
+
+Group two, memory reuse and layout.
+
+The error is pooling nodes, or using indices, without version tags. The correction is a version tag packed with the index, or not recycling at all. Otherwise: ABA.
+
+The error is leaving ring slots uncleared for reference types. The correction is to clear the slot after reading, so dead objects are not kept alive and promoted to generation 2.
+
+The error is declaring head and tail as adjacent fields. The correction is to pad them apart, so false sharing is not added on top of the true sharing.
+
+The error is a padded long with field offset 0 used as a class field. The correction is offset 64, because offset 0 shares a line with the fields before it, as class 11 showed.
+
+The error is believing padding fixes everything. The correction is to recognise that indices read by the other side on every operation are truly shared, and to cache them.
+
+Group three, waiting, contracts and testing.
+
+The error is spinning without a pause or backoff. The correction is pause hints and backoff, because a bare spin burns the core the other thread needs, worst with simultaneous multithreading siblings or few cores.
+
+The error is the opposite: the spin-wait structure's spin-once in a long producer and consumer wait. The correction is a policy that never sleeps, or a proper blocking wait, because spin-once sleeps and was about 200 times slower here, on the i7-9750H under dot net 10.
+
+The error is two producers on a single-producer structure. The correction is to name, document and test the contract and keep each side on one dedicated thread, because the corruption is silent.
+
+The error is calling the concurrent dictionary's count or to-array in a hot loop. The correction is to keep them off hot paths, because they take every lock.
+
+The error is a concurrent queue plus polling. The correction is a channel with await, which gives backpressure and no busy wait.
+
+The error is testing only on x86, where total store order hides missing release and acquire. The correction is to run the stress test on Arm64 as well.
+
+Support part two. Spoken formula sheet.
+
+For active recall: pause after each item's name, say the formula yourself, then hear the answer.
+
+Formula one, compare-and-swap. CAS of location, expected, new: the old value is the contents of the location; if the old value equals expected, the location receives new; return the old value; all as one indivisible step. Success if and only if the returned value equals the comparand.
+
+Formula two, the Interlocked compare-exchange argument order: reference to the location, then the new value, then the comparand.
+
+Formula three, precedence. A precedes B if A's response comes before B's invocation; otherwise they overlap.
+
+Formula four, the progress hierarchy. Wait-free implies lock-free, which implies obstruction-free. Holding a lock while descheduled is not obstruction-free.
+
+Formula five, contention. With k threads on one location, at most one CAS succeeds per ownership transfer of the line, and k minus 1 fail.
+
+Formula six, the version tag. The packed head equals the version shifted left by 32, combined with the index as an unsigned 32-bit number. The tag wraps after 2 to the 32, that is 4,294,967,296, successful operations.
+
+Formula seven, the ring slot. Position i lives in slot i masked with C minus 1, where C equals 2 to the k. That equals i modulo C only when C is a power of two.
+
+Formula eight, ring occupancy. Occupancy equals tail minus head, between 0 and C. Empty if and only if it is 0; full if and only if it is C.
+
+Formula nine, the producer's condition. The producer writes position t only if t minus head is less than C; the previous occupant, at position t minus C, is then below head and was consumed.
+
+Formula ten, the cached lower bound. Because head only grows, t minus the head cache is greater than or equal to t minus head. Not full by the cache implies not full.
+
+Formula eleven, the concurrent queue slot protocol. Slot sequence starts at i. Enqueue at t when sequence equals t; publish sequence t plus 1. Dequeue at h when sequence equals h plus 1; free with sequence h plus C.
+
+Formula twelve, the wrap bound. A signed 64-bit counter reaches 2 to the 63 minus 1, about 9.2 times 10 to the 18: more than 292 years at 10 to the 9 items per second.
+
+Formula thirteen, lockstep laps. Twenty million items divided by 1024 slots is 19,531 laps; at 80.7 to 118.1 seconds, that is 4.1 to 6.0 milliseconds per lap.
+
+Formula fourteen, the worked mask results. 1,000,000 masked with 1023 is 576. 10,000 masked with 4095 is 1808. 70,000 minus 65,904 is 4096: full.
+
+Support part three. Implementation routines, described.
+
+Routine one, atomic maximum. Inputs: a reference to target, and a value. Volatile-read target into current. While value exceeds current, compare-exchange target with value against current; if the returned value equals current, return; otherwise adopt the returned value as current. The trap: a fresh read as the comparand, which can lower the maximum.
+
+Routine two, Treiber push. Input: a value. Allocate a fresh node. Loop: volatile-read head into a local, set the node's next to that local, compare-exchange head with the node against the local, return on success, spin once on failure. The trap: reading head twice, which loses a node and can create a cycle.
+
+Routine three, Treiber try-pop. Loop: volatile-read head into a local; if null, report empty; otherwise compare-exchange head with the local's next against the local; on success return the local's value; on failure spin once. The trap: pooled or recycled nodes, which bring back ABA.
+
+Routine four, tagged pop from an index pool. Volatile-read the packed head, extract the index, pack the successor index with the version plus one, compare-exchange the packed head, and return the index on success. The trap: a version wider than 32 bits would need a 128-bit CAS that dot net does not expose.
+
+Routine five, ring try-enqueue. Producer only. Plain-read own tail, volatile-read head, return false if their difference equals the capacity, write the slot at tail masked, volatile-write tail plus one. The trap: a plain store of tail, which on Arm64 can publish the index before the slot.
+
+Routine six, ring try-dequeue. Consumer only. Plain-read own head, volatile-read tail, return false if equal, read the slot at head masked, clear it if the type holds references, volatile-write head plus one. The trap: not clearing the slot, which keeps up to C dead objects alive.
+
+Routine seven, cached-index try-enqueue. Compare tail with the private head cache; only when it looks full, refresh the cache with one volatile read of head and test again; then write the slot and volatile-write tail. The trap: unpadded caches, which bring false sharing back.
+
+Routine eight, the sequence-number stress test. Consumer thread: keep an expected counter, dequeue, count mismatches, spin with Thread spin-wait of one when empty. Producer: enqueue zero to N minus 1, spinning when full. Join and assert expected equals N and zero mismatches. The trap: running it only on x86, where it cannot catch a missing release.
+
+Routine nine, expensive factory in the concurrent dictionary. Get-or-add a lazy wrapper whose body does the expensive work, then read its value. The trap: putting the expensive work directly in the factory, which may run twice.
+
+Routine ten, bounded channel with backpressure. Create a bounded channel with single reader and single writer set and full mode Wait. The consumer reads all items asynchronously and checks each sequence number. The producer awaits write-async for each item, then marks the writer complete, then awaits the consumer. The trap: a synchronous try-write and try-read spin loop, which was the slowest option measured.
+
+Support part four. Reading route.
+
+Addresses only.
+
+Bryant and O'Hallaron, Computer Systems: A Programmer's Perspective, third edition, section 12.5, Synchronizing Threads with Semaphores.
+
+Bryant and O'Hallaron, third edition, section 12.7, Other Concurrency Issues; practice problem 12.15 on printed pages 1065 to 1066, with its answer on printed page 1075.
+
+Richter, CLR via C sharp, fourth edition, chapter 29, Primitive Thread Synchronization Constructs.
+
+Richter, fourth edition, chapter 30, Hybrid Thread Synchronization Constructs.
+
+Albahari, C sharp 5.0 in a Nutshell, chapter 22, Advanced Threading.
+
+Hennessy and Patterson, sixth edition, section 5.5, on synchronization primitives, load-linked and store-conditional, and spin locks, printed pages 413 to 414, for worked examples 1 and 2; exercises 5.32 and 5.33 on printed page 461.
+
+Toub, Performance Improvements in dot net 10, and in dot net 11, the threading sections, on the Microsoft dot net developer blogs.
+
+The System Threading Channels documentation on Microsoft Learn, and the dotnet runtime sources of the concurrent queue and the concurrent dictionary on GitHub.
+
+Herlihy, Shavit and co-authors, The Art of Multiprocessor Programming, second edition: chapters 2 and 3, 5, 7, 10 and 11, and 13. And McKenney's perfbook, chapters 9 and 14.
+
+Exercises: list L12, questions 1, 2, 5, 6, 7, 8, 9, 10 and 11, with the check program in the L12 lock-free folder and the L12 Python check script. The lab is lab 12, lock-free.
+
+Support part five. Self-test.
+
+Eight questions from the deck. After each, pause and answer aloud, then continue.
+
+Question one. Define lock-free and wait-free. Which is the single-producer single-consumer ring, and which is the Treiber stack? Prove one claim.
+
+Pause here and answer before going on.
+
+Question two. Where is the linearization point of push and of try-pop in the Treiber stack?
+
+Pause here and answer before going on.
+
+Question three. Construct an ABA interleaving for an index-based pool stack, and fix it with a version tag.
+
+Pause here and answer before going on.
+
+Question four. Why does the ring need release on the index write and acquire on the index read? What breaks on Arm64 without them?
+
+Pause here and answer before going on.
+
+Question five. Explain why get-or-add with a factory may call the factory twice, and how to make an expensive factory run once.
+
+Pause here and answer before going on.
+
+Question six. Under contention, why can a CAS counter be slower than per-thread counters merged on read?
+
+Pause here and answer before going on.
+
+Question seven. Why did padding the ring's indices not make it faster, and what did?
+
+Pause here and answer before going on.
+
+Question eight. Design a stress test that would catch a missing volatile write in the ring. Where must it run?
+
+Pause here and answer before going on.
+
+The rules file has one different seventh question: when would you choose a channel over a concurrent queue, and what does the bounded full mode Wait give you? Part seven and worked example six answer it.
+
+Support part six. Glossary.
+
+ABA: a CAS succeeds because a location went from A to B and back to A, although the state the thread reasoned about is gone.
+
+Acquire read: a read after which no later memory access can be moved before it; it pairs with a release write to make published data visible.
+
+Backpressure: a full bounded queue slows the producer to the consumer's rate instead of growing memory.
+
+Blocking: a progress condition in which a stopped thread can stop all others, typically by holding a lock.
+
+Bounded queue: a queue with a fixed capacity that rejects, blocks or waits when full.
+
+Compare-and-swap, CAS: an indivisible read, compare with an expected value, and conditional store, returning the old value.
+
+Concurrent bag: a library collection with per-thread lists, good when the same thread adds and takes.
+
+Concurrent dictionary: a library map with lock-free reads and striped locks for writes.
+
+Concurrent queue: a library multi-producer multi-consumer queue built from linked ring segments with per-slot sequence numbers.
+
+Contention: many threads competing for one cache line, serializing on its ownership.
+
+False sharing: unrelated variables on one cache line, so writes to one invalidate readers of the other.
+
+History: the sequence of invocation and response events of all threads.
+
+Hazard pointers: an unmanaged-memory technique that prevents freeing a node another thread may still compare against.
+
+Linearizability: each operation appears to take effect at one instant between its invocation and its response.
+
+Linearization point: that instant, usually the successful CAS.
+
+Load-linked and store-conditional: an instruction pair in which the store succeeds only if the reservation set by the load is intact.
+
+Lock-free: whenever threads take steps, some operation completes in a finite number of steps.
+
+Obstruction-free: a thread running alone completes in a finite number of its own steps.
+
+Padded long: class 11's 128-byte structure holding one long at offset 64, so it owns a cache line.
+
+Release write: a write before which no earlier memory access can be moved after it; it publishes data.
+
+Single-producer single-consumer ring: a power-of-two array with a producer-owned tail and a consumer-owned head, needing no read-modify-write.
+
+Spin-wait: the library helper whose spin-once escalates from spinning to yielding to sleeping.
+
+Treiber stack: a lock-free linked stack whose push and pop each CAS the head.
+
+True sharing: one variable written by one core and read by another, so every access moves the line.
+
+Version tag: a counter packed with an index so that every change produces new bits.
+
+Wait-free: every operation completes in a bounded number of its own steps.
+
+Support part seven. The whole topic in five lines.
+
+One. Linearizability gives each operation one instant; lock-free means system-wide progress and wait-free per-thread progress, and neither means speed.
+
+Two. A CAS loop reads, computes purely, CASes against the value it decided on, and retries with the returned value: lock-free, not wait-free.
+
+Three. The garbage collector removes classic ABA for fresh nodes; pooled nodes and indices need version tags.
+
+Four. Contention serializes on a line, so back off, shard, batch and cache, and choose a waiting policy that does not sleep by accident; the library's queue, dictionary and channels cover most needs, so know their slow paths.
+
+Five. A narrower contract, single producer and single consumer, allows a wait-free ring with only acquire and release, which must be proved, stress-tested, and measured against the library.

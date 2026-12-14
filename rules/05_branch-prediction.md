@@ -2,7 +2,7 @@
 
 > **Class** - 05 (deck: Aula/class-05/class-05-branch-prediction.pdf; lab: Labs/lab-05-branch-prediction/)
 > **Main book** - CS:APP 3e §3.6 (Control, incl. conditional moves), §5.11 (Some Limiting Factors: branch prediction and misprediction penalties); Fog MA §3 (Branch prediction)
-> **Other refs** - H&P 6e ch 3 (dynamic branch prediction); Stallings 8e ch 14 (Instruction-Level Parallelism and Superscalar Processors); Watson 2e ch 5 (General Coding and Class Design: exceptions, interface dispatch); Richter 4e ch 20 (Exceptions and State Management); BenchmarkDotNet hardware counters <https://benchmarkdotnet.org/articles/configs/diagnosers.html> **[not fetched]**
+> **Other refs** - H&P 6e ch 3 (dynamic branch prediction); Stallings 8e ch 14 (Instruction-Level Parallelism and Superscalar Processors); Watson 2e ch 5 (General Coding and Class Design: exceptions, interface dispatch); Richter 4e ch 20 (Exceptions and State Management); Bakhvalov, *Performance Analysis and Tuning on Modern CPUs* 2e (2024) Ch. 10 (Optimizing Branch Prediction); Akinshin, *Pro .NET Benchmarking* (2019) Ch. 7 (CPU-Bound Benchmarks, section Branch Prediction); BenchmarkDotNet hardware counters <https://benchmarkdotnet.org/articles/configs/diagnosers.html> **[not fetched]**
 > **Model course** - CMU 15-213 L3-4 (Machine Programming: control); Cornell CS 3410 wk 6 (RISC-V control flow)
 
 ---

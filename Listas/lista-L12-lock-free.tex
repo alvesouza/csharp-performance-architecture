@@ -395,8 +395,8 @@ misses: $\approx 3n$ coherence transactions, all useless, and A's critical secti
 release, then one invalidation and the spinners' misses.}
 \par\textbf{Answer.} The example above: unpadded, $\approx 3$ coherence transactions per write in the critical section; padded, none until the release.
 Agrees with the manual (false sharing between the lock and the guarded data, fixed by padding).
-\par\textit{In the course.} The SPSC ring of Question 10 pads \texttt{head} and \texttt{tail} to 128 bytes for the same reason (two lines, so the
-adjacent-line prefetcher does not couple them either), and \texttt{ConcurrentQueue<T>} pads its indices.
+\par\textit{In the course.} The SPSC ring of Question 10 keeps \texttt{head} and \texttt{tail} in \texttt{PaddedLong} fields (a 128-byte struct with the value at
+offset 64) for the same reason: the two values are 128 bytes apart, so they never share a line or an adjacent-line pair, and each value's line holds only padding. \texttt{ConcurrentQueue<T>} pads its indices the same way (\texttt{Head} at offset 64, \texttt{Tail} at 128).
 \refbib{H\&P 6e \S5.5; \texttt{rules/11\_multicore-memory-model.md}, ``False sharing''; \texttt{rules/12\_lock-free.md}, ``SPSC ring buffer''.}
 \end{sol}
 
@@ -488,9 +488,10 @@ match again at that moment: practically impossible, but not zero (hence 64-bit-w
 % ---------------------------------------------------------------- Q10
 \questao{Proving the SPSC ring correct, then stress-testing it (hard).}
 \origem{original exercise on the single-producer/single-consumer ring, built on \texttt{rules/12\_lock-free.md} ``SPSC ring buffer'', ``Testing'' and its \texttt{SpscRing<T>} code pattern;
-deck slides ``SPSC ring: state and the producer side'', ``SPSC ring: the consumer side'', ``Why the ring is correct (and fast)'', ``Testing lock-free code''.}
+deck slides ``SPSC ring: state and the producer side'', ``SPSC ring: the consumer side'', ``Proposition 6: the ring is a correct FIFO without any RMW'',
+``Proposition 7: the ring is wait-free for both sides'', ``Empirical side 2: the \texttt{SpinWait} lockstep, measured'', ``Worked example 5 (list L12 Q10)''.}
 
-Use the \texttt{SpscRing<T>} of \texttt{rules/12\_lock-free.md} (capacity $2^k$, \texttt{head} and \texttt{tail} as \texttt{long}s padded to 128 bytes, producer
+Use the \texttt{SpscRing<T>} of \texttt{rules/12\_lock-free.md} (capacity $2^k$, \texttt{head} and \texttt{tail} as \texttt{long}s in \texttt{PaddedLong} fields, 128 bytes with the value at offset 64, producer
 \texttt{TryEnqueue}: full test \texttt{tail - Volatile.Read(head) == capacity}, write slot, \texttt{Volatile.Write(tail, tail + 1)}; consumer \texttt{TryDequeue}: empty test
 \texttt{Volatile.Read(tail) == head}, read slot, clear it if \texttt{T} contains references, \texttt{Volatile.Write(head, head + 1)}).
 \begin{enumerate}[label=(\alph*)]
@@ -516,13 +517,20 @@ the producer from overwriting a slot not yet read.}
 \passo{3 (c)}{Each operation is a bounded number of steps (two reads, one write, one release store) that never waits for the other side; a full/empty result is returned
 immediately. Each index has exactly one writer, so no read-modify-write race exists: ordered plain stores suffice.}
 \passo{4 (d)}{Otherwise the array keeps a reference to every dequeued object until its slot is overwritten one lap later: up to $C$ objects kept alive and possibly promoted to gen2 (Class 09).}
-\passo{5 (e)}{Test (\texttt{Listas/check/L12/LockFree}): the producer enqueues the sequence $0, 1, \dots, N-1$ with $N = 5\times10^7$ (spinning with \texttt{SpinWait} when full); a
-consumer thread asserts that each dequeued value equals the expected next number; also capacity edge cases. Observed: 50,000,000 items, strictly increasing, 0 out of order;
+\passo{5 (e)}{Test (\texttt{Listas/check/L12/LockFree}): the producer enqueues the sequence $0, 1, \dots, N-1$ with $N = 5\times10^7$; a
+consumer thread asserts that each dequeued value equals the expected next number; also capacity edge cases. Both sides wait with
+\texttt{SpinWait.SpinOnce(sleep1Threshold: -1)} when the ring is full or empty, and \texttt{Reset()} after each success. The \texttt{-1} matters: plain
+\texttt{SpinOnce()} escalates from spinning to \texttt{Thread.Yield}, \texttt{Sleep(0)} and finally \texttt{Thread.Sleep(1)}, which on Windows lasts a few ms. The two
+sides then fall into a lockstep: the consumer drains the ring and sleeps, the producer fills all 1024 slots in microseconds and sleeps too, so the ring advances one lap per
+sleep. Deck class 12 measured 4--6 ms per lap with the CPU 99\% idle: 80--118 s for $2\times10^7$ items instead of about 0.5 s, and this test with plain
+\texttt{SpinOnce()} took minutes per run. With \texttt{sleep1Threshold: -1} the waiter never sleeps, and the whole check program ran in about 10 s. A waiting policy
+is a performance decision; it does not change correctness (both variants pass). Observed: 50,000,000 items, strictly increasing, 0 out of order;
 the fifth enqueue into a capacity-4 ring reports full; capacity 1000 is rejected. A missing release would show up as a value from the previous lap (out of order) --- on Arm64; on
 this x86 machine the test passes either way, which is exactly the rules' warning.}
 \par\textbf{Answer.} (a) Slot 576; no wrap in $> 292$ years. (b) Release/acquire publish the slot before the index. (c) Single writer per index, bounded steps. (d) Avoid keeping garbage alive.
 (e) Sequence-number stress test; it passes here and must also run on Arm64.
-\refbib{\texttt{rules/12\_lock-free.md}, ``SPSC ring buffer'', ``Testing'', pitfalls on padding and clearing slots; \texttt{rules/11\_multicore-memory-model.md}, ``.NET memory model''.}
+\refbib{\texttt{rules/12\_lock-free.md}, ``SPSC ring buffer'', ``Testing'', pitfalls on padding and clearing slots; \texttt{rules/11\_multicore-memory-model.md}, ``.NET memory model'';
+deck class 12, ``Motivation 2: the waiting policy is part of the algorithm'', ``Empirical side 2: the \texttt{SpinWait} lockstep, measured''.}
 \end{sol}
 
 % ---------------------------------------------------------------- Q11

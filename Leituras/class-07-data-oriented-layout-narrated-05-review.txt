@@ -1,0 +1,241 @@
+Class 07, Data-Oriented Layout and Value Types. Part 5 of 5: the support parts for review.
+
+Support parts.
+
+What follows are seven support parts for review: a pitfall review, a spoken formula sheet, the implementation routines, the reading route and exercises, a self-test, a glossary, and the whole topic in five lines.
+
+Support part one. Pitfall review.
+
+Each pitfall is said as the error, then the correction.
+
+The error is reading an array element into a local and modifying the local. The correction is to modify the element directly, or to take a ref local to it.
+
+The error is mutating the foreach loop variable over a struct array, or copying each large element into it. The correction is ref iteration over a span of the array.
+
+The error is trying to mutate a struct inside a List through its indexer. The correction is CollectionsMarshal dot AsSpan over the list and ref access, without adding or removing while you hold the span.
+
+The error is passing large structs by value through many calls. The correction is in, ref readonly, or ref.
+
+The error is calling a member that is not readonly on an in parameter or a readonly field. The correction is a readonly struct, or readonly members. Check the JIT output for a stack copy before the call.
+
+The error is returning large structs from properties inside a loop. The correction is ref returns, or working on the array directly.
+
+The error is storing structs as object or behind a non-generic interface. The correction is a generic method constrained to the interface, which becomes a constrained call with no box.
+
+The error is a struct dictionary key without IEquatable of itself, which allocated 72 bytes per lookup on dot NET 10 on the course machine. The correction is a readonly record struct, which allocated 0.
+
+The error is passing value types to params object APIs such as string dot Format. The correction is a generic or interpolation-handler API, which allocates only the string.
+
+The error is believing that a struct is always cheap. The correction is to remember that reference fields inside a struct still cause pointer chasing, and still make the garbage collector scan the array.
+
+The error is declaring struct fields in an order that wastes bytes to padding. The correction is to write them largest alignment first, or to use the Auto layout.
+
+The error is Pack equal to 1 to save memory. The correction is to keep Pack for wire formats; misaligned access is slower.
+
+The error is assuming Sequential layout for a struct that holds a reference. The correction is to measure with Unsafe dot SizeOf and Unsafe dot ByteOffset: the runtime reorders such structs.
+
+The error is the struct of arrays everywhere. The correction is to lay out for the hot loops only; operations on a whole entity prefer the array of structs.
+
+The error is benchmarking the struct of arrays with a loop that uses every field. The correction is to recognise that the array of structs is already optimal for that pattern.
+
+The error is padding with Size equal to 64 and the value at offset 0. The correction is Size equal to 128 with the value at field offset 64, so the value never shares a line with the array header or a neighbour.
+
+The error is an index that dangles after a swap-and-pop removal. The correction is to update or invalidate the moved element's indices, usually with generation counters.
+
+The error is a layout benchmark whose working set fits in cache, or whose objects are always allocated in order. The correction is two sizes, one inside level two and one far above level three, and a shuffled case.
+
+Support part two. The spoken formula sheet.
+
+For each formula, pause after its name, say the formula yourself, then hear the answer.
+
+Formula one, the useful-bytes ratio. Pause. The answer: the bytes the loop reads or writes per element, divided by the bytes brought into cache per element.
+
+Formula two, the offset of the first field. Pause. The answer: zero.
+
+Formula three, the offset of a later field. Pause. The answer: the ceiling of the previous field's offset plus its size, divided by this field's alignment, times this field's alignment.
+
+Formula four, the alignment of a record. Pause. The answer: capital A equals the maximum of the field alignments.
+
+Formula five, the size of a record. Pause. The answer: the ceiling of the last field's offset plus its size, divided by capital A, times capital A.
+
+Formula six, the size of a reference-type object. Pause. The answer: the maximum of 24 and 8 times the ceiling of 16 plus F, over 8, where F is the bytes of the laid-out fields.
+
+Formula seven, the bytes of an array of n elements of size S. Pause. The answer: the maximum of 24 and 8 times the ceiling of 24 plus n times S, over 8. S is 8 for references.
+
+Formula eight, the traffic of the array of structs. Pause. The answer: n times S, the padded struct size.
+
+Formula nine, the traffic of a class array. Pause. The answer: n times the sum of 8 and O, the object size.
+
+Formula ten, the traffic of the struct of arrays. Pause. The answer: n times the sum of the sizes of the used fields.
+
+Formula eleven, rho. Pause. The answer: n times the sum of the used field sizes, divided by the traffic B of the layout. Rho of the struct of arrays is always 1.
+
+Formula twelve, the sorting theorem. Pause. The answer: with sizes multiples of their alignments, alignments powers of two, and fields in non-increasing alignment, there is no internal padding, each offset is the sum of the sizes before it, and the size is the ceiling of the sum of all sizes over capital A, times capital A, which is the minimum over all orders.
+
+Formula thirteen, the waste of a layout. Pause. The answer: the size minus the sum of the field sizes; after sorting, only trailing padding below capital A remains.
+
+Formula fourteen, Proposition two. Pause. The answer: under the three hypotheses, the time of a layout is about its traffic divided by the bandwidth W; the struct-of-arrays time over the array-of-structs time is about the used bytes over S; the array-of-structs time over the class time is about S over 8 plus O.
+
+Formula fifteen, the expected last-level-cache misses per element. Pause. The answer: about the traffic B of the layout divided by 64 times n.
+
+Formula sixteen, the bytes of a PaddedLong array of 4 elements. Pause. The answer: 24 plus 4 times 128, which is 536.
+
+Support part three. Implementation routines.
+
+Each routine is described as its order of operations, never as code.
+
+Routine one, measure a layout. For a struct, call Unsafe dot SizeOf for the size, and Unsafe dot ByteOffset between a reference to the struct and a reference to each field for the offsets. For a class, measure from the method-table pointer. Or run ObjectLayoutInspector. The trap: reasoning from the source instead of measuring, especially for structs that hold references.
+
+Routine two, measure allocation size. Warm up. Read GC dot GetAllocatedBytesForCurrentThread. Run the allocation ten thousand to one hundred thousand times, storing each result in a static. Read the counter again and divide the difference by the count. The trap: without the static, the JIT may remove the allocation or, since dot NET 10, put a non-escaping box on the stack.
+
+Routine three, update a struct array in place. Take a span over the array and iterate by ref, updating each element's fields. For a List of structs, get the span with CollectionsMarshal dot AsSpan first. The trap: a plain loop variable is a copy, and adding to or removing from the list while holding the span leaves you writing into a stale array.
+
+Routine four, the struct-of-arrays step. Take a span over the written array and a read-only span over the read array; loop with the index bounded by the written span's length; update. Repeat for the next pair of arrays. The trap: spans of different lengths make the JIT clone the loop; keep the lengths equal so only the fast copy runs.
+
+Routine five, remove a defensive copy. Find in parameters and readonly fields of struct type whose members are called. Make the struct readonly, or mark each non-mutating member readonly. Confirm in the JIT output that the stack copy before the call is gone. The trap: a small inlined member may hide the copy in a probe and bring it back when it grows.
+
+Routine six, remove boxing. Replace object and non-generic interface parameters with a generic type parameter constrained to the interface. For dictionary keys, use a readonly record struct or implement IEquatable of itself with a typed Equals and HashCode dot Combine. Confirm with the MemoryDiagnoser that Allocated is 0. The trap: boxing is invisible in the source.
+
+Routine seven, hot and cold split. List the fields each hot transform touches. Move them into a dense struct array; move the rest into a parallel array of a class; link the two by index. The trap: a pointer from hot to cold inside the hot struct brings the reference traffic back.
+
+Routine eight, existential processing. Replace a per-entity flag with an index array of the entities in that state. Loop over the index array only. On a state change, move the index from one array to another. The trap: indices dangle after swap-and-pop removals unless you update them or use generation counters.
+
+Routine nine, per-thread counters. Declare an explicit-layout struct of size 128 with the long value at field offset 64. Allocate one slot per processor. Each thread writes only its own slot. The trap: size 64 with offset 0 leaves slot 0 on the same line as the array length, which every thread reads.
+
+Routine ten, the layout benchmark. Allocate everything in a global setup, including a shuffled copy of the object array. Mark the class version as baseline. One frame per invocation. Use the memory diagnoser, and the disassembly diagnoser. Run two sizes, one inside level two and one far above level three. Report ratios, spread, the CPU and the cache sizes. The trap: a working set that fits in cache makes every layout look alike.
+
+Support part four. Reading route and exercises.
+
+Addresses only; the statements are in the books and the list.
+
+Read first Fabian, Data-Oriented Design, chapter one, then chapter four, then chapter eight, then chapter nine. Optional: chapter three and chapter fifteen.
+
+Then Kokosa, Pro dot NET Memory Management, second edition, chapter four from page 131, and chapter thirteen from page 581.
+
+Then CS APP third edition, section 3.9 from page 301, with section 3.9.3 on data alignment; section 6.2 from page 640; and section 6.5 from page 669.
+
+For the C sharp language side: Richter, CLR via C sharp, fourth edition, chapter five; Wagner, More Effective C sharp, second edition, items 3, 4 and 5; Hejlsberg, The C sharp Programming Language, fourth edition, chapter eleven, page 607, and chapter eighteen for fixed-size buffers; Alls, chapter three; Watson, second edition, chapter five.
+
+The rules file adds two more references that the deck does not list: Bakhvalov, Performance Analysis and Tuning on Modern CPUs, second edition, chapter eight, section 8.1, Cache-Friendly Data Structures; and Akinshin, Pro dot NET Benchmarking, chapter eight, Memory-Bound Benchmarks, on struct alignment. It also summarises Fabian chapter nine, which the deck lists only as reading: avoid aliasing through fields, keep loop bodies simple, and give the optimiser local values.
+
+The exercises. CS APP practice problem 3.44, page 311, book solution page 381, with the corrections in worked example one. Practice problem 3.45, pages 311 to 312, book solution pages 381 to 382, with the correction in worked example two. Practice problem 6.18, pages 673 to 674, book solution page 702, and practice problem 6.20, pages 674 to 675, both with corrections in worked example three.
+
+List L07: question 1 is practice problem 3.44; question 2 is practice problem 3.45; question 4 is practice problem 6.18; question 7 is the byte, long, byte, int reordering; question 8 is which lines allocate; question 9 is the increment through an in parameter; question 10 is array of structs or struct of arrays in bytes. The checker is L07-check.py, and the measuring program is the L07 check program.
+
+Support part five. Self-test.
+
+Ten questions. Each one is followed by a pause cue, then the answer.
+
+Question one. How many bytes does a ParticleC object occupy on 64-bit, and how many does a ParticleS occupy inside an array? Pause here and answer before you go on.
+
+The answer. The object is 32 bytes: 8 of header, 8 of method-table pointer, 16 of fields. In an object array it also costs an 8-byte reference slot. A ParticleS takes 16 bytes inside an array, with nothing else.
+
+Question two. Reorder a struct with a byte a, a long b, a byte c and an int d to minimize its size; give both sizes and prove the second is minimal. Pause here and answer before you go on.
+
+The answer. Declared, 24 bytes; sorted as long, int, byte, byte, 16 bytes. Proof: the data is 14 bytes, any size is a multiple of 8, so the size is at least the ceiling of 14 over 8, times 8, which is 16, and the sorted order reaches it.
+
+Question three. Which of these box: 5 assigned to object; 5 assigned to the non-generic IComparable; a constrained generic Compare called with an int; an interpolated string holding 5, in C sharp 10 or later? Pause here and answer before you go on.
+
+The answer. The first two box, 24 bytes each. The constrained generic call does not. The interpolated string does not box; it allocates only the string.
+
+Question four. When does calling a method on an in parameter make a defensive copy, how do you prevent it, and how do you see it in the JIT output? Pause here and answer before you go on.
+
+The answer. When the struct is not readonly and the member is not readonly. Make the struct or the member readonly. In the JIT output, the copy shows as moves of the whole struct into a stack slot and the address of that slot passed to the call, 24 bytes for Vec3; without it, the caller's reference is passed straight through.
+
+Question five. A loop reads X and Vx of one million particles with 8 float fields. Bytes fetched per useful byte, for the array of structs and for the struct of arrays? Pause here and answer before you go on.
+
+The answer. The array of structs fetches 32 megabytes for 8 useful: 4. The struct of arrays fetches 8 for 8: 1. The class layout would fetch 56: 7.
+
+Question six. When is the array of structs the better layout, and why do int indices help both the cache and the garbage collector? Pause here and answer before you go on.
+
+The answer. When an operation touches most fields of one entity, especially at random, such as a collision response: one or two lines, against eight with the struct of arrays. Indices are 4 bytes against 8, so half the traffic, and the collector does not trace ints, so an array without references is never scanned.
+
+Question seven. Why does PaddedLong use Size equal to 128 and field offset 64? Pause here and answer before you go on.
+
+The answer. Size 128 keeps two slots out of one line and out of one aligned 128-byte pair, against the adjacent-line prefetcher and 128-byte lines. Offset 64 keeps slot 0's value away from the array length and method-table pointer, which every thread reads: the measured distance is 72 bytes instead of 8.
+
+Question eight. In the benchmark on the i7-9750H under dot NET 10.0.1, what ratios did StructAoS and SoA measure, what did Proposition two predict, and why the gap? Pause here and answer before you go on.
+
+The answer. 0.56 against 0.50 predicted, and 0.44 against 0.33. The loops are not purely bandwidth-bound, so hypothesis H 3 fails in part. The shuffled class array measured 3.73: latency, not bandwidth.
+
+Question nine. In CS APP practice problem 6.18, with 32-byte blocks, how many misses do the two passes make, and why? Pause here and answer before you go on.
+
+The answer. 512, a miss rate of 25 per cent. Each block holds four structs, so each pass misses once per block, 256 times; the cache holds a quarter of the grid, so the second pass finds nothing it needs.
+
+Question ten. What does the InlineArray attribute give you that a float array field does not? This is the rules file's extra question. Pause here and answer before you go on.
+
+The answer. The elements are stored inline in the struct, with no separate array object and no pointer to chase, and the buffer is still indexable as a span. The deck's measurement: 8 inline ints are 32 bytes, and a struct holding them with a count is 36.
+
+Support part six. Glossary.
+
+Alignment: the rule that a K-byte primitive sits at an address that is a multiple of K.
+
+Offset: the distance in bytes from the start of a record, or from the method-table pointer of an object, to a field.
+
+Internal padding: unused bytes between fields, inserted to align the next field.
+
+Trailing padding: unused bytes after the last field, so that every array element stays aligned.
+
+Object header: the 8 bytes before the method-table pointer holding the hash code, thin-lock bits and sync-block index.
+
+Method-table pointer: the 8 bytes a reference points at, identifying the object's type.
+
+Auto layout: the runtime's freedom to reorder fields, references first and then by decreasing size.
+
+Sequential layout: the declared field order, promised for the unmanaged layout of a struct.
+
+Explicit layout: field positions fixed by hand with field offsets, used for unions, interop and deliberate padding.
+
+Pack: a StructLayout setting that lowers field alignment, at the cost of misaligned access.
+
+Value type: a type stored inline where it is declared, and copied on assignment.
+
+Reference type: a type stored as a separate heap object and reached through a reference.
+
+Boxing: copying a value type into a new heap object so it can be seen as object or through an interface.
+
+Unboxing: type-checking a box and copying the value back out.
+
+Defensive copy: a hidden copy the compiler makes before calling a non-readonly member on a read-only struct reference.
+
+Readonly struct: a struct whose fields are all readonly, so no defensive copy is ever needed.
+
+Record struct: a struct with compiler-generated equality, hash code and string form.
+
+Ref struct: a struct that can only live on the stack, such as Span of T.
+
+InlineArray: an attribute that turns a one-field struct into N consecutive inline elements.
+
+Constrained call: the direct, inlinable call the JIT emits for a generic method on a value type, with no box.
+
+Array of structs: a layout that stores each entity's fields together, one entity after another.
+
+Struct of arrays: a layout that stores each field in its own array.
+
+Useful-bytes ratio, rho: the bytes a loop uses per element over the bytes it brings into cache per element.
+
+Hot and cold splitting: moving rarely used fields out of the struct the hot loop streams.
+
+Existential processing: representing a state by membership in an array instead of a flag tested in every entity.
+
+Entity component system: a design where an entity is an index, each component lives in its own dense array, and systems loop over the arrays they need.
+
+Generation counter: a number stored with an index to detect that the slot it names was reused.
+
+Loop cloning: the JIT emitting a check-free copy of a loop, chosen by one test before the loop.
+
+False sharing: threads writing different data on the same cache line, invalidating each other's copies.
+
+PaddedLong: the course's 128-byte struct with its long value at offset 64, one per thread.
+
+Support part seven. The whole topic in five lines.
+
+One. An object costs a header, a method-table pointer, an allocation and a dependent load; a struct is stored inline and copied.
+
+Two. Alignment adds padding, and sorting fields by non-increasing alignment provably gives the minimum size; classes get it automatically, structs do not.
+
+Three. Kill copies with readonly, in, ref and spans, and kill boxing with generic constraints and IEquatable, then confirm it in the JIT output or the allocation counter.
+
+Four. Choose array of structs or struct of arrays by the useful-bytes ratio of the hot loop, split hot from cold, process only what exists, and link by index.
+
+Five. Predict the ranking from bytes moved, then measure it as a ratio against a baseline, in the same run, on a named CPU; on the i7-9750H, struct of arrays 0.44, struct array 0.56, shuffled objects 3.73.

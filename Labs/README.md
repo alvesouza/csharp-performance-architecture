@@ -12,14 +12,14 @@ own console project to `Labs.sln`.
 | [lab-02-data-representation](lab-02-data-representation/README.md) | Bit tricks | SWAR popcount >= 4x naive; `popcnt` seen in the disassembly |
 | [lab-03-machine-code-jit](lab-03-machine-code-jit/README.md) | JIT | Guarded devirtualization + inlining in the disassembly; >= 2x vs PGO off |
 | [lab-04-pipelines-ilp](lab-04-pipelines-ilp/README.md) | ILP | CPE within 1.5x of the throughput bound; unrolled >= 3x `combine1` |
-| [lab-05-branch-prediction](lab-05-branch-prediction/README.md) | Branches | Branch-free on random data within 10% of the sorted case |
+| [lab-05-branch-prediction](lab-05-branch-prediction/README.md) | Branches | Branch-free on random data measured against the sorted branchy loop and explained |
 | [lab-06-memory-hierarchy](lab-06-memory-hierarchy/README.md) | Caches | Tiled ikj >= 5x ijk; memory mountain with visible plateaus |
-| [lab-07-data-oriented-layout](lab-07-data-oriented-layout/README.md) | Layout | SoA >= 3x class AoS; 0 B allocated per frame |
+| [lab-07-data-oriented-layout](lab-07-data-oriented-layout/README.md) | Layout | SoA vs class AoS measured and explained; 0 B allocated per frame |
 | [lab-08-virtual-memory-allocation](lab-08-virtual-memory-allocation/README.md) | Allocation | >= 90% fewer bytes allocated; >= 2x throughput |
 | [lab-09-gc-internals](lab-09-gc-internals/README.md) | GC | % time in GC < 5%; gen2 count -50%; WKS vs SVR vs DATAS compared |
 | [lab-10-simd-intrinsics](lab-10-simd-intrinsics/README.md) | SIMD | `Vector256` int sum >= 6x scalar; within 20% of `TensorPrimitives` |
 | [lab-11-multicore-memory-model](lab-11-multicore-memory-model/README.md) | Coherence | False-sharing penalty >= 3x; >= 70% parallel efficiency padded |
-| [lab-12-lock-free](lab-12-lock-free/README.md) | Lock-free | SPSC ring >= 2x `ConcurrentQueue`, 0 B/op, $10^8$-op stress test passes |
+| [lab-12-lock-free](lab-12-lock-free/README.md) | Lock-free | SPSC ring measured against `ConcurrentQueue` and explained, 0 B/op, $10^8$-op stress test passes |
 | [lab-13-os-io-async](lab-13-os-io-async/README.md) | I/O, async | No thread-pool starvation; >= 2x req/s; -80% allocations per request |
 | [lab-14-aot-profiling-capstone](lab-14-aot-profiling-capstone/README.md) | Capstone | >= 3x end-to-end; AOT startup <= 1/3 JIT; before/after flame graphs |
 

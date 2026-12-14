@@ -1,0 +1,237 @@
+Class 06, The Memory Hierarchy and Cache-Friendly Code. Part 2 of 5: the core theory: set mapping, strides, AMAT, prefetching, the TLB, loop order and tiling.
+
+Part four. Core theory: set mapping, strides and average memory access time.
+
+This part covers seven frames: direct-mapped lookup, set-associative lookup, proposition 1 on which set an address uses, its corollary the critical stride, proposition 2 on the misses of a strided scan, proposition 3 on average memory access time, and the same quantity drawn as a tree.
+
+Direct-mapped lookup.
+
+The frame draws an address split into its three fields: tag, set index i, and offset. Beside it, the cache as a column of sets, set 0, set 1, and so on down to set i. Each set holds exactly one line, and each line has three parts: a valid bit, a stored tag, and a block of B bytes.
+
+Walk a lookup in order.
+
+Step one. The set-index field selects one set, set i. Nothing else is searched.
+
+Step two. The tag field of the address is compared with the stored tag of that one line.
+
+Step three. If the tags are equal and the valid bit is set, it is a hit, and the offset picks the bytes out of the block. Otherwise it is a miss, and the line is replaced by the block fetched from below.
+
+Two consequences. With one line per set, the set index alone decides where a block may live. And two hot blocks with the same index evict each other on every alternation. CS APP section 6.4.2 calls this thrashing.
+
+Set-associative lookup.
+
+The frame draws the same address, and a cache where each set now holds several lines, drawn as three ways, each way with a valid bit, a tag, and a 64-byte block.
+
+Walk the lookup.
+
+Step one. The set index selects set i.
+
+Step two. The address tag is compared with the tags of all E ways of that set, in parallel.
+
+Step three. If one matches and is valid, it is a hit. If none matches, it is a miss, and one way of set i is evicted to make room.
+
+Only the E ways of one set are searched, so the lookup is fast like direct-mapped, with fewer conflicts.
+
+But a line can live only in its own set. So E plus 1 hot lines that map to one set evict each other, even when the cache is mostly empty.
+
+Proposition 1: which set an address uses.
+
+The claim. In a cache with S sets of E lines of B bytes, with the usual index bits, an address A maps to the set equal to the floor of A divided by B, modulo S. Hence the set of A plus k times S times B equals the set of A, for every integer k.
+
+In words: addresses that differ by a whole multiple of S times B bytes land in the same set.
+
+The proof, in four steps.
+
+Step one. The low b bits are the offset. Dropping them is the floor of A divided by 2 to the power b, which is the floor of A divided by B. That is the block number.
+
+Step two. The next s bits are the low s bits of the block number. That is the block number modulo 2 to the power s, which is the block number modulo S.
+
+Step three. Adding k times S times B to the address adds exactly k times S to the block number, because S times B is a multiple of B.
+
+Step four. Adding a multiple of S does not change a value modulo S. So the set is unchanged. End of proof.
+
+Corollary: the critical stride.
+
+S times B, which also equals C divided by E, is called the critical stride. Addresses that far apart compete for the same E ways.
+
+On the i7-9750H L1 data cache, S times B is 64 times 64, which is 4,096 bytes. That is exactly one 4 kilobyte page.
+
+So a walk with a stride of 4,096 bytes, or any multiple of it, uses one single set of 8 lines. Its effective capacity is 512 bytes instead of 32 kilobytes.
+
+The frame draws ten blocks in a row, at the address A, A plus S B, A plus 2 S B, and so on up to A plus 9 S B. Arrows from all ten converge on one set with 8 ways. The label reads: 10 blocks, 8 slots, so least recently used replacement evicts on every pass. Walk it: the first pass loads blocks 0 to 7 and fills the 8 ways. Block 8 evicts block 0, the oldest. Block 9 evicts block 1. The second pass starts again at block 0, which is gone, so it misses and evicts block 2, and so on. Every access misses, forever, while the other 63 sets sit idle.
+
+Proposition 2: misses of a stride-k scan.
+
+The claim. Scan an array of elements of w bytes each, with stride k, starting on a line boundary, with lines of B bytes, an array much larger than the cache, and no prefetching. If k times w divides B, or k times w is at least B, then the misses per access equal the minimum of 1 and k times w divided by B.
+
+The derivation, in three steps.
+
+Step one. Consecutive accesses are k times w bytes apart.
+
+Step two. If k times w is less than B, one line serves B divided by k times w consecutive accesses. Only the first of them misses. That miss is cold, and the line is never reused later, because the array exceeds the cache. So the rate is k times w divided by B.
+
+Step three. If k times w is at least B, every access lands in a new line, so the rate is 1.
+
+The worked numbers, for longs, which are 8 bytes, and 64-byte lines, as computed by the course script numbers dot py. Stride 1 gives one eighth of a miss per access. Stride 2 gives one quarter. Stride 4 gives one half. Stride 8 or more gives 1.
+
+Prefetching hides the latency of these regular streams, but it cannot reduce the number of lines moved.
+
+Proposition 3: average memory access time, A M A T, from Hennessy and Patterson, sixth edition, appendix B.
+
+The claim. For a two-level hierarchy, AMAT equals the L1 hit time, plus the L1 miss rate times a bracket. Inside the bracket: the L2 hit time, plus the L2 miss rate times the L2 miss penalty.
+
+The L2 miss rate here is the local miss rate: the misses in L2 divided by the accesses that reach L2.
+
+The derivation, in three steps.
+
+Step one. With one level: every access pays the hit time H1, and a fraction m1 of accesses additionally pays the penalty P1. So AMAT equals H1 plus m1 times P1.
+
+Step two. The L1 penalty is the time to get the block from L2, and that is itself an average access time: P1 equals H2 plus m2 times P2.
+
+Step three. Substitute: AMAT equals H1 plus m1 times the quantity H2 plus m2 times P2. Each further level nests the same way.
+
+AMAT as a tree.
+
+The frame draws the same thing as a probability tree. Walk it from the root.
+
+The root is a load.
+
+With probability 1 minus m1, it hits in L1, and that leaf costs H1.
+
+With probability m1, it misses in L1 and goes on.
+
+From that L1 miss, with probability 1 minus m2 it hits in L2, and that leaf costs H1 plus H2.
+
+With probability m2 it misses in L2 too, and goes to memory. That leaf costs H1 plus H2 plus P2.
+
+The expected time is the sum over the leaves of the path probability times the leaf time. Multiply it out and it simplifies to proposition 3.
+
+One caution. On an out-of-order core several misses can be in flight at once. AMAT bounds the latency of one access, not the throughput of independent loads. That overlap is called memory-level parallelism.
+
+Checklist for part four. You should be able to walk a direct-mapped and a set-associative lookup in three steps each. You should be able to state proposition 1, the set equals the floor of A over B modulo S, and prove it in four steps. You should be able to compute the critical stride of the i7-9750H L1, 4,096 bytes, and explain why such a walk has an effective capacity of 512 bytes. You should be able to derive proposition 2 and give the rates for longs: one eighth, one quarter, one half, and 1. And you should be able to derive the nested AMAT formula and say why it bounds latency, not throughput.
+
+Part five. Prefetching, the TLB, and pointer chasing.
+
+This part covers three frames.
+
+Hardware prefetching.
+
+The core detects sequential and constant-stride streams and fetches the lines before they are requested.
+
+That turns a latency problem into a bandwidth problem: a streaming scan runs near memory bandwidth.
+
+It cannot predict the next address of a linked list or a tree, because each node's address is the result of the previous load. That is pointer chasing.
+
+It typically does not run freely across 4 kilobyte page boundaries.
+
+And a claim to test later. CS APP's web aside called MEM:BLOCKING notes that blocking, which is tiling, did not improve matrix multiply on its Core i7, quote, because of its sophisticated prefetching hardware, end quote. Part nine tests that claim.
+
+The TLB and its reach.
+
+Every load uses a virtual address. The translation lookaside buffer, the TLB, caches the translations from virtual pages to physical pages. A TLB miss triggers a page walk, which is the subject of class 08.
+
+The reach of a TLB equals its number of entries times the page size. For 64 entries of 4 kilobytes, the reach is 256 kilobytes.
+
+A sequential scan misses the TLB once per page, which is once every 512 doubles.
+
+A random or page-strided access pattern over more than the reach pays a TLB miss on top of any cache miss, even when the data sit in L2.
+
+A source note on the frame: the 64-entry figure is illustrative, taken from list L06, question 6. Look up your own core's TLB sizes in Fog's chapter for it.
+
+Pointer chasing: objects all over the heap.
+
+The frame draws four nodes scattered at random positions, each with an arrow to the next. The caption: each next is a load whose address depends on the previous load.
+
+Linked lists, trees, a List of some class, and dictionaries of objects: every step is a dependent load. The prefetcher cannot guess it, and the out-of-order core cannot overlap it.
+
+A cache-missing chain runs at one full latency per element. That is AMAT with no overlap at all.
+
+The remedy is to store the data contiguously, as arrays of structs or arrays of fields. That is class 07.
+
+Checklist for part five. You should be able to say what a hardware prefetcher detects, what it cannot predict, and where it stops. You should be able to compute TLB reach, 64 entries times 4 kilobytes equals 256 kilobytes, and describe a pattern that exceeds it. And you should be able to explain why a pointer chase pays one full latency per element.
+
+Part six. Loop order, matrix multiply, tiling and the memory mountain.
+
+This part covers six frames: misses per inner-loop iteration for matrix multiply, two of the six loop orders in C sharp, the idea of tiling, proposition 4 on tile size, tiled ikj in C sharp, and the memory mountain.
+
+Matrix multiply: misses per inner-loop iteration, from CS APP section 6.6.2.
+
+CS APP's assumptions: n by n matrices of doubles; one cache with a block size B of 32 bytes; n so large that a row does not fit in L1; and the local variables held in registers.
+
+The method: classify each reference in the inner loop by its stride, then add. A stride-1 reference costs 8 divided by B misses per iteration, from proposition 2. A stride-n reference costs 1. A loop-invariant reference costs 0.
+
+The six loop orders fall into three classes, named after the two matrices the inner loop walks. The frame's table has four columns: the class with its two orders, the references per iteration, the misses with B equal to 32 as in CS APP figure 6.45, and the misses with B equal to 64. Three rows.
+
+Class A B, the orders ijk and jik. Two loads per iteration. With 32-byte blocks: 0.25 plus 1, which is 1.25 misses. With 64-byte lines: 1.125.
+
+Class A C, the orders jki and kji. Two loads and one store. With 32-byte blocks: 1 plus 1, which is 2.00. With 64-byte lines: still 2.00.
+
+Class B C, the orders kij and ikj. Two loads and one store. With 32-byte blocks: 0.25 plus 0.25, which is 0.50, the best. With 64-byte lines: 0.25, the best.
+
+The 64-byte column, which matches real x86 lines, follows from proposition 2, as derived in the rules file and in numbers dot py. In general form, the rules file writes it as follows: class A B has 1 plus 8 over B misses, class B C has 16 over B, and class A C has 2.
+
+Every order does the same n cubed multiply-adds. Class B C does more memory operations than class A B, a store as well as two loads, yet it has fewer misses. And CS APP's measurements show that misses predict the speed better than accesses do.
+
+Two of the six orders in C sharp.
+
+The first listing is ijk, whose inner loop walks B down a column. Its order of operations: for each row i of the result, and for each column j, start a running sum at zero; then for each k, multiply the element of A at row i, column k, by the element of B at row k, column j, and add it to the sum; when the k loop ends, store the sum into C at row i, column j. The A reference moves along a row, stride 1. The B reference moves down a column, stride n.
+
+The second listing is ikj, whose inner loop walks rows of B and C. Its order of operations: for each row i, and for each k, read the single element of A at row i, column k into a scalar r; take a span over row i of C and a read-only span over row k of B; then for each j, add r times the B element to the C element in place. Both spans advance with stride 1.
+
+Two notes. ikj needs C zeroed first, because it accumulates into it. Both compute the same product up to floating-point rounding.
+
+And the spans give the JIT a loop whose bounds it can trust, so there is no per-element bounds check. The listing in part seven shows it.
+
+Tiling, also called blocking: the idea.
+
+In untiled ikj, for each i the inner two loops stream through all of B, which is n squared elements. If B does not fit in the cache, every pass over B reloads it from the next level.
+
+Tiled: restrict i, k and j to ranges T wide. The T by T tile of B is then reused for T different values of i, while it is still in cache.
+
+The capacity misses become hits, and the arithmetic is unchanged.
+
+The frame draws matrix B divided into a grid of tiles, with one tile highlighted, and the caption: a T by T tile is reused while it is in cache.
+
+Proposition 4: how big a tile may be. This is the working-set bound from the rules file.
+
+The claim. If the active tiles of A, B and C must all stay in a cache of a given capacity in bytes, with elements of w bytes, then 3 times T squared times w must be at most the capacity. Equivalently, T is at most the square root of the capacity divided by 3 w.
+
+The derivation in two steps.
+
+Step one. Each tile is T by T elements of w bytes, so T squared times w bytes. Three tiles take 3 T squared w bytes.
+
+Step two. Solve for T. Then round down to a multiple of 8, so that tile rows are whole 64-byte lines of doubles.
+
+The frame applies it to the course machine, for doubles, where 3 w is 24. Two rows.
+
+The i7-9750H L1 data cache, 32 kilobytes. The bound on T is the square root of 32,768 divided by 24, which is 36.9. The choice is 32, and the check is 3 times 32 squared times 8, which is 24,576 bytes, under the capacity.
+
+The i7-9750H L2, 256 kilobytes. The bound is the square root of 262,144 divided by 24, which is 104.5. The choice is 104.
+
+These are upper bounds. Associativity, code and other data shrink the usable space, so tune by measurement.
+
+Tiled ikj in C sharp.
+
+The routine takes the three flat arrays a, b and c, the size n, and the tile width t. C must start zeroed. Its order of operations.
+
+Three outer loops step through tile origins: ii over the rows of A and C, kk over the shared dimension, and jj over the columns of B and C, each in steps of t.
+
+Inside, three inner loops run over one tile each. i runs from ii up to the smaller of ii plus t and n. k runs from kk up to the smaller of kk plus t and n. For each pair, read the scalar r equal to a at row i, column k, compute the end of the j range as the smaller of jj plus t and n, and then for each j in that range add r times b at row k, column j into c at row i, column j.
+
+The calls to the minimum function handle an n that is not a multiple of t.
+
+The trap: tiling reorders the additions into each element of c. So compare the tiled result with the untiled one using a tolerance, never with exact equality.
+
+The memory mountain, from CS APP section 6.6.1, written in C sharp.
+
+The routine is called Test. It takes an array of longs, the number of elements to read, and the stride. Its comment says: read that many longs with that stride, using two accumulators so that the core is never the limit. Its order of operations. Start two accumulators at zero. In the main loop, advance the index by two strides each time, adding the element at the index into the first accumulator and the element one stride further into the second. Then a tail loop adds any remaining elements, one stride at a time, into the first accumulator. Return the sum of the two.
+
+The benchmark then sweeps the working-set size, from 16 kilobytes to 128 megabytes, against the stride, from 1 to 12.
+
+The rules file shows a variant of this kernel with four accumulators instead of two, and adds that throughput in megabytes per second is the number of elements divided by the stride, times 8 bytes, divided by the time, with the range warmed once before timing. The deck's version uses two.
+
+The frame's plot is a schematic slice, not data. Walk it. The horizontal axis is the working-set size, on a log scale. The vertical axis is read throughput. A solid curve runs as a staircase going down from left to right: a high flat plateau labelled L1, a drop, a lower plateau labelled L2, another drop, a plateau labelled L3, and a last drop to a low floor labelled DRAM. A dashed curve, labelled larger stride, follows the same staircase but lower at every step, and lowest of all in DRAM.
+
+How to read it. The ridges, the plateaus along the size axis, show temporal locality: each is a cache level holding the working set. The slopes along the stride axis show spatial locality: a larger stride uses less of each line.
+
+Checklist for part six. You should be able to classify each inner-loop reference by stride and add up the misses: 1.125, 2, and 0.25 with 64-byte lines, against 1.25, 2, and 0.5 with CS APP's 32-byte blocks. You should be able to describe ijk and ikj as orders of operations and say which matrices each walks with stride 1. You should be able to explain what tiling turns from misses into hits, derive the bound 3 T squared w at most the capacity, and give 32 and 104 for the course machine. And you should be able to read the memory mountain: ridges are temporal locality, slopes are spatial locality.

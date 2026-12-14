@@ -1,0 +1,135 @@
+Class 14, Whole-program performance: linking, startup, A O T and profiling, part 3 of 5: Amdahl's law and sampling profilers. A narrated script for listening, one track of the full class narration.
+
+A word on vocabulary before we start. JIT is the just-in-time compiler, said as the word "jit". A O T is ahead-of-time compilation; Native A O T is the dot net deployment mode that compiles the whole program to one native executable. ReadyToRun is the dot net format that stores precompiled code inside an ordinary assembly; the slides abbreviate it R 2 R. P G O is profile-guided optimization; Dynamic P G O is the JIT's version, which gathers the profile while the program runs. O S R is on-stack replacement. I L is the intermediate language that the C sharp compiler emits. C L R is the common language runtime. I L C is the I L compiler that Native A O T uses. P L T is the procedure linkage table and G O T is the global offset table, two structures of dynamic linking. P C is the program counter. P M U is the performance monitoring unit, the hardware counters. I P C is instructions per cycle, and M P K I is misses per thousand instructions. G C is the garbage collector. T L B is the translation lookaside buffer. M S V C is the Microsoft Visual C plus plus toolchain. S D K is the dot net software development kit. A P I is an application programming interface, and H T T P is the web protocol. E T W is Event Tracing for Windows. The book Computer Systems, A Programmer's Perspective, by Bryant and O'Hallaron, third edition, is CS APP. The Book of the Runtime, the design notes of the dot net runtime, is B O T R. MS Learn is Microsoft's documentation site. Watson is Writing High-Performance dot net Code, second edition; Richter is CLR via C sharp, fourth edition. "pp" on a slide means percentage points, and it is said that way here.
+
+Part six. Amdahl's law, and the statistics of sampling profilers.
+
+Theorem: Amdahl's law. CS APP third edition, section 1.9.1, equation 1.1.
+
+If a part of a program takes a fraction alpha of the time T old, and is made k times faster, the overall speedup S, which is T old over T new, equals 1 divided by the sum of 1 minus alpha and alpha over k.
+
+The derivation, in three steps.
+
+Step one. The part took alpha times T old; it now takes alpha times T old, over k. The rest still takes 1 minus alpha, times T old.
+
+Step two. So T new equals 1 minus alpha times T old, plus alpha T old over k, which factors as T old times the bracket 1 minus alpha plus alpha over k.
+
+Step three. Divide: S equals T old over T new, which is 1 over that bracket.
+
+Corollaries you use every day. There are four.
+
+Corollary one, the ceiling. As k tends to infinity, S infinity equals 1 over 1 minus alpha. A part that is 10 per cent of the time can never give more than 1.11 times. The rules file says the same thing in other words: a 10 times win on 10 per cent of the runtime is worth at most about 1.1 times overall.
+
+Corollary two, the required local speedup. Solving for k: k equals alpha divided by the quantity 1 over S minus 1 minus alpha. It is defined only when S is less than S infinity.
+
+Corollary three, several changes. Changes to disjoint parts save time additively. T new equals T old minus the sum over i of alpha i times T old times 1 minus 1 over k i. Speedups do not multiply.
+
+Corollary four, the shrinking denominator. After a win, every other part is a larger fraction of the new time: the next hotspot is often a part you ignored.
+
+The slide plots S against k for alpha equal to 0.6. The curve rises from 1 and flattens toward a dashed line at 2.5. The curve flattens fast: most of the attainable gain comes from the first few times of local speedup.
+
+How a sampling profiler works. Four stages in a row. A timer or P M U interrupt fires every N events. The handler records the instruction pointer and the call stack of the running thread. The stacks are aggregated: a count per function and per path. And the result is shown as a flame graph, or as top-down and bottom-up views.
+
+The overhead is low, and roughly independent of how many calls happen, unlike instrumentation, which pays per call.
+
+The profiler must map addresses to names. For JIT code it needs help from the runtime: the EventPipe rundown, or, for Linux perf, the environment variable DOTNET PerfMapEnabled set to 1.
+
+C P U sampling only sees threads that run. Waiting, on I O or on locks, needs a thread-time view.
+
+And the output is an estimate, which is the next frame.
+
+Proposition: a sample share is a binomial estimate.
+
+The model. Take n samples of a busy thread. Each lands in function f independently, with probability p, which is f's true share of the time.
+
+The proposition. The observed share p hat equals X over n, where X follows a binomial distribution with parameters n and p. p hat is unbiased, with standard error equal to the square root of p times 1 minus p, over n. An approximate 95 per cent interval is p hat plus or minus 1.96 standard errors.
+
+The derivation, in three steps.
+
+Step one. X counts successes in n independent trials, so the expectation of X is n p and the variance of X is n p times 1 minus p.
+
+Step two. The expectation of p hat is p. The variance of p hat is the variance of X over n squared, which is p times 1 minus p, over n.
+
+Step three. When n p and n times 1 minus p are not small, p hat is approximately normal, by the central limit theorem, so plus or minus 1.96 standard errors covers about 95 per cent.
+
+The consequence. Precision grows like the square root of n: four times the samples halve the error. And small functions are measured worst, in relative terms.
+
+Corollary: how long to profile.
+
+To estimate a share p within plus or minus epsilon times p, a relative error, at 95 per cent: we need 1.96 times the square root of p times 1 minus p over n to be at most epsilon times p. That holds if and only if n is at least 1.96 squared times 1 minus p, divided by epsilon squared times p.
+
+Three remarks. Rare functions need many samples: n grows like 1 over p. Samples per second equal the sampling rate times the number of busy threads, so a parallel program reaches n sooner. And the model assumes independence. Real profiles violate it, as the next frame shows, so treat the formula as a lower bound on what you need. Worked example 6 applies it.
+
+What more samples do not fix: bias. Five sources.
+
+Skid: the sample is attributed a few instructions after the event that triggered it, sometimes into the next function.
+
+Inlining: an inlined callee's time is reported under its caller, so the callee disappears from the profile.
+
+Aliasing: periodic code can synchronize with the sampling timer and be over-sampled or under-sampled.
+
+Phases: startup, G C bursts and tier-up cluster the samples; a short run profiles tier-zero code and the JIT itself.
+
+Missing symbols: perf without the perf map shows anonymous JIT frames; PerfView without symbols shows frames named question mark, exclamation mark, question mark.
+
+The key idea: variance shrinks with n; bias does not. Profile a Release build, long enough, after warm-up, with symbols, and then confirm any small difference with a benchmark.
+
+Reading a flame graph. The slide's example is illustrative. At the bottom, Main spans the whole width. Above it, ProcessFile takes about two thirds and WriteReport the rest. Above ProcessFile, ParseLine and Aggregate. Above ParseLine, string Split and int Parse; above Aggregate, Dictionary. And above string Split, a box for G C allocation.
+
+Width is the inclusive share; height is stack depth; the left-to-right order is alphabetical, not time.
+
+Exclusive time is the part of a box not covered by boxes above it: a wide "plateau" does the work itself.
+
+Allocation frames under parsing point to classes 08 and 09. Wide Dictionary frames point to hashing and cache misses, class 06.
+
+P M U counters: from where to why.
+
+The profile says where time goes; hardware counters say why.
+
+I P C equals instructions divided by cycles. A low I P C in a hot loop means stalls: memory, branches, or dependencies.
+
+Misses per thousand instructions, M P K I, for caches and branches, normalize by the work done.
+
+The tools: perf stat, with the events cycles, instructions, cache-misses and branch-misses; and BenchmarkDotNet's HardwareCounters attribute, on Windows, as administrator.
+
+A small table maps counter patterns to classes, in four rows. Low I P C with high cache M P K I: look at classes 06 and 07. High branch M P K I: class 05. Low I P C with few misses: class 04, dependency chains. Front-end bound: code size, this class. The sources are the rules file, and the Top-Down method in Bakhvalov, second edition, section 6.1.
+
+C P U view against thread-time view.
+
+The picture shows two threads on a timeline. Thread 1 runs briefly, blocks for a long stretch, then runs briefly again. Thread 2 runs briefly and then blocks to the end.
+
+A C P U profile of this program shows only the running parts: a short, harmless-looking run.
+
+The blocked parts, which are the latency the user feels, appear only in a thread-time view: the dotnet-trace profile dotnet-sampled-thread-time, or PerfView with the ThreadTime option.
+
+Low C P U and high latency: open thread time first, as in class 13.
+
+Profiler and benchmark: different jobs, one loop.
+
+The profiler is the macro tool. It sees the whole program, with real input and real I O. It answers where time and allocations go. It is statistical, with some overhead, and not for small differences.
+
+BenchmarkDotNet is the micro tool. It runs one method, with controlled input, for many iterations. It answers how much faster variant B is than A. It gives ratios with confidence intervals, bytes per operation, and disassembly.
+
+The loop joins them, in four steps. Profile, to find the hotspot. Form a hypothesis: which unit is it? Change one thing, and micro-benchmark it. Re-measure end to end. Then keep or revert, and go back to the profile for the next hotspot.
+
+From hotspot to technique: the course in one table. Nine rows, each a symptom in the profile or counters, the class, and the technique.
+
+One. A tight loop with low I P C and a long dependency chain: class 04. Multiple accumulators, hoisting, loops free of bounds checks.
+
+Two. A high branch-miss rate on a data-dependent if: class 05. Branch-free selection, or sort or partition first.
+
+Three. A high cache-miss rate, pointer chasing: classes 06 and 07. Flat arrays, struct layout, structure of arrays, tiling.
+
+Four. G C allocation helpers wide, a high allocation rate: class 08. Spans, pooling, stackalloc, parsing in place.
+
+Five. A high per cent of time in G C, generation-two collections: class 09. Lifetimes, avoiding the large object heap, the G C flavour.
+
+Six. Byte and char scanning loops: class 10. The vectorized base class library, Vector256.
+
+Seven. Parallel code that scales poorly: classes 11 and 12. Remove sharing, padding, per-thread state merged once.
+
+Eight. Low C P U, high latency, a growing thread-pool queue: class 13. Async all the way, Pipelines.
+
+Nine. Slow start, a short-lived process: class 14. ReadyToRun or Native A O T, and trimming.
+
+Checklist for part six. You should be able to derive Amdahl's law in three steps and state its four corollaries, including why speedups do not multiply. You should be able to describe how a sampling profiler works and why it needs symbol help for JIT code. You should be able to derive the binomial standard error and the 95 per cent interval, and the sample-size bound for a relative precision. You should be able to name the five biases that more samples do not fix. You should be able to read width, height and order in a flame graph, and tell exclusive from inclusive. You should be able to map counter patterns to classes, choose between C P U and thread-time views, and run the profile, hypothesis, change, re-measure loop. You should be able to walk the nine rows of the course table.

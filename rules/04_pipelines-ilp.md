@@ -2,7 +2,7 @@
 
 > **Class** - 04 (deck: Aula/class-04/class-04-pipelines-ilp.pdf; lab: Labs/lab-04-pipelines-ilp/)
 > **Main book** - CS:APP 3e §4.4 (General Principles of Pipelining), §5.1-5.12 (Optimizing Program Performance: compiler limits through memory performance)
-> **Other refs** - H&P 6e ch 3 (Instruction-Level Parallelism), App. C (Pipelining); Stallings 8e ch 12 (Processor Structure and Function), ch 14 (Instruction-Level Parallelism and Superscalar Processors); Fog MA §2 (Out-of-order execution) + the pipeline chapter of your core (e.g. §11 Skylake, §12 Ice/Tiger Lake, §13 Alder Lake, §22-24 Zen 1-4), Fog OC §11 (Out of order execution); Fog *instruction_tables* (not on disk; free at <https://www.agner.org/optimize/>)
+> **Other refs** - H&P 6e ch 3 (Instruction-Level Parallelism), App. C (Pipelining); Stallings 8e ch 12 (Processor Structure and Function), ch 14 (Instruction-Level Parallelism and Superscalar Processors); Fog MA §2 (Out-of-order execution) + the pipeline chapter of your core (e.g. §11 Skylake, §12 Ice/Tiger Lake, §13 Alder Lake, §22-24 Zen 1-4), Fog OC §12 (Out of order execution); Fog *instruction_tables* (version 2025-09-20, on disk: latency and reciprocal throughput per instruction and core); Bakhvalov, *Performance Analysis and Tuning on Modern CPUs* 2e (2024) Ch. 3 (CPU Microarchitecture), Ch. 9 (Optimizing Computations, §9.1 Data Dependencies); Akinshin, *Pro .NET Benchmarking* (2019) Ch. 7 (CPU-Bound Benchmarks, section Instruction-Level Parallelism)
 > **Model course** - CMU 15-213 L15 (Code Optimization); MIT 6.172 L2 (Bentley Rules for Optimizing Work)
 
 ---

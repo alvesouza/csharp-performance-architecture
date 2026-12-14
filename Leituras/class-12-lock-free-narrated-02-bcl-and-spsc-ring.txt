@@ -1,0 +1,153 @@
+Class 12, Lock-Free Synchronization and Concurrent Data Structures. Part 2 of 4: the library's concurrent collections and the single-producer single-consumer ring. A narrated script for listening.
+
+Part seven. Inside the library's concurrent queue, concurrent dictionary and channels.
+
+This part covers the base class library's structures: the concurrent queue's segments and slot protocol; the concurrent dictionary, the concurrent bag and channels; and how to choose a structure.
+
+Inside the concurrent queue: segments.
+
+The concurrent queue of T is a linked list of bounded ring segments. A full segment is frozen, and a new, larger one is linked after it. That is the rare slow path.
+
+The segment fields, read by reflection on dot net 10, are: the slots array, the slots mask, the head-and-tail structure, a flag called preserved for observation, a flag called frozen for enqueues, and the next segment reference.
+
+Head and tail are padded apart, with a padding line before head. The padded head-and-tail structure is 192 bytes, with head at offset 64 and tail at offset 128. That is the offset-64 pattern of class 11.
+
+It is multi-producer multi-consumer, lock-free in the common case, and allocates nothing per item once the segments exist.
+
+The sources: the padding scan probe on this machine, the rules file's section on base class library structures, and the dotnet runtime sources.
+
+Inside the concurrent queue: the slot protocol.
+
+Each slot holds an item and a sequence number. With capacity C, slot i masked with C minus 1 starts with sequence number i.
+
+Enqueue at position t, where t is the tail. Three steps. One: if the slot's sequence equals t, the slot is free for this lap, so CAS the tail from t to t plus 1 to claim it. Two: write the item. Three: release-write the sequence as t plus 1, which marks it full. If instead the sequence is less than t, the segment is full.
+
+Dequeue at position h, where h is the head. Three steps. One: if the sequence equals h plus 1, the item is ready, so CAS the head from h to h plus 1. Two: read the item, and clear the slot if it holds references. Three: release-write the sequence as h plus C, which frees it for the next lap. If instead the sequence is less than h plus 1, the queue is empty, or the item is not yet published.
+
+The CAS claims a slot; the sequence number publishes it. That is the claim and publish split of a bounded multi-producer multi-consumer queue, in the style the rules file describes. It costs two read-modify-writes per item, one per side, instead of a lock. The protocol is summarized from the dotnet runtime's concurrent queue segment source.
+
+The concurrent dictionary, the concurrent bag, and channels.
+
+The concurrent dictionary of key and value. Reads, through try-get-value, take no lock. Writes take one of several striped locks, chosen by hash. Count, to-array and resizing take all the locks, so keep them off hot paths. Get-or-add with a factory may run the factory more than once; one result is stored. Worked example 6 shows it.
+
+The concurrent bag of T uses per-thread lists. It is good when the same thread produces and consumes.
+
+The System Threading Channels library provides async producer and consumer queues: readers and writers await instead of spinning or blocking threads. Channel create-bounded gives backpressure with the bounded full mode called Wait. The single-reader and single-writer options let the library pick cheaper implementations. Its synchronous try-write and try-read loop was the slowest in motivation three, at 7.2 million items per second on the i7-9750H under dot net 10.0.1. Its strength is async waiting, not tight spinning.
+
+Choosing a structure.
+
+Six needs, each with its choice.
+
+For pipeline stages, async code and bounded memory, choose a bounded channel: backpressure, no busy wait.
+
+For many producers and consumers, with threads that spin or poll, choose the concurrent queue.
+
+For a shared cache or map that is mostly read, choose the concurrent dictionary, with lazy values for expensive factories.
+
+When the same thread adds and takes, in work-stealing style, choose the concurrent bag.
+
+For exactly one producer and one consumer, on a hot path, with a measured bottleneck, choose a hand-written single-producer single-consumer ring, with a stress test and a benchmark.
+
+For a counter or a statistic, choose per-thread accumulation, merged on read.
+
+The key idea: the base class library types are tuned and tested on x64 and Arm64. Build your own only for a narrower contract they cannot exploit, and prove the gain.
+
+Checklist for part seven. You should be able to describe the concurrent queue as a list of ring segments, and give the size and offsets of its padded head and tail. You should be able to walk the enqueue and dequeue slot protocol in three steps each. You should be able to say which concurrent dictionary operations take all locks, and why get-or-add may run a factory twice. You should be able to choose a structure for each of the six needs.
+
+Part eight. The single-producer single-consumer ring.
+
+This part covers the ring's design, its producer and consumer code, proposition 6 on correctness, proposition 7 on wait-freedom, its machine code, why the textbook ring was slow, and the version with cached indices.
+
+Design.
+
+Picture a ring of 8 slots, numbered 0 to 7. Slots 3, 4 and 5 hold items. Head equals 3: the next read. Tail equals 6: the next write.
+
+Five design rules. First, the capacity C is a power of two, 2 to the k, and position i lives in slot i masked with C minus 1. Second, head and tail are 64-bit counts of items dequeued and enqueued; they only grow. Third, the occupancy is tail minus head, which lies between 0 and C inclusive: the ring is empty if and only if it is 0, and full if and only if it is C. Fourth, and most important: only the producer writes tail, and only the consumer writes head. No variable has two writers, so no read-modify-write is needed. Fifth, use release on publish and acquire on observe, as in class 11, and put the two indices on separate cache lines with the padded long structure.
+
+State and the producer side.
+
+The ring's state is a read-only buffer array of T, a read-only mask, a padded long called head that the consumer writes, and a padded long called tail that the producer writes.
+
+The constructor takes a capacity. If the capacity is not a power of two, it throws an argument exception. Otherwise it allocates the buffer and sets the mask to capacity minus 1.
+
+The try-enqueue routine runs on the producer only. Its input is an item. The order of operations: read the producer's own tail with a plain read, into t. Read head with a volatile read, into h. If t minus h equals the buffer length, the ring is full: return false. Otherwise, write the item into the slot at t masked. Then volatile-write tail as t plus 1. That release write makes the slot write visible before the new tail. Return true.
+
+The padded long is class 11's struct: explicit layout, size 128 bytes, with the value at field offset 64. A power-of-two capacity turns the modulo into a mask.
+
+Here the deck and the rules file disagree, once. The rules file's code pattern places the padded long's value at field offset 0. The deck, and the lab, place it at offset 64, the class 11 pattern, and the pitfalls of this class warn that a padded long with offset 0 used as a class field shares a line with the fields before it. Follow the deck: offset 64.
+
+The consumer side.
+
+The try-dequeue routine runs on the consumer thread only. Its output is an item and a success flag. The order of operations: read the consumer's own head with a plain read, into h. Volatile-read tail; this acquire read makes the slot visible. If h equals tail, the ring is empty: set the output to the default and return false. Otherwise compute the slot index i as h masked. Read the item from the buffer at i. If T is a reference type or contains references, clear that slot to the default. Then volatile-write head as h plus 1: a release write saying the slot is free again. Return true.
+
+Three remarks. It is the mirror image of try-enqueue: each side acquire-reads the other's index and release-writes its own. Clearing the slot matters for references: otherwise up to C dead objects stay alive, and get promoted, as class 09 explained. The JIT folds the is-reference-or-contains-references test to a constant. And no method allocates: 0 bytes per operation once the ring exists.
+
+Proposition six. The ring is a correct first-in first-out queue without any read-modify-write.
+
+The claim: with one producer calling try-enqueue and one consumer calling try-dequeue, every enqueued item is dequeued exactly once, in order, and no slot is overwritten before it is read. The proof has five steps.
+
+Step one, single writers. Tail is written only by the producer and head only by the consumer. Each reads its own index with a plain read, which is current.
+
+Step two, publish. The producer writes slot t, then release-writes tail as t plus 1. A consumer whose acquire read returns a value of at least t plus 1 sees the slot's contents, by class 11, proposition 6.
+
+Step three, free. The consumer reads, and clears, slot h, then release-writes head as h plus 1. A producer whose acquire read returns a value of at least h plus 1 knows that slot h's old item is consumed.
+
+Step four, bounds. The producer writes position t only if t minus head is less than C. So the slot's previous occupant, at position t minus C, which is less than head, was already consumed, by step three.
+
+Step five, order. Positions are consumed in increasing h and produced in increasing t. That is first-in first-out.
+
+Proposition seven. The ring is wait-free for both sides.
+
+The claim: try-enqueue and try-dequeue each complete in a constant number of their own steps, whatever the other thread does. The proof has four steps.
+
+Step one. Each method is straight-line code: two reads, a compare, one slot access, one release write. No loop, no CAS, no lock.
+
+Step two. Full or empty is reported immediately. Waiting is the caller's policy, as motivation two showed.
+
+Step three. So each call is bounded: wait-free, by definition 3. That is stronger than the Treiber stack, which is only lock-free.
+
+Step four, the limit. Wait-freedom holds only under the single-producer single-consumer contract. A second producer creates two writers of tail: two items in one slot, or a lost one.
+
+The pitfall: the contract is not enforced by the type. Name it, as in Spsc ring, document it, and keep each side on one dedicated thread.
+
+The ring in machine code: no atomics at all.
+
+The JIT output of try-enqueue for a ring of longs, on the i7-9750H under dot net 10.0.1 with full optimisation, runs in this order. Load tail's value from offset hex D8 of the object. Copy it, and subtract head's value, loaded from offset hex 58. Load the buffer reference from offset 8, and the buffer length from the array header. Compare the difference with the length; if equal, jump to the full exit. Otherwise mask the tail with the mask field at offset hex 10, bounds-check it against the length, store the item into the slot, increment the tail in its register, and store it back to offset hex D8. That last store is the release.
+
+Three observations. The volatile read of head is the plain load at offset hex 58, and the volatile write of tail is the plain store at offset hex D8. Total store order, TSO, on x86 supplies acquire and release; the volatile calls stop the JIT from reordering. The offsets confirm the layout: the mask at offset hex 10, head's value at hex 58, which is 72 bytes later, and tail's value at hex D8, which is 128 bytes later. That is the padded long with offset 64. On Arm64, the two marked accesses become ldar and stlr; that is the typical shape, not generated here.
+
+Why the textbook ring was slow: who reads which line.
+
+Picture two cores and two lines. The producer core writes the tail line on every operation, and the consumer core reads the tail line on every operation. The consumer core writes the head line on every operation, and the producer core reads the head line on every operation.
+
+Padding keeps head and tail on different lines. But each line is still written by one core and read by the other on every operation. That is a coherence miss per operation on each side: true sharing of the indices.
+
+That is why the padded ring, at 974 milliseconds, was no better than the unpadded one, at 775, in motivation three. The dominant traffic is not false sharing.
+
+The fix: read the other side's index only when your cached copy says full, or empty.
+
+The ring with cached indices.
+
+Two new padded long fields: a head cache, which is the producer's private copy of head, and a tail cache, which is the consumer's private copy of tail.
+
+The new try-enqueue runs in this order. Read the own tail into t. If t minus the head cache equals the buffer length, the ring looks full. In that case refresh: volatile-read head into the head cache, which is one cross-core read. If t minus the refreshed head cache still equals the buffer length, the ring is really full: return false. Otherwise, or if it never looked full, write the item into the slot at t masked, volatile-write tail as t plus 1, and return true.
+
+The consumer mirrors it with the tail cache, refreshed only when the ring looks empty.
+
+Why the cached ring is still correct, and faster.
+
+Five points.
+
+Lower bound. The head cache holds a value that head had at some earlier acquire read, and head only grows. So t minus the head cache is greater than or equal to t minus head. If the cache says "not full", the ring is not full.
+
+Same ordering. The refresh is the same acquire read as before, and publication still goes through the release write of tail. Proposition 6 applies unchanged.
+
+Mirror. The tail cache is an upper bound on what the consumer may read: "not empty" according to the cache is true.
+
+Traffic. The producer reads the consumer's line about once per refill instead of once per item, and the same holds for the consumer.
+
+Measured. 435 milliseconds against 974 for the plain padded ring, medians from motivation three, on the i7-9750H under dot net 10.0.1. And ahead of the concurrent queue, at 468.
+
+The sources: the lab 12 readme, which asks for "a producer-side cached copy of head", and the ring probe on this machine.
+
+Checklist for part eight. You should be able to state the five design rules of the ring. You should be able to describe try-enqueue and try-dequeue step by step. You should be able to give the five-step correctness proof and the four-step wait-freedom proof, including the limit. You should be able to read the offsets hex 10, hex 58 and hex D8 as a confirmation of the layout. You should be able to explain true sharing of the indices, and why caching the other side's index is still correct.

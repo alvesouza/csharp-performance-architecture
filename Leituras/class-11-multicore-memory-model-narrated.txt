@@ -1,245 +1,899 @@
-Class 11. Multicore, coherence and the dot net memory model. A narrated script for listening.
+Class 11. Multicore, coherence, and the dot net memory model. A narrated script for listening.
 
 How to listen.
 
-This is the listening version of class 11 of the course on efficient C sharp and dot net through computer architecture. It carries the content of the slides and the unit rules file. Formulas are spoken in words. Code is never read aloud: you hear what each routine does, step by step, and the trap that breaks it. Tables become spoken lists.
+This is the listening version of class 11 of the course High-Performance C sharp through Computer Architecture. It follows the rebuilt slide deck frame by frame, together with the unit rules file for unit 11. Every definition, proposition, proof, worked example and measured number on the slides is here.
 
-There are seven teaching parts: the multicore chip; the MESI coherence protocol with a step-by-step walk-through; false sharing and its fixes, with four ways to count; memory consistency and the hardware orderings; the dot net memory model, acquire and release; atomics and locks; and speedup, efficiency and Amdahl's law, with the lab. Then come pitfalls, a spoken formula sheet, the implementation patterns, the reading route, a self-test with pauses, a glossary, and the whole topic in five lines.
+Formulas are spoken in words. Tables are read as enumerations. Code and assembly are never read aloud: you hear the order of operations, and for machine code, the instructions named as words with what each one does.
 
-The course rule: speedup is reported against the same code on one thread, measured on your machine, with the CPU and core counts recorded.
+Every measured number comes from the course machine, an Intel Core i7-9750H laptop processor with 6 physical cores and 12 hardware threads, running Windows 11 and dot net 10, release 10.0.1, in release builds. Several of the timings are medians of three rounds on one machine: the deck itself says to re-run them before quoting them.
 
-Part one. Where this sits, and the multicore chip.
+The class has nine teaching parts. Part one, motivation: three surprises on one laptop. Part two, the formal setup: caches, coherence, consistency, races, fences and speedup. Part three, coherence: MESI, step by step. Part four, false sharing and the padded long layout. Part five, atomics and what they cost. Part six, memory consistency: sequential consistency, total store order, Arm, and the JIT. Part seven, the dot net memory model and locks. Part eight, parallel speedup: Amdahl, work and span, partitioning. Part nine, seven worked examples. Then the empirical side, and the support parts: pitfalls, in-class exercises with pauses, a spoken formula sheet, the implementation routines, the lab brief, the reading route, a self-test, a glossary, and the whole topic in five lines.
 
-Class 10 was SIMD, parallelism inside one core. This class is parallelism across cores: how caches stay coherent, what that costs, and which orderings another thread may observe. Class 12 builds lock-free data structures on top of this.
+A word on vocabulary before we start. MESI names four cache-line states: Modified, Exclusive, Shared and Invalid, said by their full names. Sequential consistency is S C. Total store order is T S O. A read for ownership is an R F O. Simultaneous multithreading, which Intel calls hyper-threading, is S M T. The litmus test where each thread stores one variable and loads the other is the store-buffering test, S B. The test where one thread publishes data and then a flag is the message-passing test, M P. Interlocked, Volatile and Lock are dot net class names, said as words. The book Computer Architecture by Hennessy and Patterson, sixth edition, is H and P; Computer Systems, A Programmer's Perspective, is CS APP.
 
-Model courses: Carnegie Mellon 15-213 lecture 21, Concurrent Programming, lectures 22 and 23, Synchronization, Basic and Advanced, and lecture 24, Thread-Level Parallelism; Cornell CS 3410 weeks 13 and 14, Threads, Atomicity and Synchronization, Parallel Programming; MIT 6.172 lecture 6, Multicore Programming, 7, Races and Parallelism, and 8, Analysis of Multithreaded Algorithms; and the Harvard CS 61 synchronization unit.
+Part one. Where this sits, and three surprises.
 
-By the end you can draw a multicore cache hierarchy and explain why coherence works per cache line; trace MESI states on two cores; recognise false sharing and remove it with padding or per-thread accumulation; state which reorderings x86 and Arm allow and why the JIT matters too; use volatile reads and writes, interlocked operations and locks for exactly what each guarantees, no more, no less; compute speedup and parallel efficiency and relate them to Amdahl's law; and recognise SMT, NUMA and turbo effects in a scaling curve.
+The previous class, class 10, was SIMD: parallelism inside one core. This class is parallelism across cores: how caches stay coherent, what that costs, and which orderings another thread may observe. The next class, class 12, builds lock-free synchronisation and concurrent data structures on today's atomics and acquire and release.
 
-Picture four cores side by side. Each has its own L1 data and instruction caches and its own L2. Below them, one shared L3 with the coherence machinery, a snoop filter or directory. Below that, the memory controller and DRAM.
+The model courses: Carnegie Mellon 15-213, lecture 21, Concurrent Programming, lectures 22 and 23, Synchronization, Basic and Advanced, and lecture 24, Thread-Level Parallelism. Cornell CS 3410, weeks 13 and 14: threads, atomicity and synchronisation, parallel programming. MIT 6.172, lecture 6, Multicore Programming, lecture 7, Races and Parallelism, and lecture 8, Analysis of Multithreaded Algorithms. And the Harvard CS 61 synchronisation unit.
 
-Private L1 and L2 per core mean the same address can be cached in several places. Coherence keeps those copies consistent at the granularity of a cache line: 64 bytes on typical x64, 128 bytes on some Arm64 cores. With SMT, simultaneous multithreading, two hardware threads share one core's L1 and L2. Multi-socket machines add NUMA, non-uniform memory access: memory attached to the other socket is slower to reach, so allocate and process data on the same node.
+The learning goals. By the end of this class you can do six things. One: draw a multicore cache hierarchy and explain why coherence works per cache line. Two: trace MESI states and count coherence transactions for a sequence of reads and writes. Three: recognise false sharing, prove that a padded layout removes it, and choose the right padded long. Four: define sequential consistency and total store order, prove which litmus outcomes each allows, and say what Arm64 and the JIT add. Five: use Volatile, Interlocked, fences and locks for exactly what each guarantees. Six: compute speedup and efficiency, bound them with Amdahl and work and span, and measure them honestly.
 
-The key idea: cores communicate through cache lines. Every time two cores write the same line, the line has to travel.
+Motivation one. Four ways to count, on one laptop.
 
-Checklist for part one. Draw the hierarchy. State the line size on x64 and on some Arm64 cores. Define SMT and NUMA.
+Four threads each add 50 million to a total. This is question 8 of list L11. Same work, and the same result, which is asserted. Four variants, with what each thread does per step and the median time in milliseconds with four threads.
 
-Part two. MESI: four states per line, per cache. Hennessy and Patterson chapter 5; Stallings chapters 17 and 18.
+Variant a, a shared atomic: each step is an Interlocked Increment of one shared variable. 6173 milliseconds.
 
-The four states. M, Modified: the only copy, dirty, so memory is stale; the core may read and write. E, Exclusive: the only copy, clean; a write upgrades it to M without any message. S, Shared: clean, and other caches may hold copies; a write must first invalidate them. I, Invalid: not usable; a read or a write misses.
+Variant b, adjacent slots: each step increments the thread's own element of a long array. 898 milliseconds.
 
-The invariant: single writer or many readers per line, at any moment. A write to a line in S or I sends a read-for-ownership, an invalidate, and the other copies go to I. A read of a line that another core holds in M forces that core to supply the data and downgrade to S. Real CPUs use extensions, MESIF and MOESI, and directories, but the cost model is the same: writes to shared lines cause traffic. Coherence works on lines, not variables.
+Variant c, padded slots: each step increments the Value of the thread's own padded struct, 128 bytes apart. 131 milliseconds.
 
-The walk-through: two cores, one line holding x. Six steps, each with core 0's state, core 1's state, and what travels.
+Variant d, local and merge: each step increments a local variable, and one Interlocked Add merges it at the end. 41 milliseconds.
 
-Step one: core 0 reads x. Core 0 is E, core 1 is I. The line comes from L3 or memory.
+That is a factor of about 150 between a and d, with no algorithmic difference. And b has no data race, since each thread writes its own element, and is still 7 times slower than c.
 
-Step two: core 1 reads x. Both are S. The line is copied to core 1.
+These are three rounds timed with a stopwatch on the i7-9750H, 6 cores and 12 threads, dot net 10.0.1, release. One machine: re-run before quoting.
 
-Step three: core 0 writes x. Core 0 is M, core 1 is I. An invalidate goes to core 1.
+Motivation two. A loop that never stops.
 
-Step four: core 1 reads x. Both are S. Core 0 supplies the dirty line.
+A sealed class Flag has a plain boolean field Stop and a long field Spins. Its method SpinPlain sets a counter to zero, increments the counter while Stop is false, and then stores the counter into Spins. The main program starts a worker running SpinPlain, sleeps 500 milliseconds, sets Stop to true, and waits up to 2 seconds for the worker to finish.
 
-Step five: core 1 writes x. Core 0 is I, core 1 is M. An invalidate goes to core 0.
+The real JIT output, dot net 10.0.1, x64, on the i7-9750H, fully optimised: zero a register; load the Stop byte once; test it; if it is zero, jump to a block that jumps to itself forever; otherwise store the zero into Spins and return.
 
-Step six: core 0 writes x. Core 0 is M, core 1 is I. The line moves back, and an invalidate goes to core 1.
+So Stop is read once. If it was false, the code jumps to itself forever, and the counter was deleted too.
 
-Steps three to six repeated in a loop are the signature of contention: the line ping-pongs between the two caches, and each write waits for a cross-core transfer instead of hitting L1.
+Observed, with the program of question 3 of list L11, in three runs: the plain-flag worker never stopped; the one using Volatile Read always did. The CPU did nothing wrong: the compiler was allowed to do this.
 
-Checklist for part two. Name the four states and what each allows. State the invariant. Say what must happen before a core can write a line in S: it must invalidate every other copy and gain ownership.
+Motivation three. An outcome "impossible" by interleaving.
 
-Part three. False sharing, and four ways to count.
+Two shared variables x and y start at 0 before each trial. Thread 1 sets x to 1 and then reads y into r1. Thread 2 sets y to 1 and then reads x into r2.
 
-Picture one 64-byte line holding eight longs, slots zero to seven. Thread 0 writes slot 0, thread 1 slot 1, thread 2 slot 2, thread 3 slot 3. Each worker increments its own slot in a hot loop. There is no data race, yet it is slow.
+In any interleaving some store comes first, so at least one load sees 1. The outcome r1 equals 0 and r2 equals 0 looks impossible.
 
-Each thread writes only its own slot, so the work is logically independent. But the hardware tracks ownership per line, so every increment invalidates the other cores' copy. The result is the MESI ping-pong from part two, with no shared variable in the source. The "independent" counters serialize. False sharing is common in per-thread counters, in arrays of small structs written by different threads, and in adjacent fields of one object, for example a queue's head and tail.
+Measured, with the same list L11 program, 2 million trials per run. Run 1: the both-zero outcome 1,790,694 times without a fence, and 0 times with a fence. Run 2: 1,918,213 and 0. Run 3: 1,884,620 and 0.
 
-Fixing it. The slide's padded struct is 128 bytes long with its value at byte offset 64, so neighbours are at least 64 bytes away on both sides. The rules file's version is also 128 bytes, with the value at offset zero; either way, two slots never share a line or an adjacent pair of lines. 64 bytes of separation puts each value on its own line. 128 bytes also covers CPUs whose adjacent-line prefetcher fetches lines in pairs, Intel's for example, and Arm64 cores with 128-byte lines; that is why the dotnet runtime's internal padding helpers, and the library's concurrent collections, use 128 bytes. One more trap: an explicit struct size of 64 does not mean each array element starts a line, because array data is not 64-byte aligned; that is another reason to pad to two lines.
+Around 90 per cent of trials on an x86 laptop show the "impossible" result. One call to Interlocked MemoryBarrier removes it. The program is the MemoryModel check of list L11, run on the i7-9750H with dot net 10.0.1 in release.
 
-The cost of padding is memory, so pad only the few hot, write-shared fields. Better still, do not share at all: accumulate in a local variable, a register, and merge once at the end.
+Today's three culprits: cache lines, in motivation one; the compiler, in motivation two; the store buffer, in motivation three; and the rules that tame them.
 
-True sharing is different. One hot variable updated by all threads, through an interlocked increment, serializes on that line no matter how it is padded. The only fix is to stop sharing it on the hot path.
+Checklist for part one. You should be able to quote the four counter timings with their machine and rank them. You should be able to explain, in a sentence, why the plain stop flag hangs. You should be able to state the store-buffering test and the measured both-zero counts.
 
-Four ways to count from N threads. Version a: one shared atomic counter; every increment needs the line in M state. Version b: adjacent slots in a long array; no atomics, but false sharing. Version c: padded slots; one private line per worker. Version d: local accumulation with one merge per worker — a parallel loop whose local-init starts each worker at zero, whose body adds one to the local value, and whose local-finally adds the local total into the shared total with one interlocked add. Predict the order of a to d before the lab. For b and c, use a dedicated thread per worker so that each worker's index is stable, and check the disassembly: the store to the slot must happen inside the loop, not be optimized into a register.
+Part two. The formal setup.
 
-Checklist for part three. Explain why false sharing slows a program with no data race. Explain why the padded struct is 128 bytes rather than 8. Explain why padding cannot fix a single shared counter. Rank the four versions.
+Definition one. A shared-memory multicore.
 
-Part four. Memory consistency: what can another core see?
+The picture: four cores, each with its own level-one data and instruction caches and its own level-two cache, all connected to a shared level-three cache with the coherence machinery, a snoop filter or directory, and then the memory controller and DRAM.
 
-Picture two cores. Below each sits a store buffer: core 0's holds x equals 1, core 1's holds y equals 1. Below both sit the coherent caches, where x and y are still zero. Core 0 reads y from the cache and gets zero.
+P cores share one physical address space. Each core has private level one and level two, so one address can be cached in several places at once. With S M T, two hardware threads share one core's level one, level two and execution units; the i7-9750H has 6 cores and 12 threads. Multi-socket machines add NUMA: memory attached to the other socket is slower to reach. The sources are H and P chapter 5, section 5.2, and Stallings, eighth edition, chapter 18, Multicore Computers.
 
-The store-buffering litmus test. Start with x and y both zero. Thread 1 sets x to 1, then reads y into r1. Thread 2 sets y to 1, then reads x into r2. Can both r1 and r2 be zero? Yes, even on x86. Each store waits in its core's store buffer while the following load reads the cache.
+Definition two. The cache line is the unit of sharing.
 
-The key idea: coherence makes all cores agree on each line. Consistency is about the order in which writes to different lines become visible. They are different guarantees.
+A cache line, or block, is the aligned unit the hierarchy moves and tracks: 64 bytes on typical x64, and 128 bytes on some Arm64 cores.
 
-The models. Sequential consistency is one global interleaving of all operations; under it, both zeros are impossible, because whichever store comes first in the interleaving is seen by the other thread's later load. x86-TSO, total store order: each core's stores go through a first-in, first-out store buffer, so a later load may complete before an earlier store to a different address. That store-to-load reordering is the only one allowed.
+Address a lies in line number floor of a over 64. Bytes a and b share a line if and only if floor of a over 64 equals floor of b over 64.
 
-Four reorderings, and whether each hardware may do it. A load followed by a later load: x86 no, Arm64 yes. A load followed by a later store: x86 no, Arm64 yes. A store followed by a later store: x86 no, Arm64 yes. A store followed by a later load to a different address: x86 yes, Arm64 yes.
+Coherence state is kept per line, per cache: not per variable, not per object.
 
-Arm64 orders only what you ask for: barriers such as dmb, acquire loads, ldar, release stores, stlr, or data dependencies. Code that works on an x86 laptop can fail on an Arm64 server or Apple silicon. And the compilers — Roslyn and the JIT — may also reorder, merge, cache values in registers, or hoist loads out of loops, on every CPU. Hardware is only half the story.
+The consequence: two variables are shared by the hardware whenever they sit in one line, whether or not the program shares them. The slide shows a line holding a and b, with core 0 writing a and core 1 writing b: one line, two writers.
+
+Definition three. Coherence. H and P section 5.2, printed page 378.
+
+The book's definition, quoted. "A memory system is coherent if
+
+1. A read by processor P to location X that follows a write by P to X, with no writes of X by another processor occurring between the write and the read by P, always returns the value written by P.
+
+2. A read by a processor to location X that follows a write by another processor to X returns the written value if the read and write are sufficiently separated in time and no other writes to X occur between the two accesses.
+
+3. Writes to the same location are serialized; that is, two writes to the same location by any two processors are seen in the same order by all processors."
+
+The key idea: coherence is about one location: program order, write propagation, write serialisation. It says nothing about the order in which writes to different locations become visible.
+
+Definition four. A memory consistency model.
+
+A consistency model is the set of results a multithreaded program may legally produce: which value each read may return, given all the writes.
+
+Sequential consistency, H and P section 5.6, printed page 417, quoted: "the result of any execution is the same as though the memory accesses executed by each processor were kept in order and the accesses among different processors were arbitrarily interleaved."
+
+Relaxed models drop some of the four orders between accesses of the same thread to different addresses: read then read, read then write, write then read, and write then write. Relaxing only write then read gives total store order, which is x86. Relaxing all four gives weak or release consistency, which is Arm64 and RISC-V; H and P printed page 420.
+
+A language adds its own model on top, as C sharp and dot net, C plus plus and Java do. It constrains the compiler and hides the CPU.
+
+Definition five. Data race, atomicity, tearing.
+
+Two accesses conflict if they touch the same location from different threads and at least one is a write.
+
+A data race is two conflicting accesses not ordered by synchronisation: a lock, Volatile, Interlocked, Thread Join, and so on.
+
+An access is atomic if no other thread can observe it half done. In dot net, aligned reads and writes of primitives up to pointer size are atomic: there are no torn values.
+
+A read-modify-write such as x plus plus is three accesses, a load, an add and a store. It is never atomic unless made so, with Interlocked.
+
+A long or a double in a 32-bit process, and any struct larger than a pointer, may tear.
+
+The pitfall: atomic is not ordered. An atomic plain write can still become visible before or after neighbouring writes, as motivation three showed.
+
+Definition six. Acquire, release, full fence.
+
+An acquire read: no later read or write of the same thread may be performed before it.
+
+A release write: no earlier read or write of the same thread may be performed after it.
+
+A full fence: nothing moves across it in either direction.
+
+In dot net: Volatile Read is an acquire; Volatile Write is a release; every Interlocked operation and Thread MemoryBarrier is a full fence; entering a lock is an acquire and exiting it is a release.
+
+The diagram stacks five rows: earlier accesses, a release write, middle accesses, an acquire read, later accesses. Earlier accesses may not sink below the release. Later accesses may not rise above the acquire. But the middle accesses may move up past the release, or down past the acquire.
+
+The key idea: acquire and release are one-way barriers. A release followed by an acquire may still be swapped, which is exactly the store-buffer outcome.
+
+Definition seven. Speedup and efficiency.
+
+The speedup S of n equals T 1 divided by T n. The efficiency E of n equals S of n divided by n.
+
+T n is the wall time with n worker threads, and T 1 is the same parallel program on one thread. CS APP section 12.6 distinguishes absolute and relative speedup; report which one you use.
+
+For an efficiency claim, n counts physical cores; S M T threads are reported separately.
+
+Strong scaling keeps the total work fixed and adds threads. Weak scaling keeps the work per thread fixed, as in the counter benchmark; there the ideal is a constant T n, and the efficiency is T 1 over T n.
+
+Efficiency 1 is perfect. Efficiency below 1 has causes, and this class names them: the serial fraction, coherence traffic, shared bandwidth, frequency, and S M T.
+
+Checklist for part two. You should be able to draw the hierarchy and say where a line can be cached. You should be able to say when two addresses share a line. You should be able to recite the three coherence conditions and say what coherence does not promise. You should be able to define sequential consistency, total store order and the weaker models. You should be able to define a data race, atomicity and tearing. You should be able to state acquire, release and full fence and their dot net spellings. You should be able to define speedup, efficiency, strong and weak scaling.
+
+Part three. Coherence: MESI, step by step.
+
+MESI: four states per line, per cache.
+
+Modified: the only valid copy, and dirty, meaning memory is stale; the cache may read and write it.
+
+Exclusive: the only copy, and clean; a write upgrades it to Modified silently.
+
+Shared: clean, and other caches may hold copies; a write must first invalidate them.
+
+Invalid: not usable; a read or a write misses.
+
+H and P figures 5.5 to 5.7 describe the simpler MSI protocol. MESI adds the Exclusive state, so that reading and then writing private data costs no bus transaction; that is question 6 of list L11. Real CPUs use variants, MESIF and MOESI, with directories or snoop filters, but the cost model stays the same.
+
+MESI: the state machine.
+
+The slide draws two diagrams over the same four states. The first shows this core's own reads and writes: a read miss goes from Invalid to Exclusive if no other cache has the line, or to Shared if one does; a write from Invalid or Shared goes to Modified with a read for ownership or an invalidate; a write from Exclusive goes to Modified silently. The second shows requests snooped from other cores: another core's read moves a Modified or Exclusive line to Shared, with a Modified line supplying its data; another core's request for ownership moves any valid line to Invalid.
+
+The labels: a processor read and a processor write are this core's accesses. A bus read is another core reading; a bus read-exclusive is another core wanting ownership. An R F O is a read for ownership.
+
+Proposition one. Single writer or many readers.
+
+The statement, called the S W M R invariant. Under MESI, at any instant each line is either, case one, in Modified or Exclusive in exactly one cache and Invalid in all others; or, case two, Shared or Invalid in every cache. Hence a write is always performed by the unique owner.
+
+The proof, in four steps.
+
+Step one. Initially every line is Invalid in every cache, so case two holds.
+
+Step two. A read miss enters Exclusive only if no cache holds a valid copy, which is case one. Otherwise it enters Shared, and a Modified or Exclusive holder drops to Shared, which is case two.
+
+Step three. A write first obtains the line in Modified, through a read for ownership or an upgrade, which moves every other copy to Invalid: case one.
+
+Step four. Write serialisation, the third condition of definition three, follows: the writes to a line are ordered by the sequence of ownership transfers.
+
+The key idea: coherence makes ownership exclusive. Every write by a core that is not the current owner costs a transfer.
+
+The MESI walk-through: two cores, one line.
+
+Six steps, each with the states of core 0 and core 1 and what travels.
+
+Step 1: core 0 reads x. Core 0 Exclusive, core 1 Invalid. The line comes from level three or memory.
+
+Step 2: core 1 reads x. Both Shared. The line is copied to core 1.
+
+Step 3: core 0 writes x. Core 0 Modified, core 1 Invalid. An invalidate goes to core 1.
+
+Step 4: core 1 reads x. Both Shared. Core 0 supplies the dirty line.
+
+Step 5: core 1 writes x. Core 0 Invalid, core 1 Modified. An invalidate goes to core 0.
+
+Step 6: core 0 writes x. Core 0 Modified, core 1 Invalid. A read for ownership: the line moves back.
+
+Steps 5 and 6 repeated in a loop are the signature of contention: each write waits for a cross-core transfer instead of hitting level one.
+
+The cost of a coherence miss.
+
+A level-one hit is a few cycles. A write to a line owned by another core needs a request, then a snoop or directory lookup, then the owner supplies the data and invalidates its copy, then an acknowledgment.
+
+H and P case study 1 prices this with four parameters, N memory, N cache, N invalidate and N writeback, in figure 5.38; worked example 3 uses them.
+
+On real chips, measure it, with core-to-core latency tests or the counter benchmark.
+
+From motivation one: variant a costs about 31 nanoseconds per increment overall, and variant c about 2.6 nanoseconds per increment per thread. These are the four-thread medians divided by the number of increments.
+
+Checklist for part three. You should be able to define the four states. You should be able to prove the single-writer-or-many-readers invariant. You should be able to replay the six-step walk-through and say what travels at each step. You should be able to name the parts of a coherence miss.
+
+Part four. False sharing, and the padded long layout.
+
+False sharing: different variables, same line.
+
+The picture: a long array of slots with s 0, s 1, s 2 and s 3 side by side in one line, written by threads T 0 to T 3.
+
+The code: a long array with one slot per thread; in a hot loop, worker t increments its own slot. There is no data race, and yet it is slow.
+
+Each thread writes only its own slot, so the updates are logically independent. But the hardware tracks ownership per line, so every increment invalidates the other cores' copies. The result is the MESI ping-pong, with no shared variable in the source.
+
+It is common in per-thread counters, in arrays of small structs written by different threads, and in adjacent fields of one object, such as a queue's head and tail.
+
+Proposition two. False sharing costs a coherence miss per write.
+
+The statement. Let threads A and B, on different cores, alternately write variables a and b, different, that lie in the same line L. Then, under MESI, every write after the first is a coherence miss on L.
+
+The proof. Step one: after A writes a, A holds L in Modified and B holds it Invalid, by proposition one. Step two: B's write to b needs L in Modified, so B misses and sends a read for ownership; A supplies L and goes to Invalid. Step three: now A holds Invalid, and its next write to a is again a miss: step two with the roles exchanged. Step four: by induction every write is a miss. The "independent" updates are serialised on the transfers of L.
+
+If a and b are in different lines, A and B keep their lines in Modified, and every write is a level-one hit. Only the placement changed.
+
+The fix: give each hot value its own line.
+
+The course's padded slot, used in classes 07, 11 and 12, is a struct called PaddedLong with explicit layout and a size of 128 bytes, whose single long field Value sits at field offset 64. An array of them holds one per thread, and worker t increments its own slot's Value.
+
+Why size 128: two values in an array are 128 bytes apart, so they are never in one line, and never in one aligned 128-byte pair, which matters because of the adjacent-line prefetcher and the 128-byte lines of some Arm64 cores, as the rules file explains.
+
+Why offset 64: there are 64 bytes of padding before the value and 56 after it, all inside the struct.
+
+Better still: do not share. Accumulate in a local and merge once, which is variant d.
+
+A disagreement with the rules file, stated once. The rules files for units 11 and 12, and the check programs of lists L11 and L12, put the value at field offset 0. The deck uses offset 64, and the next frames show why. This narration follows the deck.
+
+Proposition three. Offset 64 isolates the value wherever the struct lands.
+
+The statement. Let PaddedLong, of size 128 with the value at offset 64, start at any 8-aligned address s, and let v be s plus 64. Then the 64-byte line containing the value holds no byte outside the range from s up to s plus 128.
+
+The proof, in four steps.
+
+Step one. v is 8-aligned, so the 8-byte value lies in one line, from l to l plus 64, where l is a multiple of 64 and l is at most v and below l plus 64.
+
+Step two. Since v minus l is a multiple of 8 below 64, l lies between v minus 56 and v.
+
+Step three. So the line lies inside the range from v minus 56 up to v plus 64, which is from s plus 8 up to s plus 128, inside the struct.
+
+Step four. Every byte of that line other than the value is the struct's own padding, which nobody writes or reads.
+
+With offset 0, the same argument gives the range from s minus 56 up to s plus 64: up to 56 bytes before the struct can share the value's line.
+
+What lies before the struct? Measured on dot net 10.
+
+The slide draws two layouts of two consecutive slots against 64-byte boundaries: with offset 0, the values V 0 and V 1 sit at the start of each 128-byte slot; with offset 64, in the middle.
+
+An Unsafe probe measured the distance from the array's length field to slot 0's value: 8 bytes with offset 0, against 72 bytes with offset 64. The stride is 128 in both.
+
+In that run, the offset-0 values sat at an address congruent to 48 modulo 64, so slot 0's line also held the array's method table pointer and its length.
+
+In a class, as in the single-producer single-consumer ring of class 12, the distance from the mask field to the head value: 8 bytes with offset 0, against 72 bytes with offset 64. The probe used Unsafe ByteOffset on dot net 10.0.1, x64.
+
+Does it matter? The JIT re-reads the length every iteration.
+
+The test: an array of the offset-0 struct, one per thread, and each thread, inside a lambda, increments its own slot's Value 50 million times.
+
+In the lambda, the array is a field of the closure object. The loop reloads it, and the bounds check reads the length on every iteration. So every thread reads the line that holds the length, and with offset 0, thread 0 writes that line on every iteration.
+
+The JIT listing of the loop, for the offset-0 variant: load the array reference from the closure; compare the index with the array's length, read from offset 8 of the array; jump to the throw block if out of range; compute the slot's address; increment the 64-bit value in memory; decrement the loop counter; loop.
+
+Measured with four threads, three rounds: offset 0, 284, 353 and 361 milliseconds; offset 64, 111, 135 and 131 milliseconds. The same with six threads: medians of 382 against 140. The only change is the field offset.
+
+What the base class library does, read by reflection on this machine.
+
+Four types, in dot net 10.0.1 for x64. PaddedHeadAndTail, used by ConcurrentQueue segments, in CoreLib: size 192, with Head at offset 64 and Tail at offset 128. The thread pool's CacheLineSeparated, in CoreLib: size 384, first field at offset 64. Internal PaddingFor32 in CoreLib: size 60. Internal PaddingFor32 in System Threading Channels: size 124.
+
+The runtime's own padded types put a padding line before the first hot field: the offset-64 pattern, not offset 0. CoreLib on x64 pads to 64-byte lines, since 60 is 64 minus 4; Channels pads to 128, since 124 is 128 minus 4. So "the base class library always uses 128" is not what this build shows.
+
+Our choice, size 128 with the value at 64, covers 64-byte lines wherever the struct is placed, and 128-byte pairs between array elements.
+
+Padding: decisions and limits.
+
+For an array of per-thread slots, use a PaddedLong array, 128 bytes with offset 64: every slot, including slot 0, is isolated.
+
+For two hot fields in one class, such as head and tail, use two PaddedLong fields: each value is alone in its 64-byte line, by proposition three.
+
+For pair isolation of fields, against adjacent-line prefetch, you need 128 bytes before and after, for example a size of 256 with the field at offset 128. Measure before paying for it.
+
+The cost is memory and cache footprint: pad the few hot, write-shared values, never whole data arrays.
+
+Cheaper than padding: privatise. A local in a register has no line at all.
+
+And padding is not a fix for true sharing: one counter written by all threads stays one line, however padded.
+
+Checklist for part four. You should be able to explain false sharing and prove that every write becomes a coherence miss. You should be able to describe PaddedLong and justify both 128 and 64. You should be able to prove the isolation claim for offset 64 and say how much offset 0 exposes. You should be able to quote the 8 against 72 bytes and the offset-0 against offset-64 timings. You should be able to say what the base class library does, and when to pad, privatise, or neither.
+
+Part five. Atomics, and what they cost.
+
+Atomics in machine code.
+
+Two routines. SharedInc takes a reference to a total and a count, and in a loop calls Interlocked Increment on the total count times. Local takes the same, increments a local variable count times, and then calls Interlocked Add once to add the local to the total.
+
+The JIT output for SharedInc's loop: a lock-prefixed increment of the 64-bit value in memory; decrement the counter; loop. For Local: the loop increments a register, decrements the counter, and loops; then, after the loop, one lock-prefixed add of the register into memory.
+
+Interlocked Increment is one lock-prefixed increment: an atomic read-modify-write and a full fence, which drains the store buffer. The local version keeps the counter in a register and issues one locked add at the end.
+
+Proposition four. A shared atomic counter does not scale.
+
+The statement. If T threads each perform N atomic increments on one line, the increments are totally ordered and at most one is in progress at a time; the wall time is at least T times N times c transfer, when consecutive increments come from different cores.
+
+The proof. Step one: a lock-prefixed read-modify-write needs the line in Modified for its whole duration, by proposition one. Step two: only one cache holds Modified at a time, so the read-modify-writes on the line execute one after another. Step three: if the next one is on another core, the line must move first, which costs c transfer. Step four: the total time grows with T times N, while per-thread work is constant, so the efficiency T 1 over T T falls like one over T.
+
+Measured: variant a took 6173 milliseconds with four threads and 8988 with six, medians, while c and d stayed flat. Padding cannot help: there is one variable.
+
+Checklist for part five. You should be able to say what Interlocked Increment compiles to and what the lock prefix implies. You should be able to prove that a shared atomic counter serialises, and quote the 6173 and 8988 milliseconds.
+
+Part six. Memory consistency.
+
+Proposition five. Sequential consistency forbids the store-buffer outcome.
+
+The statement. For the litmus test where thread 1 sets x to 1 then reads y into r1, and thread 2 sets y to 1 then reads x into r2, with x and y starting at 0, no sequentially consistent execution gives r1 and r2 both 0.
+
+The proof. Step one: under sequential consistency there is one total order of the four accesses that respects each thread's program order, so the write of x comes before the read of y, and the write of y comes before the read of x. Step two: suppose r1 is 0. Then the read of y returned the initial value, so it came before the write of y. Step three: chain them: write of x, then read of y, then write of y, then read of x. So the write of x comes before the read of x, and the read of x returns 1: r2 is 1. Step four: that contradicts r2 equal to 0. The outcomes allowed under sequential consistency are 0 and 1, 1 and 0, and 1 and 1.
+
+The proof uses only the write-then-read program order. Drop that one order and both zero becomes possible: that is total store order.
+
+The mechanism: the store buffer, x86 total store order.
+
+The picture: core 0 and core 1, each with a store buffer holding its pending store, x equal to 1 and y equal to 1, above coherent caches that still hold x equal to 0 and y equal to 0. Loads bypass the buffers.
+
+Each core's stores enter a private first-in first-out buffer and drain to the cache later. A later load to a different address reads the cache at once, and also its own buffer, for its own stores. So both cores can read 0 while both 1s still sit in the buffers: both zero.
+
+First-in first-out draining keeps write-then-write order, and in-order loads keep read-then-read and read-then-write.
+
+The key idea: coherence is intact, the caches never disagree. The order of visibility of two different locations is what total store order relaxes.
+
+Hardware orderings: x86 total store order against Arm64.
+
+Four questions: may the hardware reorder a load with a later load? x86 no, Arm64 yes. A load with a later store? x86 no, Arm64 yes. A store with a later store? x86 no, Arm64 yes. A store with a later load to a different address? x86 yes, and Arm64 yes.
+
+Arm64 orders only what you ask for: acquire loads, the L D A R instruction; release stores, S T L R; barriers, D M B; or dependencies.
+
+So code that "works" on an x86 laptop can fail on an Arm64 server or on Apple silicon. And the JIT may also reorder, merge or hoist ordinary accesses, on every CPU, as motivation two showed.
 
 The pitfall: testing on x86 proves little about a racy algorithm. Write to the dot net memory model, not to your current CPU.
 
-Checklist for part four. Separate coherence from consistency. State the store-buffering outcome and explain it with a store buffer. Recite the four reorderings for x86 and Arm64.
+Litmus test two: message passing.
 
-Part five. The dot net memory model in practice.
+Data and flag start at 0. Thread 1, the producer, sets data to 42 and then flag to 1. Thread 2, the consumer, reads flag into r1 and then data into r2. Can r1 be 1 and r2 be 0, the flag seen but not the data?
 
-What it guarantees. Ordinary reads and writes of properly aligned primitives up to pointer size are atomic, so there are no torn values; but they are not ordered. A long in a 32-bit process is not atomic. A volatile read is an acquire: later reads and writes cannot move before it. A volatile write is a release: earlier reads and writes cannot move after it. The volatile field modifier gives every access to that field the same semantics; the volatile read and write methods make it explicit per access. Interlocked operations are atomic and full fences: no reordering across them in either direction. The memory-barrier method is a stand-alone full fence. Lock entry is an acquire, and lock exit is a release.
+Under sequential consistency, no: the write of data, the write of flag, the read of flag and the read of data are in that order. Under x86 total store order, no: stores drain in order and loads stay in order. On Arm64, yes: either pair may be reordered. In dot net with plain fields, yes: the JIT may reorder plain accesses on any CPU.
 
-Five point one. The mailbox. A sealed class with a private reference to an int array, the data, and a private boolean, ready. The producer's publish method stores the array into the data field, then does a volatile write of true into ready: a release. The consumer's try-take method does a volatile read of ready: an acquire. If it is false, return null. Otherwise return the data, which is guaranteed to be the array the producer stored.
+The fix: Volatile Write of the flag, which is a release, and Volatile Read of the flag, which is an acquire.
 
-Pair release and acquire on the same variable: everything before the release is visible after the acquire. The release guarantees, to any thread that acquires the same variable and sees the new value, that all earlier writes are visible. Neither volatile nor these methods make an increment atomic. The rules file's version publishes a configuration object the same way.
+The key idea: message passing is the pattern behind every publication: configuration objects, lazy initialisation, queues in class 12. Release and acquire are exactly sufficient for it.
 
-Five point two. A JIT reordering you can hit on x86.
+Proposition six. Release and acquire make publication safe.
 
-A worker loops while a plain boolean stop field is false, calling a do-work method. If do-work is inlined and does not touch the stop field, the JIT may read the field once, before the loop, and the loop never ends — even though x86 never reorders loads. The compiler is allowed to assume single-threaded behaviour, so ordinary reads of the same field may be combined or hoisted. This is why such code can work in Debug and hang in Release: Debug does not optimize. The fix: read the flag with a volatile read on every iteration.
+The statement. If thread 1 writes data and then does a Volatile Write of flag equal to 1, and thread 2's Volatile Read of flag returns 1, then thread 2's subsequent read of data returns the value thread 1 wrote, or a later one.
 
-Double-checked locking needs the same care: use volatile access, or the lazy type, or the lazy initializer helper.
+The proof. Step one, release: the write of data cannot be performed after the write of flag. Step two, acquire: the read of data cannot be performed before the read of flag. Step three: the acquire read saw the release write, so the release synchronises with the acquire. Step four: chain them: write data, write flag, read flag, read data; so the read of data sees the write of data.
 
-Checklist for part five. State what acquire and release forbid. Say what the mailbox guarantees and to whom. Explain the hoisted stop flag. State which accesses are atomic and which are fences.
+Both halves are needed. A plain write breaks step one, on Arm64 or through the JIT. A plain read breaks step two, on Arm64 or through JIT hoisting.
 
-Part six. Atomics and locks. Richter chapters 29 and 30.
+Proposition seven. Release and acquire do not fix store buffering.
 
-Six point one. Atomics and their cost.
+The statement. With a Volatile Write of x equal to 1 followed by a Volatile Read of y into r1 in thread 1, and the mirror image in thread 2, both zero is still allowed.
 
-Interlocked increment, add, exchange, compare-exchange, and, and or each do a read-modify-write as one indivisible step. On x64 they are lock-prefixed instructions, such as lock xadd and lock cmpxchg. On Arm64 they are the LSE atomics, such as ldadd, or load-exclusive and store-exclusive loops, ldxr and stxr. The core must own the line in M state. Uncontended, they stay in L1 and are cheap. Contended, they serialize on line transfers.
+The proof. Step one: release constrains accesses before the write, and acquire constrains accesses after the read. Step two: neither forbids the read from completing before the preceding write; write-then-read is exactly the pair they leave free, as definition six's diagram showed. Step three: on x86 both compile to plain moves, and the store buffer behaves as before. Step four: a full fence between them restores write-then-read order: Interlocked MemoryBarrier, or performing the store with Interlocked Exchange.
 
-Picture four cores all pointing at one line holding the total: one owner at a time.
+Dekker's and Peterson's mutual exclusion algorithms rely on store buffering being forbidden, so they need a full fence; that is question 3 of list L12.
 
-The key idea: an atomic is cheap when only one core uses the line, and a serialization point when all of them do. Design so the hot path touches private data and atomics run rarely, as in version d.
+What a fence is on x64.
 
-Six point two. Locks.
+The routine Fence takes a reference to a long, does a Volatile Write of 1 into it, and then calls Interlocked MemoryBarrier.
 
-The classic lock statement on an ordinary object uses that object's monitor: a thin lock in the object header, inflated to a sync block under contention. Dot net 9 adds a dedicated lock type. In the slide's routine, a class holds a read-only lock instance and a list; the add method takes the lock and adds the item to the list. With C sharp 13, locking on an instance of the lock type compiles to its enter-scope method and a dispose at the end — its own fast path; on any other object, lock uses the monitor. The rules file's version increments a count per key in a dictionary under the same kind of lock.
+The JIT output: a plain move of 1 into memory, then a lock-prefixed OR of zero into the word at the top of the stack, then return.
 
-An uncontended acquire is one atomic compare-and-swap on the lock word. Contended, the lock spins briefly, then blocks in the kernel, which costs a context switch, as class 13 shows. Hybrid constructs — the slim semaphore, the slim manual-reset event, the monitor — work the same way: spin briefly, then block.
+So Volatile Write on x64 is a plain move: total store order already gives release order for free, and the JIT only has to keep its own hands off. The full fence is a locked no-op read-modify-write on the stack, which drains the store buffer before later loads. On Arm64, Volatile Write becomes S T L R, Volatile Read becomes L D A R, and a full fence a D M B; that is the typical shape, not generated on this machine.
 
-The spin lock is a mutable struct that spins without blocking. Use it only for very short critical sections, a few instructions. Never copy it, because each copy is a different lock; never keep it in a read-only field, because reading such a field gives a copy; keep it in an ordinary field. Never hold it across blocking calls.
+Checklist for part six. You should be able to prove that sequential consistency forbids both zero, and name the single relaxation that allows it. You should be able to explain the store buffer. You should be able to recite the x86 and Arm64 reordering table. You should be able to analyse message passing under each model. You should be able to prove that release and acquire make publication safe and that they do not fix store buffering. You should be able to say what Volatile Write and a full fence compile to on x64.
 
-Lock hygiene: do not lock on this, on a type object, or on a string literal; you cannot lock around an await, and you should not lock around input or output.
+Part seven. The dot net memory model, and locks.
 
-The pitfall: the lock word and the data it protects often share a line with other hot fields, and every waiting core pulls that line. Shrink critical sections, split locks by striping, or remove the sharing.
+The dot net memory model in one frame.
 
-Checklist for part six. State when an atomic is cheap and when it serializes. Name the two lock fast paths. Say when a spin lock beats a lock, and why it must never be copied or stored read-only.
+Six rules.
 
-Part seven. Speedup, efficiency, Amdahl's law, and the lab.
+One. Aligned reads and writes of primitives and references up to pointer size are atomic, but they are not ordered with respect to other locations.
 
-Speedup on n cores, S of n, equals T sub 1 divided by T sub n, the one-thread time over the n-thread time. Parallel efficiency, E of n, equals S of n divided by n. Amdahl's law: with parallel fraction p, S of n is at most 1 divided by the quantity 1 minus p, plus p divided by n. The work-span bound, from MIT lectures 7 and 8: the time on p processors is at least the maximum of T sub 1 divided by p, and T infinity, the span.
+Two. The JIT may reorder, combine, eliminate or hoist ordinary accesses, as long as single-threaded behaviour is preserved.
 
-Worked case from the rules file: a loop with parallel fraction 0.95 on 16 cores. 1 minus 0.95 is 0.05. 0.95 divided by 16 is 0.059375. Their sum is 0.109375, and 1 divided by that is about 9.14. So the Amdahl bound is a speedup of about 9.1, not 16.
+Three. Volatile Read is an acquire and Volatile Write is a release. The volatile field modifier makes every access to that field so.
 
-Worked case from the slides: you measure S of 8 equals 5. Efficiency is 5 divided by 8, which is 0.625, or 62.5 per cent. And since Amdahl is an upper bound, 5 must be at most 1 divided by the quantity 1 minus p plus p over 8. Rearranged: 1 minus 7 eighths of p is at most 0.2, so p is at least 0.8 divided by 0.875, about 0.914. The measurement implies at least 91.4 per cent of the work is parallel.
+Four. Every Interlocked operation is atomic and a full fence; Thread MemoryBarrier and Interlocked MemoryBarrier are full fences.
 
-Three measurement rules. Measure T sub 1 with the same code on one thread, not with a different serial program. Use physical cores for n, because SMT siblings share execution units, and the processor-count property counts logical processors. And turbo frequency drops as more cores become active, so part of the lost efficiency is the clock, not your code. Real curves bend earlier than Amdahl because of shared bandwidth, coherence traffic, turbo, SMT, and NUMA.
+Five. Lock entry, whether through Monitor or the Lock type, is an acquire, and exit is a release. Thread Start and Join, and task completion, also order.
 
-Partitioning. A parallel for over every index makes a delegate call per element. For cheap bodies, partition coarsely with a range partitioner of a chunk size, so each worker gets a contiguous range — good locality, few handoffs — and give each task local state through local-init and local-finally, merging once per task. Thread-local storage gives per-thread state that outlives one loop. A parallel for over a body of a few nanoseconds is dominated by scheduling overhead.
+Six. Object publication: references to newly constructed objects are published with release semantics by the runtime, so a reader that sees the reference sees the initialised fields. But your own flags and indices need Volatile.
 
-The rules file's parallel sum: create a range partitioner over the data with chunks of 2 to the 16 elements, 65,536; start each task's local sum at zero; for each range, add the elements from its start to its end into the local sum and return it; and in the final step, interlocked-add each local sum into the total once.
+The sources: the rules file's section on the dot net memory model; the dotnet runtime's memory model specification document, whose URL the rules file marks as not verified; and the Book of the Runtime's threading document.
 
-Tools: BenchmarkDotNet's threading diagnoser reports lock contentions and completed work items; PerfView, or perf c2c on Linux, finds contended lines.
+Safe publication in code.
 
-The lab: lab 11 under Labs. Count events from N threads in the four ways: a shared interlocked increment; an adjacent slot per thread in a long array; padded slots; and local accumulation then merge. Sweep N from 1 to the number of physical cores. Targets: demonstrate at least a 3 times false-sharing penalty, adjacent against padded; and the padded and local versions reach at least 70 per cent parallel efficiency at all physical cores. Record the CPU model, physical and logical core counts, cache-line size, and the operating system power plan. Plot S of n for all four versions on one chart, and explain each curve with MESI. Extra: write the store-buffering litmus test and count how often both results are zero; then add a full memory barrier between each store and load, and count again.
+A sealed class Mailbox has a private integer array field and a private boolean ready field. Publish, the producer, stores the array into the field and then does a Volatile Write of true into ready, a release. TryTake, the consumer, does a Volatile Read of ready, an acquire; if it is false, it returns null; otherwise it returns the array field, and it sees the published array.
 
-Checklist for part seven. State speedup, efficiency and Amdahl. Compute the bound for 0.95 on 16 cores. Explain why the plot must distinguish physical from logical cores. State the lab targets.
+This is proposition six applied: the data is written before the release and read after the acquire. It works on x86, on Arm64, and under any legal JIT transformation. Neither Volatile call makes an increment atomic; for counters use Interlocked. Verify it with the stress test of class 12 and, if available, an Arm64 run.
 
-Pitfalls. The error, then the correction.
+The stop flag, fixed, and the code it becomes.
 
-The error is small per-thread structs in one array, each written by a different thread. The correction: pad to 128 bytes, or accumulate locally.
+SpinVolatile sets a counter to zero, increments it while a Volatile Read of Stop returns false, and then stores the counter into Spins.
 
-The error is padding a counter array but still incrementing each element through interlocked. The correction: correct, but local accumulation is the real fix.
+The JIT output: zero the counter register; compare the Stop byte with zero and skip the loop if it is already set; then the loop: increment the counter, compare the Stop byte with zero again, and loop while it is still zero; after the loop store the counter into Spins and return.
 
-The error is an explicit struct size of 64 bytes, assuming each array element starts a line. The correction: pad to two lines or use explicit offsets.
+The flag is reloaded on every iteration, with a compare against memory inside the loop. Compare motivation two, where the plain read was hoisted and the loop became a jump to itself. Debug and tier-zero code reload the field too, so the bug hides until tier one or on-stack replacement.
 
-The error is a boolean stop flag read without a volatile read, which the JIT hoists. The correction: volatile read.
+Double-checked locking and lazy initialisation.
 
-The error is a volatile boolean used as a lock substitute for compound state. The correction: a lock.
+The routine Get returns a configuration object, created once. Its order of operations: do a Volatile Read of the config field, an acquire; if it is not null, return it. Otherwise, take the lock on a dedicated Lock object. Inside, read the field again; if it is still null, load the configuration and publish it with a Volatile Write, a release. Return it.
 
-The error is "it passed on x86". The correction: Arm64 allows more reorderings; write to the memory model.
+The fast path is one acquire read and no lock. The release on publish makes the loader's writes visible before the reference. Simpler and equally correct: Lazy of T, whose default mode runs the factory once, or LazyInitializer. The rules file lists double-checked locking without Volatile or Lazy of T as a pitfall.
 
-The error is believing volatile makes an increment atomic. The correction: interlocked.
+Locks: lock, System Threading Lock, SpinLock.
 
-The error is hot shared counters updated with interlocked on every item. The correction: local accumulation and one merge.
+The example: since dot net 9, a dedicated Lock type. A class holds a read-only Lock object and a dictionary from strings to counts. Its Add method takes the lock, and inside it sets the key's count to its current value, or zero, plus one. In C sharp 13, a lock statement on a Lock object compiles to its EnterScope method.
 
-The error is double-checked locking without volatile, the lazy type, or the lazy initializer. The correction: use one of them.
+Four facts. An uncontended acquire is one atomic read-modify-write on the lock word. Under contention it spins briefly, then blocks in the kernel, with a context switch, which is class 13. A lock on any other object uses its Monitor: a thin lock in the object header, inflated to a sync block under contention. SpinLock is a mutable struct: never copy it, never make it read-only, and hold it for a few instructions only. The sources are the rules file's section on locks and Richter, fourth edition, chapters 29 and 30.
 
-The error is locking on this, a type, or a string literal, or around input and output. The correction: a private lock object, and short sections.
+Locks and cache lines.
 
-The error is copying a spin lock, or holding it across blocking calls. The correction: one field, a few instructions.
+A lock is itself a contended line: every acquire is a read-modify-write that needs the line in Modified.
 
-The error is measuring speedup on all logical cores and blaming the code for SMT's flat top, or using a T sub 1 from a different program. The correction: physical cores, same code.
+Waiters that spin by reading keep copies in Shared, and miss only when the holder releases. H and P section 5.5, and question 7 of list L12.
 
-Spoken formula sheet. Pause after each name, say it, then hear it.
+If the protected data or another hot field shares the lock's line, every write in the critical section invalidates the spinners. The slide draws four cores all pointing at one line holding the lock word and the data: one owner at a time.
 
-One, the MESI invariant. Pause. Single writer or many readers per line.
+The remedies: shrink critical sections; split locks, by striping, as ConcurrentDictionary does; pad the lock word; remove the sharing.
 
-Two, speedup. Pause. S of n equals T sub 1 divided by T sub n.
+The key idea: measure lock contention before redesigning, with BenchmarkDotNet's threading diagnoser and the runtime's contention events, which the empirical side covers.
 
-Three, efficiency. Pause. E of n equals S of n divided by n.
+Checklist for part seven. You should be able to recite the six rules of the dot net model. You should be able to describe safe publication, the fixed stop flag, and correct double-checked locking. You should be able to compare lock, the Lock type and SpinLock. You should be able to explain why a lock is a contended line, and list the remedies.
 
-Four, Amdahl. Pause. S of n is at most 1 over the quantity 1 minus p plus p over n.
+Part eight. Parallel speedup.
 
-Five, work and span. Pause. T sub p is at least the maximum of T sub 1 over p and T infinity.
+Proposition eight. Amdahl's law.
 
-Six, the worked bound. Pause. p of 0.95 on 16 cores gives about 9.14.
+The statement. If a fraction f of the one-thread time T 1 is perfectly parallelisable and the rest is serial, then on n cores the speedup S of n is at most 1 divided by, 1 minus f, plus f over n. As n tends to infinity, the bound tends to 1 over 1 minus f.
 
-Seven, x86-TSO. Pause. Only a store followed by a later load to a different address may be reordered.
+The proof. Step one: the serial part takes 1 minus f times T 1, unchanged by n. Step two: the parallel part, f times T 1, split over n cores, takes at least f times T 1 over n. Step three: so T n is at least 1 minus f times T 1, plus f T 1 over n; divide T 1 by it. Step four, an example: f equal to 0.95 gives 4.80 at n equal to 6, and at most 20 for any n; that is question 10 of list L11. The sources are H and P sections 1.9 and 5.1, and the rules file's section on parallel performance.
 
-Eight, acquire and release. Pause. Acquire: later accesses cannot move before it. Release: earlier accesses cannot move after it.
+Work, span, and what bends real curves.
 
-Nine, padding. Pause. 128 bytes per hot slot: one line on 128-byte Arm cores, two lines on x64.
+Work and span, from MIT 6.172 lectures 7 and 8: T n is at least the maximum of T 1 over n and T infinity, where T 1 is the total work and T infinity is the span, the critical path. The parallelism, T 1 over T infinity, bounds the useful n.
 
-Ten, the lab targets. Pause. At least 3 times false-sharing penalty; at least 70 per cent efficiency.
+Six effects bend the measured curve below the bound: coherence traffic, from true and false sharing; shared level-three and memory bandwidth; the turbo frequency falling as more cores wake; S M T siblings sharing execution units; NUMA distance on multi-socket machines; and scheduling and merge overhead.
 
-Implementation. The rules-file patterns as orders of operations.
+The pitfall: Environment ProcessorCount counts logical processors, 12 here, not cores, 6. Plot against physical cores and mark the S M T region.
 
-Routine one, padded per-thread slots. A struct with explicit layout, size 128, holding one long at offset zero. Make one slot per processor. A parallel loop over the slots: each worker increments its own slot ten million times, without interlocked, because each slot has one writer. Then sum the slots. The trap: an 8-byte stride, which puts eight slots on one line.
+Partitioning: coarse ranges and local state.
 
-Routine two, local accumulate and merge once, the range-partitioned parallel sum described in part seven. The trap: merging per element instead of per task.
+The routine ParallelSum takes an integer array. Its order of operations: start a total at zero. Call Parallel ForEach over a partitioner that cuts the index range into contiguous ranges of two to the 16 elements. Give each task a local initial value of zero. For each range the task receives, loop over its indices and add the elements to the local, then return the local, which stays in that task. When a task finishes, add its local into the total with one Interlocked Add. Return the total.
 
-Routine three, safe publication: write the configuration field, then volatile-write ready as true; the reader volatile-reads ready and, if true, reads the configuration. The trap: plain accesses, which may be reordered on Arm64 or by the JIT.
+Contiguous ranges give sequential access and no delegate call per element: for ten million elements, the ceiling of ten to the seven over two to the 16 is 153 ranges; that is question 8e of list L11. The local-init and local-finally delegates give one atomic per task instead of per element; ThreadLocal of T serves state that outlives one loop. Verify by asserting equality with the serial sum, as the list L11 program does.
 
-Routine four, the dot net 9 lock type guarding a dictionary of counts, compiled to enter-scope. The trap: holding it across an await or input and output.
+Checklist for part eight. You should be able to derive Amdahl's law and compute its bound. You should be able to state the work and span bound and the six effects that bend real curves. You should be able to describe range partitioning with local state and say why it wins.
 
-Reading route. Addresses only.
+Part nine. Worked examples.
 
-Bryant and O'Hallaron, CS APP third edition, chapter 12, Concurrent Programming, sections 12.3 to 12.7. Hennessy and Patterson, Computer Architecture sixth edition, chapter 5, Thread-Level Parallelism. Stallings, Computer Organization and Architecture eighth edition, chapter 17, Parallel Processing, and chapter 18, Multicore Computers. Tanenbaum and Bos, Modern Operating Systems fourth edition, chapter 2, Processes and Threads, and chapter 8, Multiple Processor Systems. Richter, CLR via C sharp fourth edition, chapters 26, 27, 29 and 30. Albahari, C sharp 5.0 in a Nutshell, chapter 14, Concurrency and Asynchrony, chapter 22, Advanced Threading, and chapter 23, Parallel Programming. Wagner, More Effective C sharp second edition, items 35 to 42. Watson, second edition, chapter 4, Asynchronous Programming. Alls, chapter 14, Multi-Threaded Programming, and chapter 15, Parallel Programming. Fabian, Data-Oriented Design, chapter 10, Concurrency. Agner Fog, Optimizing software in C plus plus, section 10, Multithreading. The Book of the Runtime threading document, and the dot net memory model specification in the runtime repository, whose address the rules file marks as not verified. McKenney's perfbook is a gap reading. Practice: lab 11.
+Seven worked examples, from CS APP, from Hennessy and Patterson, and from list L11.
 
-Self-test. Stop at each pause and answer aloud.
+Worked example 1. CS APP practice problem 12.7, which is question 1 of list L11.
 
-Question one. What must happen before a core writes a line in state S? Pause. It sends a read-for-ownership invalidate; all other copies go to I, and the line becomes M.
+Source: Bryant and O'Hallaron, CS APP third edition, chapter 12, practice problem 12.7, printed page 1034, with the answer on printed pages 1073 and 1074. The statement is reproduced in list L11 question 1.
 
-Question two. Trace the states when cores A and B alternately increment two different longs on one line. Pause. Each write takes the line to M in the writer and I in the other, so the line moves on every increment.
+Two threads run the loop of the program badcnt dot c, "for i from 0 while i is less than niters, increment cnt", on a shared volatile long cnt. The book splits one iteration into five parts: H, the head; L, which loads cnt into the register r d x; U, which increments r d x; S, which stores r d x back to cnt; and T, the tail.
 
-Question three. Why does padding not help a single shared interlocked counter, and what does? Pause. All threads write the same variable, true sharing; local accumulation with one merge per thread.
+The book asks, quoted: "Complete the table for the following instruction ordering of badcnt.c": H 1, L 1, H 2, L 2, U 2, S 2, U 1, S 1, T 1, T 2. "Does this ordering result in a correct value for cnt?"
 
-Question four. Why 128 bytes with the value at offset 64, rather than 8 bytes? Pause. At least 64 bytes on both sides puts each value on its own line and covers adjacent-line prefetch and 128-byte lines.
+The method: each thread has its own r d x; only L reads cnt and only S writes it. Execute the ordering one instruction at a time.
 
-Question five. Which reordering does x86 allow, with a two-thread example? Pause. Store then later load: the store-buffering test, where both threads can read zero, impossible under sequential consistency.
+The steps, as the table's ten rows, giving each thread's register and cnt. Step 1, thread 1, H 1: registers unset, cnt 0. Step 2, thread 1, L 1: thread 1's register 0, cnt 0. Step 3, thread 2, H 2: cnt 0. Step 4, thread 2, L 2: thread 2's register 0, cnt 0. Step 5, thread 2, U 2: thread 2's register 1, cnt 0. Step 6, thread 2, S 2: thread 2's register 1, cnt 1. Step 7, thread 1, U 1: thread 1's register 1, cnt 1. Step 8, thread 1, S 1: thread 1's register 1, cnt 1. Step 9, thread 1, T 1: cnt 1. Step 10, thread 2, T 2: cnt 1.
 
-Question six. What does a release write guarantee, and to whom? Pause. That earlier accesses are visible to any thread that acquire-reads the same variable and sees the written value.
+Thread 1 loaded 0 at step 2 and stored 0 plus 1 at step 8, overwriting thread 2's 1.
 
-Question seven. Why can a loop on a plain stop flag run forever on x86, and work in Debug but hang in Release? Pause. The JIT may hoist the read out of the loop when optimizing; the hardware is not the cause.
+The answer: cnt is 1 after two increments, which is incorrect, and agrees with the book.
 
-Question eight. S of 8 equals 5. What is E, and what p does Amdahl imply? Pause. E is 0.625; p is at least about 0.914.
+The interpretation: a data race on a read-modify-write. Volatile in C, and volatile or Volatile in C sharp, does not make it atomic. In C sharp use Interlocked Increment, which is the lock-prefixed increment, or per-thread accumulation: motivation one's variant a against variant d.
 
-Question nine. Parallel fraction 0.95 on 16 cores: the bound, and three effects that lower the measurement? Pause. About 9.14; shared bandwidth, coherence traffic, turbo drop, SMT, NUMA.
+Worked example 2. H and P exercise 5.1, parts d and e, which is question 4 of list L11.
 
-Question ten. Why distinguish physical from logical cores? Pause. SMT siblings share execution units, so the curve flattens past the physical count.
+Source: Hennessy and Patterson, sixth edition, chapter 5, case study 1, exercise 5.1, printed pages 446 and 447; the full figures 5.37 and 5.5 are in list L11 question 4.
 
-Question eleven. When is a spin lock better than a lock, and why never read-only or copied? Pause. For critical sections of a few instructions with low contention; it is a mutable struct, and a copy, including the one a read-only field yields, is a different lock.
+The setting: the snooping MSI protocol of figures 5.5 and 5.7; direct-mapped caches with four lines; the line index is the address divided by 8, modulo 4. The initial state, an excerpt of figure 5.37, as triples of state, tag and data, in hexadecimal. Line 1: core 0 holds Shared, A C 0 8, 0 0 0 8; core 1 holds Modified, A C 2 8, 0 0 6 8; core 3 holds Shared, A C 0 8, 0 0 0 8. Line 2: core 0 holds Modified, A C 1 0, 0 0 3 0; core 1 holds Invalid, A C 1 0, 0 0 1 0; core 3 holds Invalid, A C 1 0, 0 0 1 0. Memory holds A C 0 8 equal to 0 0 0 8 and A C 1 0 equal to 0 0 1 0.
+
+The book asks, quoted: "Show the resulting state (i.e., coherence state, tags, and data) of the caches and memory after the actions given below". Part d: core 1 reads A C 1 0. Part e: core 0 writes 48 to A C 0 8.
+
+Part d, step 1: A C 1 0 maps to line 2. Core 1's line 2 is Invalid: a read miss, placed on the bus. Step 2: core 0's line 2 holds A C 1 0 in Modified with 0 0 3 0, while memory still holds the stale 0 0 1 0. Step 3: by figure 5.5, the row "read miss, bus, Modified", core 0 places the block on the bus, writes it back, and changes to Shared. The answer: core 1's line 2 becomes Shared, A C 1 0, 0 0 3 0; core 0's line 2 becomes Shared, A C 1 0, 0 0 3 0; memory A C 1 0 becomes 0 0 3 0; and the read returns 0 0 3 0.
+
+Part e, step 1: A C 0 8 maps to line 1. Core 0's line 1 holds A C 0 8 in Shared: a write hit to a shared block. Step 2: place an invalidate on the bus; core 3's line 1, Shared A C 0 8, is invalidated. The answer: core 0's line 1 becomes Modified, A C 0 8, 0 0 4 8; core 3's line 1 becomes Invalid, A C 0 8, 0 0 0 8.
+
+The interpretation. Part d is the dirty-line case: the most recent value lives only in another core's cache, and coherence must fetch it from there, the expensive transfer of proposition two. The H and P solutions manual answers part d with Shared, A C 1 0, 0 0 1 0, returning 0 0 1 0, ignoring core 0's Modified copy; the book's own worked example before exercise 5.2 confirms 0 0 3 0, as the list's discussion explains, and the list's check script simulates the protocol and agrees with 0 0 3 0. Part e is an upgrade: no data moves, only an invalidation, cheaper than a miss but still a bus transaction.
+
+The C sharp reading: part d is a thread reading a counter another thread just incremented; part e is a thread writing a line others have read, such as a flag or a lock word. The key idea: writes to lines that others hold are never free; an upgrade at best, a full transfer at worst.
+
+Worked example 3. H and P exercise 5.4, which is question 6 of list L11: MSI against MESI.
+
+Source: H and P sixth edition, chapter 5, case study 1, exercise 5.4, which refers to exercise 5.3, printed pages 448 and 449; the full statement and figures are in list L11 question 6.
+
+The book asks, quoted: "Assume the cache contents of Figure 5.37 and the timing of Implementation 1 in Figure 5.38. What are the total stall cycles for the following code sequences with both the base protocol and the new MESI protocol in Exercise 5.3?" Sequence a: core 0 reads A C 0 0, then writes 40 to A C 0 0. Sequence b: core 0 reads A C 2 0, then writes 60 to A C 2 0. Sequence e: core 0 reads A C 0 0, writes 60 to it, and then core 1 writes 40 to A C 0 0.
+
+Implementation 1, figure 5.38: N memory 100, N cache 40, N invalidate 15, N writeback 10. No cache holds A C 0 0; A C 2 0 is Shared in core 3. And, quoted: "Assume state transitions that require zero interconnect transactions incur no additional stall cycles."
+
+The steps, for each sequence, MSI then MESI.
+
+Sequence a under MSI: the read misses and comes from memory, 100, into Shared; the write hits in Shared and must invalidate, 15; total 115. Under MESI: the read comes from memory, 100, into Exclusive; the write moves Exclusive to Modified silently, 0; total 100.
+
+Sequence b under MSI: the read, 100, into Shared, since core 3 shares; the write invalidates, 15; total 115. Under MESI: the same, because a sharer exists; total 115.
+
+Sequence e under MSI: 100, plus 15, plus core 1's write, where core 0 has Modified and supplies the block, 40 plus 10; total 165. Under MESI: 100, plus 0, plus 50; total 150.
+
+The Exclusive state saves the invalidate exactly when a core reads data nobody else holds and then writes it: the read-then-modify pattern of exercise 5.3. This agrees with the H and P solutions manual.
+
+The C sharp reading: a thread that reads and updates its private data pays no coherence traffic. The moment a second core reads the line, through true or false sharing, each write costs an invalidate again.
+
+Worked example 4. H and P exercise 5.28, which is question 7 of list L11.
+
+Source: H and P sixth edition, chapter 5, exercise 5.28, printed pages 459 and 460; list L11 question 7 reads it as 32-byte lines.
+
+The book's statement, quoted with its omissions: "An application is calculating the number of occurrences of a certain word in a very large number of documents. ... They created a huge array, word underscore count, of 32-bit integers ... the computation is moved to a small SMP server with four processors. Each processor sums up approximately one quarter of the array elements."
+
+The code, described. A loop over p from 0 to 3, each iteration executed on a separate processor: set sum of p to 0; then for i from 0 below n over 4, where n is the size of the array and divisible by 4, add word count of p plus 4 i to sum of p. Afterwards, one processor adds sum 0 through sum 3 into total sum.
+
+The questions, quoted: "a. Assuming each processor has a 32-byte L1 data cache. Identify the cache line sharing (true or false) that the code exhibits. b. Rewrite the code to reduce the number of misses to elements of the array word count. c. Identify a manual fix you can make to the code to rid it of any false sharing."
+
+Part a. A 32-byte line holds 8 integers. The sum array, sum 0 to sum 3, is 16 bytes in one line, each element written by a different processor every iteration: false sharing, a coherence miss per write in the worst case, by proposition two. The word count array: processor p reads elements p, p plus 4, and so on, so every line is fetched by all four processors: read-only false sharing, 4 read misses per line instead of 1, but no invalidations. There is no true sharing in the loop; only the final total reads all of sum. The slide's picture contrasts an interleaved line read by four processors with a blocked line read by one.
+
+Part b, the rewrite, described: for each processor p, keep a local accumulator; loop i over the contiguous block from p times n over 4 up to p plus 1 times n over 4, adding word count of i to the local; then write sum of p once. With blocked ranges, the misses to word count fall from 4 times n over 8, which is n over 2, to n over 8.
+
+Part c: the local accumulator written once; or pad sum so each element owns a line, 64 or 128 bytes on current CPUs.
+
+This agrees with the H and P solutions manual, which gives the same blocked loop. The interpretation: this is the partitioner with local init and local finally shape of part eight, written in C. Both fixes, contiguous ranges and local accumulation, are the same ideas as variants c and d of motivation one.
+
+Worked example 5. Question 8 of list L11, re-measured.
+
+Source: list L11 question 8, an original exercise, with the program FalseSharing of the list's checks, re-run with both field offsets.
+
+Four dedicated threads, T equal to 4, each add N equal to 50 million to a total, four ways: a, Interlocked Increment of one shared variable; b, increment of the thread's slot in a long array of T elements; c, increment of the thread's slot in a PaddedLong array; d, a local incremented in the loop and merged with one Interlocked Add.
+
+The questions. One: bytes and lines touched by b, and a MESI trace for two threads. Two: predict the ranking and justify it; why does padding not help a? Three: does the field offset of PaddedLong, 0 or 64, matter here?
+
+The method and prediction.
+
+One. Four times 8 is 32 bytes. Array data is 8-aligned, not 64-aligned, so it occupies one line or two adjacent ones, and at least two slots share a line. The trace: A writes slot 0, so A is Modified and B Invalid; B writes slot 1: a read for ownership, A goes Invalid and B Modified; and so on. Every write is a miss, by proposition two.
+
+Two. The predicted order, slowest first: a, because every step is a locked increment on one line that all cores want, by proposition four; b, plain stores but false sharing; c, private lines and level-one hits; d, register only. Padding cannot help a, because there is one variable, so the sharing is true sharing. The fix is d.
+
+Three. The prediction from the listing frame: yes. In the lambda, the bounds check reads the array length every iteration, and with offset 0, slot 0 shares that line.
+
+The measured answer, with the median in milliseconds and the ratio to c, at four threads and then at six threads.
+
+a, shared Interlocked: 6173 milliseconds, ratio 47.1; at six threads 8988, ratio 64.2.
+b, adjacent long array: 898, ratio 6.9; at six threads 885, ratio 6.3.
+c 0, padded with offset 0: 353, ratio 2.7; at six threads 382, ratio 2.7.
+c, padded with offset 64: 131, ratio 1; at six threads 140, ratio 1.
+d, local and merge: 41, ratio 0.31; at six threads 34, ratio 0.24.
+
+The order a, then b, then c 0, then c, then d: the prediction holds, and all totals were asserted equal to T times N. Variant a grows from four to six threads, which is true sharing; c and d stay flat, with no sharing. The list's own run, with offset 0, printed 386 milliseconds for c: in line with c 0 here, not with c. Three rounds each; the i7-9750H, dot net 10.0.1, release, default tiering.
+
+Worked example 6. Question 3 of list L11: store buffer, fences, flags.
+
+Source: list L11 question 3, an original exercise, with the MemoryModel program of the list's checks.
+
+Two threads share integers x and y, both 0. Thread 1 sets x to 1 and reads y into r1. Thread 2 sets y to 1 and reads x into r2.
+
+Part a: list the outcomes allowed by sequential consistency. Which extra outcome does x86 total store order allow, and which hardware structure produces it? Part b, quoted in part: "A colleague proposes" a Volatile Write of x equal to 1 followed by a Volatile Read of y into r1 "to rule out the extra outcome. Does it? What does?" Part c: which of the two litmus counts, with and without Interlocked MemoryBarrier, can be asserted in a test, and which only reported? Part d: a loader stores a config object into a field and then sets a ready flag to true; readers check the ready flag and, if it is true, use the config; all plain accesses. What can a reader observe on Arm64, and which two calls fix it?
+
+The answers. Part a: sequential consistency allows 0 and 1, 1 and 0, and 1 and 1, by proposition five. Total store order adds both zero, produced by the store buffer. Part b: no; release followed by acquire leaves write-then-read free, by proposition seven. A full fence between them does, or doing the store with Interlocked Exchange. Part c: assert that the fenced count is zero, which is a guarantee of the model. Report the unfenced count: here 1.79 to 1.92 million of 2 million in three runs, and 1.07 million in the list's own run. It is timing-dependent: never assert it. Part d: this is the message-passing pattern: a reader can see ready equal to true with a stale config. The fix is a Volatile Write of the ready flag and a Volatile Read of it, by proposition six. On x86 the JIT can still break it, so the fix is needed there too.
+
+The key idea: assert what the model guarantees; report what the hardware happens to do.
+
+Worked example 7. Question 10 of list L11: a scaling curve on 6 cores and 12 threads.
+
+Source: list L11 question 10, an original exercise. A Parallel For kernel has f equal to 0.95. On a laptop with 6 physical cores and S M T, where ProcessorCount is 12, with n worker threads, the given data, which are not measurements: n equal to 1, 12.0 seconds; 2, 6.4 seconds; 4, 3.5 seconds; 6, 2.6 seconds; 12, 2.3 seconds.
+
+Part a: the Amdahl bound for n equal to 6, 12 and infinity. Part b: the measured speedup and efficiency. Part c: the effective parallel fraction from S of 6, and two effects that make S of 6 fall short. Part d, quoted: "Efficiency at 12 cores is 0.43". What is wrong with that sentence?
+
+Part a: 1 over 0.05 plus 0.95 over 6 is 4.80; 1 over 0.05 plus 0.95 over 12 is 7.74; 1 over 0.05 is 20.
+
+Part b: the speedups are 1.875, 3.43, 4.62 and 5.22 for n equal to 2, 4, 6 and 12; the efficiencies are 0.94, 0.86, 0.77 and 0.43.
+
+Part c: the effective fraction is 1 minus 1 over S, divided by 1 minus 1 over n: 1 minus 1 over 4.615, divided by five sixths, which is 0.94. The causes: the turbo clock falls as cores wake; shared bandwidth; and coherence and scheduling or merge overhead.
+
+Part d: the machine has 6 cores, not 12. T 6 over T 12 is 2.6 over 2.3, which is 1.13: a 13 per cent S M T gain. Better: "a speedup of 5.2 on 6 physical cores, an efficiency of 0.87 per core, of which S M T contributes 13 per cent".
+
+The key idea: efficiency is per physical core. S M T is a throughput bonus to report separately, not more cores.
+
+Checklist for part nine. You should be able to trace a lost update. You should be able to run the MSI protocol on the H and P state and explain the manual's error. You should be able to price MSI against MESI. You should be able to find true and false sharing in the word-count code and fix it. You should be able to predict and explain the five counter variants. You should be able to answer the store-buffering and publication questions. You should be able to compute Amdahl bounds, speedups, efficiencies and the effective fraction, and report S M T correctly.
+
+The empirical side.
+
+Empirical side 1. How a litmus harness works.
+
+The driver thread runs many trials. For each trial: reset x and y to 0; release both workers with one Volatile Write of the trial number into a go variable; spin with Volatile Read until a done counter reaches twice the number of trials so far; then, if r1 and r2 are both 0, increment the both-zero count. Each worker spins until go equals the trial number, does its store, then optionally a fence, then its load, then an Interlocked Increment of done.
+
+Many short trials, with both workers released by one write so their critical windows overlap. The output is a histogram of outcomes; compare it with the set the model allows. A forbidden outcome seen once means a bug, in the code, the harness, or your model. An allowed outcome never seen proves nothing. The source is the MemoryModel program of list L11, which is also lab 11's task 6.
+
+Empirical side 2. Litmus results and their threats.
+
+On this machine, the i7-9750H with dot net 10.0.1: store buffering without a fence gave both zero in 1,790,694, 1,918,213 and 1,884,620 of 2 million trials. With Interlocked MemoryBarrier: 0, 0 and 0, asserted. The stop flag: the plain one never stopped within 2 seconds; the Volatile Read one always did.
+
+The threats. Counts depend on timing, core placement, S M T siblings and load: report them, never assert them. x86 cannot show Arm64 reorderings such as message passing: run on Arm64 to test them. JIT tiering and on-stack replacement change the code mid-run: warm up, or test both tiers. And the harness itself must be correct, with its own Volatile handshake.
+
+Empirical side 3. A BenchmarkDotNet counter benchmark.
+
+The class CounterBenchmarks has the memory and threading diagnosers, a parameter T of 1, 2, 4 and 6, up to the physical cores, and a constant of ten million increments per thread. Four benchmarks: SharedInterlocked, AdjacentSlots, PaddedSlots using PaddedLong with offset 64, and LocalThenMerge as the baseline. A helper starts T threads on a Barrier, joins them, and returns the total.
+
+The per-thread work is fixed, which is weak scaling: the ideal mean is flat in T, and the efficiency is t 1 over t T from the Mean column. Report the Ratio against the baseline within each T, and check that each method returns T times M. The threading diagnoser adds completed work items and lock contentions per operation; the disassembly diagnoser confirms the slot store is inside the loop. This is the lab 11 setup; it was not run for this deck, so measure it in the lab.
+
+Empirical side 4. Contention profiling.
+
+Is it a lock? Use the runtime's contention events, ContentionStart and ContentionStop from the Microsoft Windows DotNETRuntime provider, through dotnet-trace or PerfView; and the System Runtime counters, the monitor lock contention count and the thread-pool queue length, through dotnet-counters monitor.
+
+Is it a cache line? Use hardware events, not the runtime: on Linux, perf c2c reports lines with cross-core modified hits, called HITM, and the offsets inside them; on Windows, Intel VTune's memory-access analysis.
+
+Where in the code? Map the hot line back to fields with the probe technique, Unsafe ByteOffset, or with the displacements in the JIT listing.
+
+Confirm by intervention: change only the layout, offset 0 to 64, or only the sharing, local and merge, and re-measure, as in worked example 5.
+
+Empirical side 5. Threats to a scaling measurement.
+
+S M T placement: two threads on sibling hardware threads share level one and level two, so false sharing looks cheaper and compute looks slower. Record whether you pinned.
+
+Frequency: turbo drops with active cores, and laptops throttle thermally over long runs. Record the power plan.
+
+Start skew: threads started one by one do not overlap; start them on a Barrier or an event, as the program does.
+
+The JIT: tier-zero code reloads fields; on-stack replacement and tier one do not, so results change after warm-up.
+
+Run-to-run noise: variant b ranged from 788 to 1268 milliseconds at four threads here. Use several rounds or BenchmarkDotNet's confidence intervals, and compare ratios within one run.
+
+Correctness: assert the totals. A fast wrong answer, with lost updates, is not a speedup.
+
+Pitfalls.
+
+Each is the error, then the correction.
+
+Layout.
+
+The error is small per-thread structs in one array, each written by a different thread: false sharing. The correction is padding or privatising.
+
+The error is a struct layout of size 64, assuming each element starts a line: array data is only 8-aligned. The correction is size 128 with the value at offset 64.
+
+The error is PaddedLong with field offset 0: slot 0 shares a line with the array header, and a padded class field shares a line with the fields before it; measured 2.7 times slower here. The correction is offset 64.
+
+The error is hot head and tail indices as adjacent fields of one object. The correction is padded fields, as in class 12.
+
+The error is padding a single shared Interlocked counter and expecting it to scale: it is true sharing. The correction is local accumulation and one merge.
+
+Ordering.
+
+The error is a plain boolean stop flag: the JIT hoists the read and the loop never ends, as the listing showed. The correction is Volatile Read.
+
+The error is "it passed on x86". Arm64 also reorders write-then-write and read-then-read, and the JIT reorders everywhere. The correction is to write to the dot net model.
+
+The error is believing volatile or Volatile makes an increment atomic. The correction is Interlocked.
+
+The error is using release and acquire where a full fence is needed, in store-buffering patterns such as Dekker and Peterson. The correction is a full fence.
+
+The error is double-checked locking without Volatile, Lazy of T or LazyInitializer. The correction is one of those.
+
+The error is a volatile boolean used as a lock substitute for compound state. The correction is a lock.
+
+Locks and measurement.
+
+The error is locking on this, on a Type, or on a string literal: other code can take the same lock. The correction is a private dedicated lock object.
+
+The error is a lock around an await, which is not allowed, or around I O, which holds the lock for milliseconds. The correction is to keep critical sections short and synchronous.
+
+The error is copying a SpinLock, which is a struct: each copy is a different lock, and read-only fields copy it on every call. The correction is a mutable, non-read-only field used by reference.
+
+The error is Parallel For over a body of a few nanoseconds: scheduling dominates. The correction is to partition into ranges.
+
+The error is speedup against a different serial program, or efficiency against logical processors. The correction is the same program, per physical core.
+
+The error is single-run timings quoted as facts. The correction is repeated rounds with their spread.
+
+In-class exercises.
+
+Five exercises, each followed by a pause cue.
+
+Exercise 1: lines and slots. A new integer array of 16 is used as 16 per-thread counters, one per thread. Assume the data happens to start on a 64-byte boundary. Part a: how many lines? Part b: how many threads write each line? Part c: the minimal fix that keeps the array?
+
+Pause here and answer before going on.
+
+The answer. Part a: 16 times 4 is 64 bytes, exactly one line, or two if not aligned. Part b: all 16 threads write the same line: maximal false sharing. Part c: index counts at t times 32 in an integer array of 16 times 32, which is 128 bytes per counter, or use an array of PaddedLong; better still, count locally and write once.
+
+Exercise 2: MESI transactions. Line L is Invalid in cores 0 and 1. The sequence: core 0 reads, core 0 writes, core 1 reads, core 1 writes, core 0 writes. Using MESI, give the states after each step and count the bus transactions.
+
+Pause here and answer before going on.
+
+The answer. Core 0 reads: Exclusive and Invalid, 1 transaction, a bus read. Core 0 writes: Modified and Invalid, 0, silent. Core 1 reads: Shared and Shared, 1, a bus read, with core 0 supplying and writing back. Core 1 writes: Invalid and Modified, 1, an upgrade or invalidate. Core 0 writes: Modified and Invalid, 1, a read for ownership with core 1 supplying. Total: 4 transactions. Under MSI the second step would add an invalidate, for 5.
+
+Exercise 3: which outcomes? Data and flag start at 0. Thread 1 sets data to 1 and then does a Volatile Write of flag equal to 1. Thread 2 reads flag into r1 and data into r2, with plain reads. May thread 2 end with r1 equal to 1 and r2 equal to 0: a, under sequential consistency; b, on x86, as compiled by a JIT that keeps the reads in order; c, under the dot net memory model?
+
+Pause here and answer before going on.
+
+The answer. Part a: no. Part b: no, because total store order keeps read-then-read. Part c: yes. Thread 2's plain reads may be reordered, by Arm64 or by the JIT; only the release half is present. The fix is to read the flag with Volatile Read.
+
+Exercise 4: Amdahl from a measurement. You measure a speedup of 5 on 8 physical cores. Part a: the efficiency? Part b: what lower bound on the parallel fraction f does Amdahl's law imply? Part c: the best possible speedup at infinity if that f were exact?
+
+Pause here and answer before going on.
+
+The answer. Part a: 5 over 8, which is 0.625. Part b: S at most 1 over, 1 minus f plus f over 8, gives f at least 1 minus one fifth, divided by 1 minus one eighth, which is 0.914. Part c: 1 over 1 minus 0.914, about 11.7. If the curve flattens earlier, the cause is not the serial fraction but sharing, bandwidth or frequency.
+
+Exercise 5: PaddedLong by the numbers. A new PaddedLong array of 6, size 128. Part a: bytes allocated on x64? Part b: the distance from the length field to slot 0's value, offset 0 against offset 64? Part c: in which variant can slot 0's line also hold the array's method table pointer?
+
+Pause here and answer before going on.
+
+The answer. Part a: 24 plus 6 times 128, which is 792 bytes, where the 24 is the header 8, the method table 8, and the length plus padding 8. Part b: 8 bytes against 72 bytes, measured. Part c: offset 0. The method table pointer, the length and the value lie within 24 bytes, so they share a line unless a boundary falls between them; with offset 64, never, by proposition three.
+
+Spoken formula sheet.
+
+Pause after each name, say the formula, then listen.
+
+Formula one, the line number. Address a lies in line floor of a over 64; two addresses share a line when their line numbers are equal.
+
+Formula two, speedup. S of n equals T 1 over T n.
+
+Formula three, efficiency. E of n equals S of n over n, with n counting physical cores.
+
+Formula four, weak-scaling efficiency. E equals T 1 over T n.
+
+Formula five, Amdahl. S of n is at most 1 over, 1 minus f, plus f over n; the limit is 1 over 1 minus f.
+
+Formula six, the effective parallel fraction. f effective equals 1 minus 1 over S, divided by 1 minus 1 over n.
+
+Formula seven, work and span. T n is at least the maximum of T 1 over n and T infinity; parallelism is T 1 over T infinity.
+
+Formula eight, the shared atomic counter. Wall time at least T times N times c transfer.
+
+Formula nine, the padded line. With the value at s plus 64, its line lies within s plus 8 up to s plus 128; with offset 0, within s minus 56 up to s plus 64.
+
+Formula ten, the PaddedLong array size. 24 plus 128 times the number of slots.
+
+Implementation routines.
+
+Routine one, per-thread counting. Each thread accumulates in a local variable; at the end, one Interlocked Add merges it. The trap: a shared Interlocked counter in the hot loop, which serialises on one line.
+
+Routine two, padded slots. When per-thread state must live in shared memory, use an array of PaddedLong, size 128, value at offset 64. The trap: offset 0, or size 64, which still shares lines with neighbours or the array header.
+
+Routine three, safe publication. Write the data with plain stores, then publish the flag or reference with Volatile Write; readers do Volatile Read of the flag before reading the data. The trap: a plain read on the reader side.
+
+Routine four, the stop flag. Set it with Volatile Write; poll it with Volatile Read inside the loop. The trap: a plain field, which the JIT hoists.
+
+Routine five, lazy initialisation. Prefer Lazy of T. If writing double-checked locking by hand: acquire read, lock, re-check, release write. The trap: plain reads and writes of the field.
+
+Routine six, the store-buffering fix. Put a full fence, Interlocked MemoryBarrier, between the store and the load, or do the store with Interlocked Exchange. The trap: Volatile, which leaves write-then-read free.
+
+Routine seven, partitioned parallel loops. Partition into contiguous ranges of about two to the 16 elements, keep a task-local accumulator, and merge once per task. The trap: a delegate call and an atomic per element.
+
+Routine eight, the litmus harness. Release both workers with one Volatile Write per trial, collect a histogram, assert only what the model forbids, and report the rest. The trap: asserting a timing-dependent count.
+
+The lab brief.
+
+The folder is Labs, lab-11-multicore-memory-model, with the code in Labs, Bench, Lab11.
+
+The task: CounterBenchmarks with SharedInterlocked, AdjacentSlots, PaddedSlots using PaddedLong of size 128 with offset 64, and LocalThenMerge as the baseline, for T from 1 to the number of physical cores. A store-buffering litmus test with and without Interlocked MemoryBarrier. And lock against the Lock type against SpinLock for a tiny critical section.
+
+The targets: a false-sharing penalty of at least 3 times, adjacent against padded at the largest T; padded and local reaching at least 70 per cent efficiency at all physical cores; and the litmus both-zero outcome nonzero without the barrier and zero with it.
+
+Record the CPU, the physical and logical cores, the line size, the power plan, and whether threads were pinned. Optionally, add PaddedSlots0 with offset 0 and explain the difference with the JIT listing of your loop.
+
+The reading route.
+
+Bryant and O'Hallaron, CS APP third edition, chapter 12, sections 12.3 to 12.7, on threads, shared variables, semaphores, parallelism and other issues; practice problem 12.7 is on printed page 1034.
+
+Hennessy and Patterson, Computer Architecture, sixth edition, chapter 5, Thread-Level Parallelism, sections 5.2, 5.5 and 5.6; exercises 5.1 and 5.4 on printed pages 446 to 449, and 5.28 on pages 459 and 460.
+
+Stallings, Computer Organization and Architecture, eighth edition, chapter 17, Parallel Processing, and chapter 18, Multicore Computers.
+
+Tanenbaum and Bos, Modern Operating Systems, fourth edition, chapter 2, Processes and Threads, and chapter 8, Multiple Processor Systems.
+
+Richter, CLR via C sharp, fourth edition, chapters 26, 27, 29 and 30.
+
+Albahari, C sharp 5.0 in a Nutshell, chapter 14, chapter 22, Advanced Threading, and chapter 23, Parallel Programming.
+
+Wagner, More Effective C sharp, second edition, items 35 to 42; Watson, second edition, chapter 4; Alls, chapters 14 and 15; Fabian, chapter 10.
+
+Fog, Optimizing software in C plus plus, section 11, Multithreading.
+
+The Book of the Runtime's threading document, the dot net memory model specification, and McKenney's perfbook, chapters 3, 5 and 15 and appendix C.
+
+Self-test.
+
+Eight questions. After each, pause and answer aloud.
+
+Question one. Trace the MESI states of one line when cores A and B alternately increment two different longs stored in it.
+
+Pause.
+
+Question two. Why does padding not help a single shared Interlocked Increment counter, and what does?
+
+Pause.
+
+Question three. Prove that sequential consistency forbids both zero in the store-buffering test. Which single relaxation allows it?
+
+Pause.
+
+Question four. What exactly do Volatile Read and Volatile Write forbid the compiler and the CPU to do? Why do they not fix store buffering?
+
+Pause.
+
+Question five. Why does PaddedLong put the value at offset 64 of 128 bytes? Prove the isolation claim.
+
+Pause.
+
+Question six. A loop with f equal to 0.95 runs on 16 cores. Give the Amdahl bound and three effects that make the measurement lower.
+
+Pause.
+
+Question seven. When is SpinLock better than lock, and why must it never be copied or made read-only?
+
+Pause.
+
+Question eight. Why can code with a plain boolean stop flag work in debug and hang in release?
+
+Pause.
 
 Glossary.
 
-Cache coherence: keeping one consistent value per cache line across private caches. MESI: Modified, Exclusive, Shared, Invalid. Read-for-ownership: the request that invalidates other copies before a write. False sharing: distinct variables written by different cores on one line. True sharing: one variable written by many cores. Store buffer: a per-core queue of pending stores. Sequential consistency: one global interleaving. TSO: total store order, x86's model. Acquire: an access that later accesses cannot precede. Release: an access that earlier accesses cannot follow. Full fence: no reordering in either direction. Interlocked: the atomic read-modify-write family. Monitor: the lock behind the classic lock statement. Spin lock: a struct lock that spins without blocking. SMT: two hardware threads per core. NUMA: memory with socket-dependent distance. Amdahl's law: the speedup bound from the serial fraction. Parallel efficiency: speedup divided by cores.
+Cache line: the aligned unit of 64 bytes, on typical x64, that caches move and track.
+
+Coherence: agreement about one location: program order, write propagation, write serialisation.
+
+Consistency model: the set of values reads may legally return across locations.
+
+MESI: Modified, Exclusive, Shared, Invalid: the per-line, per-cache states.
+
+Read for ownership: the request a core makes to obtain a line in Modified.
+
+Single writer or many readers: the invariant MESI maintains for every line.
+
+False sharing: different variables written by different cores in the same line.
+
+True sharing: one variable written by several cores.
+
+PaddedLong: the course's 128-byte struct with its value at offset 64.
+
+Sequential consistency: one interleaving of all threads' accesses in program order.
+
+Total store order: sequential consistency minus write-then-read order, as on x86.
+
+Store buffer: the per-core queue of pending stores that produces total store order.
+
+Litmus test: a tiny concurrent program whose outcome histogram reveals the memory model.
+
+Data race: conflicting accesses not ordered by synchronisation.
+
+Atomic: not observable half done.
+
+Acquire: later accesses cannot move before it. Release: earlier accesses cannot move after it.
+
+Full fence: nothing moves across it.
+
+Volatile Read and Volatile Write: dot net acquire and release.
+
+Interlocked: dot net atomic read-modify-write operations, each a full fence.
+
+Lock-prefixed instruction: the x86 atomic read-modify-write.
+
+Safe publication: data written before a release, read after an acquire.
+
+Amdahl's law: the speedup bound from the serial fraction.
+
+Span: the critical path of a parallel computation.
+
+Strong and weak scaling: fixed total work against fixed work per thread.
+
+S M T: two hardware threads sharing one core.
 
 The whole topic in five lines.
 
-One. Coherence, MESI, works per cache line: single writer or many readers.
+One. Coherence works per cache line with a single writer or many readers, so every write to a line another core holds costs a transfer.
 
-Two. Writes to shared lines, real or false sharing, turn L1 hits into cross-core transfers.
+Two. False sharing is placement, not semantics: give hot values their own line with PaddedLong, 128 bytes with the value at offset 64, or better, keep them private and merge once; measured on the i7-9750H under dot net 10, 41 milliseconds for local and merge against 898 for adjacent slots and 6173 for one shared atomic.
 
-Three. Pad hot write-shared data to separate lines; better, keep per-thread data private and merge once.
+Three. True sharing, one atomic counter, serialises on its line, and no padding helps.
 
-Four. Consistency is separate: x86 reorders store then load, Arm64 more, the JIT everywhere; use acquire and release, full fences, or locks.
+Four. Consistency is separate from coherence: x86 relaxes write-then-read through the store buffer, Arm64 relaxes all four orders, and the JIT reorders and hoists everywhere; Volatile gives acquire and release for publication, and Interlocked or a fence gives the full fence store buffering needs.
 
-Five. Report speedup and efficiency against the same code on one thread, on physical cores.
+Five. Measure speedup against the same code, per physical core; assert what the model guarantees, and report timings with their machine.
+
+Next class: class 12, lock-free synchronisation and concurrent data structures. Compare-and-swap retry loops built on the lock-prefixed compare-exchange; progress guarantees; linearisability; the A B A problem and why the garbage collector removes its classic form; inside ConcurrentQueue, ConcurrentDictionary and Channel; and a single-producer single-consumer ring with only acquire and release, using today's PaddedLong for its indices. Today was what the hardware and the runtime guarantee; next is how to build data structures on exactly those guarantees.

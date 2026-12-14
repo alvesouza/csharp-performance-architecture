@@ -5,7 +5,7 @@ tags:
   formal-setup: "The models: trimming as linking, and sampling"
   conditions: "When a flame graph or an AOT build can be trusted"
   assumptions: "Assumptions behind micro-tuning and startup numbers"
-  formal-results: "Stating Amdahl's bound and the generic code-size rule"
+  formal-results: "Stating Amdahl's bound and the relocation rule"
   empirics: "Measuring it: the tool chain and named JIT frames"
 ---
 
@@ -18,7 +18,7 @@ Q: The capstone asks you to make a realistic tool faster and report the result. 
 - Report the best single run after all changes, since the fastest run is the one least disturbed by background noise
 <!-- YW5zOjA= -->
 > One hypothesis per change, a written prediction, the measurement and the verdict: only then can a gain (or a loss) be credited to a change. The whole-program profile says where time goes; local gains do not add up when the part was never hot. The baseline stays runnable, and results are ratios with dispersion, never a best run. The grade is the method: a measured, explained 2x beats an unexplained 5x.
-> Ref: rules/14_aot-profiling-capstone.md, Key concepts (Capstone discipline; Choosing what to fix); Aula/class-14 deck, "Capstone walk-through: a JSON log aggregator"; CS:APP 3e §5.14
+> Ref: rules/14_aot-profiling-capstone.md, Key concepts (Capstone discipline; Choosing what to fix); Aula/class-14 deck, "Capstone walk-through: a JSON log aggregator", "Pitfalls (1): method"; CS:APP 3e §5.14
 
 Q: A team must choose between the default JIT and Native AOT for a program. Which reasoning matches the course's model of the two?
 - Native AOT is faster in every respect, since code compiled ahead of time is always better optimized than code a JIT emits
@@ -27,7 +27,7 @@ Q: A team must choose between the default JIT and Native AOT for a program. Whic
 - JIT starts slower but reaches an adaptive peak; AOT starts at once with a static peak; the lifetime decides, so measure both
 <!-- YW5zOjM= -->
 > The JIT pays assembly loading, type loading and compilation at startup, then recompiles hot code with Dynamic PGO, so a long-running service can beat static code. Native AOT does all of that at publish time: no JIT and a small working set, but no runtime PGO. Which wins depends on how long the process lives and what it does, so "AOT for CLI tools, JIT for services" is a hypothesis for the lab to test.
-> Ref: rules/14_aot-profiling-capstone.md, Key concepts (Tiered compilation and Dynamic PGO; Native AOT); Aula/class-14 deck, "Tiered compilation and Dynamic PGO (recap of Class 03)"
+> Ref: rules/14_aot-profiling-capstone.md, Key concepts (Tiered compilation and Dynamic PGO; Native AOT); Aula/class-14 deck, "Deployment modes compared", "Proposition: the AOT/JIT break-even"
 
 ## formal-setup
 
@@ -38,7 +38,7 @@ Q: Native AOT trims the program before compiling it, much as a static linker dro
 - It removes every generic instantiation over value types, so reflection fails whenever it touches a generic type
 <!-- YW5zOjI= -->
 > Trimming is dead-code elimination for the whole program plus runtime: whatever the compiler cannot reach from the entry point is dropped. A member used only through reflection is invisible to that analysis, so it may vanish; the analyzers flag such code (IL2026, IL3050) and `[DynamicallyAccessedMembers]` or source generators make reachability visible. It is a static analysis, not a profile.
-> Ref: rules/14_aot-profiling-capstone.md, Key concepts (Linking; Native AOT); Aula/class-14 deck, "Trimming, code size and the instruction cache"; CS:APP 3e ch 7
+> Ref: rules/14_aot-profiling-capstone.md, Key concepts (Linking; Native AOT); Aula/class-14 deck, "Trimming as graph reachability", "What breaks under AOT, and the replacement"; CS:APP 3e ch 7
 
 Q: A sampling profiler interrupts the program every period and records the instruction pointer and the call stack. Which statement of what the samples measure is correct?
 - Samples count every call exactly, giving each function's call count and exact time with no statistical error at all
@@ -47,7 +47,7 @@ Q: A sampling profiler interrupts the program every period and records the instr
 - Sampling overhead grows with the number of calls the program makes, so it is best kept for programs with few calls
 <!-- YW5zOjE= -->
 > Samples land in proportion to where the CPU spends time, so the profile is a statistical estimate: more samples, smaller error, and beware skid and inlined frames. Overhead depends on the sampling rate, not on how many calls happen, unlike instrumentation. A CPU-sampling view sees only threads that are running; waiting needs a thread-time view.
-> Ref: rules/14_aot-profiling-capstone.md, Key concepts (Sampling profilers); Aula/class-14 deck, "How a sampling profiler works"; Watson 2e ch 8
+> Ref: rules/14_aot-profiling-capstone.md, Key concepts (Sampling profilers); Aula/class-14 deck, "Setup 10: profiler vocabulary", "How a sampling profiler works", "Proposition: a sample share is a binomial estimate"; Watson 2e ch 8
 
 ## conditions
 
@@ -58,7 +58,7 @@ Q: A service shows low CPU and high request latency, and a CPU-sampling flame gr
 - Only if the program were published with Native AOT, since JIT frames cannot appear in a CPU-sampling flame graph
 <!-- YW5zOjI= -->
 > CPU sampling records only threads that are on a CPU, so time a request spends blocked on I/O, locks or the thread-pool queue leaves no samples. Low CPU with high latency is exactly that case: open a thread-time / wall-clock view (or `dotnet-counters` for the thread pool) instead. Debug builds distort the profile, and the sampling rate does not make waits visible.
-> Ref: rules/14_aot-profiling-capstone.md, Key concepts (Sampling profilers); Aula/class-14 deck, "How a sampling profiler works"; Aula/class-14 deck, "Pitfalls"
+> Ref: rules/14_aot-profiling-capstone.md, Key concepts (Sampling profilers); Aula/class-14 deck, "CPU view vs thread-time view", "Pitfalls (2): profiling"
 
 Q: A program builds and runs as a Native AOT binary on the first try. Under which condition can you trust it to behave like its JIT build?
 - When the trim and AOT analyzer warnings (IL2026, IL3050) are at zero and nothing needs runtime code generation
@@ -67,7 +67,7 @@ Q: A program builds and runs as a Native AOT binary on the first try. Under whic
 - When the warnings are suppressed with `#pragma`, since they are advisory and the compiler has already chosen the code
 <!-- YW5zOjA= -->
 > Each trim/AOT warning marks code that may fail at run time: a member trimmed away under reflection, or a call that needs code generation (`Reflection.Emit`, dynamic assembly loading) that AOT cannot provide. Reflection-based JSON can silently lose members. Only zero warnings, with source generators where reflection was used, gives that assurance; a fast start or one passing run does not, and suppression hides the failure.
-> Ref: rules/14_aot-profiling-capstone.md, Key concepts (Native AOT), Common pitfalls; Aula/class-14 deck, "Native AOT in practice"
+> Ref: rules/14_aot-profiling-capstone.md, Key concepts (Native AOT), Common pitfalls; Aula/class-14 deck, "Trimming as graph reachability", "Worked example 8: (a) and (b), observed"
 
 ## assumptions
 
@@ -78,7 +78,7 @@ Q: Each hot method was tuned in a micro-benchmark, where its code alone occupies
 - That the GC is idle; collections in the whole program flush the instruction cache, which shows as front-end stalls
 <!-- YW5zOjE= -->
 > In isolation a method's code fits comfortably in the instruction-side caches. In the program, aggressive inlining and unrolling and one native copy per value-type generic instantiation add up, and once the hot code exceeds the I-cache, µop cache or iTLB the front end stalls even though each method looks fast alone (Top-Down: front-end bound). Data misses are back-end stalls, a different category.
-> Ref: rules/14_aot-profiling-capstone.md, Key concepts (Code size and the front end); Aula/class-14 deck, "Trimming, code size and the instruction cache"; Bakhvalov 2e
+> Ref: rules/14_aot-profiling-capstone.md, Key concepts (Code size and the front end); Aula/class-14 deck, "Code size, trimming and the instruction cache"; Bakhvalov, Performance Analysis and Tuning on Modern CPUs 2e
 
 Q: A team measures the startup of their tool once and reports that number. Which assumption does that rest on, and what does the course require instead?
 - That startup is the time until the process exits; the course requires timing it from inside `Main` with a `Stopwatch` alone
@@ -87,7 +87,7 @@ Q: A team measures the startup of their tool once and reports that number. Which
 - That every launch costs the same; cold and warm starts differ, so many runs, median and spread, with the cache state named
 <!-- YW5zOjM= -->
 > After a reboot or file-cache flush the binary comes from disk; afterwards it comes from the page cache, so one run is either cold or warm and says nothing about the other. The course defines the end point as time to first useful output (not process exit), runs an external launcher many times, reports median and spread, and names the cache state, alongside peak working set and binary size.
-> Ref: rules/14_aot-profiling-capstone.md, Common pitfalls; Aula/class-14 deck, "Measuring startup honestly"
+> Ref: rules/14_aot-profiling-capstone.md, Common pitfalls; Aula/class-14 deck, "Measuring startup honestly", "Startup measurement code"
 
 ## formal-results
 
@@ -98,16 +98,16 @@ Q: A part takes a fraction $\alpha \in (0,1)$ of a program's original time and i
 - $S = 1/((1-\alpha) + \alpha/k)$, strictly below $1/(1-\alpha)$ for every finite $k$, so 10x on 10% gives about 1.1x
 <!-- YW5zOjM= -->
 > The new time is $(1-\alpha) + \alpha/k$ of the old, so $S = 1/((1-\alpha)+\alpha/k)$, rising with $k$ toward the ceiling $1/(1-\alpha)$ set by the untouched part. That is why the whole-program profile comes first: it gives $\alpha$, and with it the most any fix can win. The other forms misplace $\alpha$ or $k$, or confuse the local factor with the overall one.
-> Ref: rules/14_aot-profiling-capstone.md, Key concepts (Choosing what to fix); CS:APP 3e §5.14
+> Ref: rules/14_aot-profiling-capstone.md, Key concepts (Choosing what to fix); Aula/class-14 deck, "Theorem: Amdahl's law", "Corollaries you use every day"; CS:APP 3e §1.9.1, §5.14
 
-Q: A program uses `List<T>` with several value types and several reference types as `T`. Which statement of how much native code the runtime generates for these instantiations is correct?
-- One shared copy serves every `T`, since generics are compiled once and type arguments are resolved by a lookup at run time
-- Each distinct value type `T` gets its own specialized copy, while all reference types share one canonical copy
-- Each distinct `T` gets its own copy, reference types included, since every class has a different field layout
-- Value types share one boxed copy and each reference type gets its own, since references differ in their vtables
+Q: A reference of type `R_X86_64_PC32` sits at offset $o$ in a section placed at address $A_s$; the referenced symbol is at $A_{\text{sym}}$ and the entry's addend is $a$ ($-4$ for the 4-byte field that ends a `call`). Which value does the linker store, and why is it right?
+- $A_{\text{sym}} + a$, since the CPU jumps to the stored absolute address, so where the reference itself sits plays no part
+- $A_{\text{sym}} + a - (A_s + o)$, since the CPU adds the stored value to the next instruction's address, $A_s + o + 4$
+- $A_{\text{sym}} - (A_s + o) - a$, since the addend is subtracted because the CPU adds the next instruction's address twice
+- $(A_s + o) - A_{\text{sym}} + a$, since the stored value is a backward distance, as calls always jump to lower addresses
 <!-- YW5zOjE= -->
-> Value types differ in size and layout, so code over them must be specialized: one native copy per value-type instantiation. References are all pointer-sized, so reference-type instantiations share one canonical copy. Many value-type instantiations therefore grow code size, which matters for binary size under AOT and for front-end pressure at run time.
-> Ref: rules/14_aot-profiling-capstone.md, Key concepts (Code size and the front end); Aula/class-14 deck, "Trimming, code size and the instruction cache"
+> The reference address is $A_s + o$. At run time the target is PC + stored value, where PC is the address of the next instruction, $A_s + o + 4$ because the field ends the instruction; so stored $= A_{\text{sym}} - 4 - (A_s + o)$, which is the formula with $a = -4$. In CS:APP Problem 7.5 (`.text` at `0x4004d0`, offset `0xa`, `swap` at `0x4004e8`) it gives `0xa`. The absolute form $A_{\text{sym}} + a$ is the `R_X86_64_32` case. ReadyToRun's indirection cells apply the same "patch a slot, then jump through it" idea at run time.
+> Ref: rules/14_aot-profiling-capstone.md, Key concepts (Linking); Aula/class-14 deck, "Setup 3: relocation", "The relocation algorithm", "Worked example 4: steps, answer, check"; CS:APP 3e §7.7
 
 ## empirics
 
@@ -118,7 +118,7 @@ Q: A capstone program is slow and you start investigating. In which order does t
 - PerfView first in Debug builds for clear stacks, then `dotnet-counters` to time each method, then `perf` for the GC
 <!-- YW5zOjA= -->
 > Counters show live CPU, GC, allocation rate, thread pool and exceptions, which tells you what kind of problem it is. A CPU sample trace (flame graph) shows where the time goes; PMU counters (IPC, misses per 1000 instructions) say why a hot function is slow. BenchmarkDotNet comes after, to measure a variant of the hot spot, and profiles come from Release builds.
-> Ref: rules/14_aot-profiling-capstone.md, Key concepts (Sampling profilers); Aula/class-14 deck, "The tool chain, in the order you use it"
+> Ref: rules/14_aot-profiling-capstone.md, Key concepts (Sampling profilers); Aula/class-14 deck, "Empirical side: the tool chain, in the order you use it", "PMU counters: from where to why"
 
 Q: `perf record -g` on a .NET app under Linux attributes most samples to unnamed addresses in anonymous memory. What is missing, and why?
 - Debug symbols for the native runtime, since `perf` reads managed method names from the PDB files shipped with the app
@@ -127,4 +127,4 @@ Q: `perf record -g` on a .NET app under Linux attributes most samples to unnamed
 - A Native AOT build, since `perf` can only sample statically linked executables and skips JIT-compiled code entirely
 <!-- YW5zOjI= -->
 > JIT-compiled methods live in memory the runtime allocated at run time, with no symbol file behind them. With `DOTNET_PerfMapEnabled=1` the runtime writes a perf map of address ranges to method names, which `perf` uses to label the frames. `perf` does sample JIT code (the samples are there, just unnamed), and PDBs are not what it reads.
-> Ref: rules/14_aot-profiling-capstone.md, Key concepts (Sampling profilers), Common pitfalls; Aula/class-14 deck, "How a sampling profiler works"
+> Ref: rules/14_aot-profiling-capstone.md, Key concepts (Sampling profilers), Common pitfalls; Aula/class-14 deck, "How a sampling profiler works", "PerfView (Windows) and perf (Linux)"

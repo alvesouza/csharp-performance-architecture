@@ -45,5 +45,5 @@ analysis per loop order.
 
 ## Readings
 
-CS:APP 3e 6.1-6.6; H&P 6e ch 2, App. B; Stallings 8e ch 4-5; Fog optimizing_cpp §9,
-optimizing_assembly §11; Drepper, *What Every Programmer Should Know About Memory* (free).
+CS:APP 3e 6.1-6.6; H&P 6e ch 2, App. B; Stallings 8e ch 4-5; Fog optimizing_cpp §10,
+optimizing_assembly §11; Drepper, *What Every Programmer Should Know About Memory* §3, §6 (on disk); Bakhvalov 2e ch 8.

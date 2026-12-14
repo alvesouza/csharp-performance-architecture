@@ -1,0 +1,319 @@
+Class 01, Measurement and the Performance Model. Part 6 of 6: the support parts for review.
+
+Part twelve. Support: the pitfall review.
+
+This is the first of the support parts. Each pitfall is said as the error, then the correction. They are drawn from the deck and from the rules file.
+
+The error is measuring a Debug build or running under a debugger. The correction is the Release configuration with no debugger attached. BenchmarkDotNet refuses non-optimised assemblies by default; never override that.
+
+The error is timing the first calls of a method. The correction is to let warm-up carry the method to Tier 1 before measuring, because the first calls run Tier-0 and OSR code, a different program.
+
+The error is a benchmark that returns nothing, whose work the JIT can prove unused. The correction is to return the computed value, which BenchmarkDotNet consumes.
+
+The error is a constant bound, a literal or a static readonly field, that the JIT bakes into the code and specialises. The correction is Params, or an instance field set in the global setup.
+
+The error is allocating or generating random data inside the benchmark method. The correction is to do it in the global setup, with a fixed seed, so it is outside the timed region and identical on every run.
+
+The error is putting IterationSetup on a microbenchmark. The correction is to use it only for operations of about 100 milliseconds or more, because it turns invocation batching off and the timer overhead then dominates.
+
+The error is comparing numbers from two different runs or two machines. The correction is to compare two methods in one run, with one marked as the baseline, and to re-run the baseline every time.
+
+The error is reporting absolute times from a laptop on battery, or a ratio without the CPU model and runtime. The correction is to report the ratio, the dispersion, the CPU model, the runtime version and the power state.
+
+The error is concluding from the Mean alone when the StdDev is of the same order as the difference. The correction is to read CV, Error and RatioSD first, and to check whether the confidence intervals overlap.
+
+The error is converting nanoseconds to CPE with the base clock of a turbo-boosting laptop. The correction is to pin the clock or to count cycles directly with a hardware counter.
+
+The error is reading a profile of the optimised program as if its fractions were alpha. The correction is to treat them as beta and invert: S equals one minus beta plus k beta.
+
+The error is trusting a single input size. The correction is to sweep n, because the version with the lower CPE wins only after its overhead is amortised.
+
+The error is forgetting that Params values multiply. The correction is to count before running: 4 sizes times 3 methods times 2 runtimes is 24 benchmarks.
+
+The error is believing that a microbenchmark speedup survives in the application. The correction is to profile, take the fraction f i, and apply the generalised Amdahl law.
+
+Part thirteen. Support: the spoken formula sheet.
+
+Use this for active recall. Pause after each formula number and its name, say the formula yourself, then listen to the answer.
+
+Formula one, speedup and ratio. Pause. Speedup S equals T old divided by T new. The ratio r that BenchmarkDotNet prints equals T new divided by T old, which is one over S.
+
+Formula two, cycle time. Pause. The cycle time equals one over the frequency f. At 4 gigahertz it is 0.25 nanoseconds.
+
+Formula three, CPI and IPC. Pause. CPI equals clock cycles divided by the instruction count. IPC equals one over CPI.
+
+Formula four, the CPE line. Pause. T of n is approximately a plus CPE times n, with a the fixed overhead and CPE the slope, fitted by least squares.
+
+Formula five, the processor performance equation. Pause. CPU time equals the instruction count, times CPI, times the cycle time.
+
+Formula six, the CPI mix. Pause. The overall CPI equals the sum over instruction classes of the class fraction, IC i over IC, times CPI i.
+
+Formula seven, Amdahl's law. Pause. S equals one divided by the quantity one minus alpha plus alpha over k.
+
+Formula eight, the Amdahl ceiling. Pause. S infinity equals one divided by one minus alpha.
+
+Formula nine, diminishing returns. Pause. The derivative of S with respect to k equals alpha times S squared over k squared, which goes to zero.
+
+Formula ten, generalised Amdahl. Pause. T new equals the sum over parts of f i divided by k i, with the f i summing to one; S is one over that sum.
+
+Formula eleven, inverted Amdahl. Pause. From a new-time fraction beta and a factor k: S equals one minus beta plus k beta, and alpha equals k beta divided by the quantity one minus beta plus k beta.
+
+Formula twelve, the crossover. Pause. n star equals a 2 minus a 1, divided by c 1 minus c 2. The low-CPE version wins for n above n star.
+
+Formula thirteen, the CPE bounds. Pause. The latency bound: CPE is at least L, the latency of the operation in the chain. The throughput bound: CPE is at least u over c, operations per element over operations started per cycle.
+
+Formula fourteen, cycles and time. Pause. Nanoseconds per element equals CPE divided by f in gigahertz; cycles equal nanoseconds times f in gigahertz.
+
+Formula fifteen, the sample statistics. Pause. The mean is the sum of the samples over n. The standard deviation s is the square root of the sum of squared deviations over n minus one. CV is s over the mean. The standard error is s over the square root of n.
+
+Formula sixteen, BenchmarkDotNet's Error. Pause. Error equals the 0.9995 quantile of Student's t with n minus one degrees of freedom, times s over the square root of n. For 15 samples that is 1.069 times s; for 100 samples, about 0.339 times s.
+
+Formula seventeen, the same-run ratio. Pause. With A equal to a times c times epsilon A, and B equal to b times c times epsilon B, the log of A over B equals the log of a over b plus the log of epsilon A minus the log of epsilon B. The run factor c cancels.
+
+Formula eighteen, the variance of a log ratio. Pause. The variance of log A over B equals the variance of log A, plus the variance of log B, minus two times their covariance.
+
+Formula nineteen, hardware counters. Pause. IPC equals instructions divided by cycles, and CPE equals TotalCycles divided by n.
+
+Part fourteen. Support: the implementation routines.
+
+Each routine is described as an order of operations, with its trap. None is read as code.
+
+Routine one, a correct BenchmarkDotNet benchmark. Create a class carrying the memory diagnoser. Give it a public size field marked with Params, holding several sizes. Add a global setup method that builds the data once, with a fixed random seed, outside the timing. Write the baseline method, marked with Baseline set to true, that computes the result and returns it. Write each candidate method the same way, also returning its result. In the global setup, check that all variants compute the same answer. The trap: a void method, or a constant bound, lets the JIT change what you measure.
+
+Routine two, the entry point and running it. The program's entry point hands the command-line arguments to a benchmark switcher built from the current assembly. Run the project in the Release configuration, with a filter that selects the class. First run the dry job to check that it works, and list the cases to count them. Then run for real. Results land in the BenchmarkDotNet artifacts results folder. The trap: a Debug configuration, or a sweep so large that you stop it early.
+
+Routine three, an A B comparison of a runtime setting. Build a configuration from the default, add one job per setting, each with its own environment variable, for example Tiered PGO off or tiered compilation off, and pass that configuration to the switcher. Keep the baseline on the method and compare ratios within each job. The trap: comparing across separate runs instead of jobs in one run.
+
+Routine four, reading the summary table. First read the environment header and note the CPU and runtime. Then for each row compute the CV, StdDev over Mean, and check it against 3 per cent. Check that Error is about 1.069 times StdDev for 15 iterations. Compare the Median to the Mean to spot a tail. Read Ratio together with RatioSD. Read Allocated as exact. Only then convert the Mean to nanoseconds per element and, with a known clock, to CPE, and ask which bound you are at. The trap: reading the Mean first.
+
+Routine five, getting the JIT's assembly. Either set the DOTNET JitDisasm environment variable to the method name or a wildcard pattern, optionally send the output to a file, and run a Release build long enough for Tier 1 to appear; or put the DisassemblyDiagnoser attribute on the benchmark class. Check each listing header for its tier. The trap: a short run that only ever shows Tier-0 and OSR code.
+
+Routine six, Amdahl before optimising. Profile the program and read the width of the target's frame as alpha. Compute the ceiling, one over one minus alpha, before writing code. Measure the kernel's k with a benchmark. Compute S. If side effects are possible, use the generalised form with one term per affected part. The rules file's sanity checks: alpha 0.6 with k 3 gives about 1.67, and alpha 0.05 with k 10 gives about 1.047. The trap: using a profile of the optimised program as alpha.
+
+Routine seven, the memory-size sweep. Sum an integer array while doubling its size across the range, with Params over the sizes. Divide each median time by the element count. Plot nanoseconds per element against size on a log scale. Find the plateaus and the knees, and match them to the CPU's published cache sizes, expecting each knee somewhat before the nominal size. The trap: reading the knees as exact cache sizes, when the array shares the cache with everything else.
+
+Part fifteen. Support: the reading route and exercises.
+
+Addresses only. The exercise statements are not read here.
+
+Start with CS APP third edition, section 1.9, Important Themes, and section 1.9.1, Amdahl's law.
+
+Then CS APP third edition, section 5.2, Expressing Program Performance, pages 538 to 540, figures 5.1 and 5.2, and the aside on least squares.
+
+Then Hennessy and Patterson, Computer Architecture: A Quantitative Approach, sixth edition, chapter 1, section 1.9: the definition of speedup on pages 49 to 50, Amdahl's law on page 50, the fraction warning on page 51, and the processor performance equation on pages 52 to 54.
+
+For the CPE bounds, CS APP third edition, section 5.7.2, and section 5.9 on breaking the chain with several accumulators.
+
+For the cache sweep, CS APP third edition, section 6.6.1.
+
+For dot NET tooling, Watson, Writing High-Performance dot NET Code, second edition, chapter 1; Alls, chapter 5; and Kokosa, second edition, chapter 3.
+
+For hardware-side noise, Agner Fog, Optimizing software in C plus plus, section 17, and Optimizing subroutines in assembly language, section 18.
+
+The BenchmarkDotNet documentation overview, and optionally Akinshin, Pro dot NET Benchmarking, chapters 1 to 4 and 9, in the course's book folder.
+
+The exercises, by address.
+
+CS APP third edition, chapter 1, Practice Problem 1.1, pages 58 to 59; solution in the book. List L01, question 1.
+
+CS APP third edition, chapter 5, Practice Problem 5.2, page 540; solution in the book. List L01, question 3.
+
+Hennessy and Patterson, sixth edition, the in-text examples on pages 51 and 54, with answers.
+
+Hennessy and Patterson, sixth edition, chapter 1, Exercise 1.13, page 74, no answer in the book. List L01, question 4.
+
+Hennessy and Patterson, sixth edition, chapter 1, Exercise 1.14, page 74. List L01, question 5.
+
+List L01, questions 7, 8, 9 and 10, the original exercises used in this class.
+
+Then the lab, Labs, lab-01-measurement.
+
+Part sixteen. Support: the self-test.
+
+Eight questions from the deck's self-check frame, then four more on the formulas. After each, pause and answer aloud before you listen on.
+
+Question one. A loop takes T of n equals 200 plus 1.5 n cycles. What is its CPE, and at what n does the overhead fall below 1 per cent of the total?
+
+Pause here and answer before you go on.
+
+The CPE is the slope, 1.5 cycles per element. For the overhead of 200 to be at most one hundredth of the total, the total must be at least 20,000 cycles, so 1.5 n must be at least 19,800, which is n of 13,200 or more.
+
+Question two. A profiler shows 30 per cent of the time in parsing. What is the best possible overall speedup from making parsing infinitely fast?
+
+Pause here and answer before you go on.
+
+The ceiling, one over one minus 0.3, which is one over 0.7, about 1.43.
+
+Question three. Name four reasons a Stopwatch loop reports a wrong time, and the BenchmarkDotNet mechanism that removes each.
+
+Pause here and answer before you go on.
+
+Dead code, removed by consuming the returned value. Tier mix, removed by warm-up. One sample, removed by many iterations with statistics. A cold state, removed by the pilot and warm-up stages. Also: a Debug build, refused by default; and no baseline, fixed by marking one method as the baseline.
+
+Question four. Why is the Ratio from one run more trustworthy than two Means from two runs?
+
+Pause here and answer before you go on.
+
+Because within one run both methods share the run factor, the clock, the thermal state and the background load, and it cancels in the ratio. Across runs, the drift between runs is added to the error.
+
+Question five. What changes in the generated code between Tier 0 and Tier 1? Point to it in the listings of this deck.
+
+Pause here and answer before you go on.
+
+Tier 0 keeps every local in the stack frame, calls the profiling helper on every element, checks bounds on every element, and runs an OSR counter: 161 bytes, 23 instructions per element plus a helper call. Tier 1 keeps everything in registers, removes the bounds check, walks a pointer with a down-counter, and has no frame: 24 bytes, 4 instructions per element. The rules file asks this question with an extra clause: why Dynamic PGO, on by default since dot NET 8, makes warm-up even more important. The answer is that Tier 1 is built from the profile that the instrumented tier collects, so the steady-state code only exists after that profile has been gathered.
+
+Question six. When is IterationSetup the right choice, and what does it cost?
+
+Pause here and answer before you go on.
+
+Only for benchmarks that run about 100 milliseconds or more per invocation. It costs invocation batching, so for short operations the timer overhead dominates.
+
+Question seven. Why does nanoseconds per element step up at roughly the level-two and level-three capacities, rather than exactly at them?
+
+Pause here and answer before you go on.
+
+Because the array does not own the cache. Code, the stack, runtime data and other processes share it; replacement is imperfect; and the level-three cache is shared and possibly inclusive.
+
+Question eight. Why is the Allocated column a better regression signal than the Mean?
+
+Pause here and answer before you go on.
+
+Because Allocated is deterministic for a given code path. A change from 0 bytes to 24 bytes is exact evidence, while a 3 per cent change in the Mean may be noise.
+
+Question nine. Derive Amdahl's law in five steps.
+
+Pause here and answer before you go on.
+
+The unenhanced part keeps one minus alpha times T old. The enhanced part goes from alpha T old to alpha T old over k. The times add. Divide T old by T new. Let k go to infinity for the ceiling.
+
+Question ten. A profile of the new program shows beta of 0.5 in a mode sped up ten times. What were S and alpha?
+
+Pause here and answer before you go on.
+
+S is 5.5, and alpha is 10 over 11, about 0.909.
+
+Question eleven. What does BenchmarkDotNet's Error mean, and how does it scale with the number of iterations?
+
+Pause here and answer before you go on.
+
+It is the half-width of the 99.9 per cent confidence interval of the mean, the t quantile times s over root n. It shrinks like one over the square root of n; the StdDev does not.
+
+Question twelve. Two versions cost 500 plus 2 n and 100 plus 4 n cycles. Where is the crossover, and which wins above it?
+
+Pause here and answer before you go on.
+
+At n of 200. Above it, the version with the lower CPE, 500 plus 2 n, wins.
+
+Part seventeen. Support: the glossary. One sentence per term.
+
+Latency: the time from the start to the finish of one operation.
+
+Throughput: the number of operations completed per unit time when many are in flight.
+
+Speedup: the old time divided by the new time.
+
+Ratio: the new time divided by the baseline time, as BenchmarkDotNet prints it, one over the speedup.
+
+Clock cycle: one tick of the core's clock, lasting one over the frequency.
+
+Instruction count: the number of instructions actually executed at run time.
+
+CPI: the average number of clock cycles per executed instruction.
+
+IPC: instructions per cycle, the reciprocal of CPI.
+
+CPE: cycles per element, the slope of a loop's cost line.
+
+Amdahl's law: the speedup from accelerating a fraction alpha by k is one over the quantity one minus alpha plus alpha over k.
+
+Alpha: the fraction of the original time that an enhancement can use.
+
+Beta: the fraction of the new time spent in the enhanced mode, as a profile of optimised code reports it.
+
+Crossover: the input size above which a lower-CPE, higher-overhead version wins.
+
+Latency bound: the floor on CPE set by a chain of dependent operations.
+
+Throughput bound: the floor on CPE set by how many operations of a kind the core can start per cycle.
+
+Tier 0: the quick, unoptimised first JIT compilation of a method, instrumented for PGO.
+
+Tier 1: the fully optimised recompilation of a hot method.
+
+On-stack replacement, OSR: a mechanism that moves a long-running Tier-0 loop into optimised code in the middle of the loop.
+
+Patchpoint: the counter-and-helper call in Tier-0 code that triggers on-stack replacement.
+
+Dynamic PGO: profile-guided optimisation that collects runtime profiles at Tier 0 and uses them at Tier 1, on by default since dot NET 8.
+
+ReadyToRun: precompiled code shipped with an assembly, recompiled at Tier 1 when it turns out to be hot.
+
+Bounds check: the compare and conditional jump that verifies an array index before the access.
+
+Dead-code elimination: the compiler removing work whose result is never used.
+
+Constant folding: the compiler computing a result at compile time instead of run time.
+
+Loop cloning: the JIT making a fast check-free copy and a slow checked copy of a loop, chosen by a test at entry.
+
+BenchmarkDotNet: the dot NET library that isolates, warms up, repeats and statistically summarises benchmarks.
+
+Operation: one call of a benchmark method.
+
+Invocation count: the number of operations one iteration runs back to back.
+
+Iteration: one timed block of invocations, giving one sample.
+
+Job: one runtime configuration, run in its own process.
+
+Baseline: the benchmark method against which ratios are computed.
+
+Params: a sweep axis whose values multiply the number of cases.
+
+Diagnoser: an add-on that collects extra data such as allocations, disassembly or hardware counters.
+
+Pilot stage: the stage that chooses how many invocations each iteration runs.
+
+Warm-up: iterations run and discarded until the method reaches its steady tier.
+
+Mean: the average of the samples.
+
+Median: the middle sample, robust to slow outliers.
+
+StdDev: the sample standard deviation, the noise of one iteration.
+
+Error: the half-width of the 99.9 per cent confidence interval of the mean.
+
+Coefficient of variation, CV: the standard deviation divided by the mean.
+
+RatioSD: the dispersion of the ratio column.
+
+Allocated: bytes allocated per operation, deterministic for a code path.
+
+Gen0: the number of generation-zero garbage collections per 1,000 operations.
+
+Bimodal result: a distribution with two separate humps, a sign of two code versions or two memory placements.
+
+PMU: the performance monitoring unit, the core's hardware event counters.
+
+Sampling profiler: a profiler that periodically records the call stack.
+
+Instrumenting profiler: a profiler that records every call or event, at the cost of changing the timing.
+
+Flame graph: a picture of sampled call stacks where each frame's width is its share of the time.
+
+Cache knee: the working-set size at which time per element steps up as the data leaves a cache level.
+
+Threat to validity: anything that makes a measurement wrong, internal, or makes it fail to generalise, external.
+
+Part eighteen. The whole topic in five lines.
+
+One. Time equals instructions times cycles per instruction times cycle time, and a loop is described by its CPE, the slope of cost against n.
+
+Two. Amdahl's law caps every optimisation at one over one minus alpha, alpha is measured on the old time, and a profile of new code must be inverted.
+
+Three. dot NET runs one method as Tier 0, OSR and Tier 1 code that differ sixfold in instructions per element, and unused results and constants change what is compiled, so read the disassembly.
+
+Four. BenchmarkDotNet isolates, warms up, repeats and summarises; read CV, Error, Median, RatioSD and Allocated before the Mean.
+
+Five. Every performance claim is a ratio against a baseline, in the same run, on a CPU you name, with its dispersion and its runtime: never a lone number.

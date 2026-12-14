@@ -33,7 +33,13 @@ and remove them by changing the data layout, not the algorithm.
 
 ## Measurable target
 
-- `SoA` >= 3x faster than `ClassAoS` (Ratio <= 0.33) and 0 B allocated per frame.
+- `SoA`, `StructAoS` and `ClassAoSShuffled` measured against `ClassAoS` (Ratio column, with its
+  error) and 0 B allocated per frame. Each ratio is compared in `REPORT.md` with the bytes-per-particle
+  prediction (deck 07, Proposition 2: 24/48 = 0.50 for the struct array, 16/48 = 0.33 for SoA) and the
+  gap explained. There is no fixed speed-up to reach: on the course's i7-9750H (deck 07, "Empirical
+  side 3") `SoA` reached 0.44 (3.76 vs 8.62 ms) and `StructAoS` 0.56 (4.71 ms), above the predicted
+  0.33 and 0.50 because the loops are not purely bandwidth-bound. Report your ratios; a `SoA` that
+  misses 0.33 with a correct explanation meets the target.
 - `ClassAoSShuffled` slower than `ClassAoS`; quantify how much locality of allocation saved.
 - Hardware dependency: cache sizes (1M particles do not fit in L2), SIMD width for the
   vectorized SoA.

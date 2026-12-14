@@ -20,9 +20,11 @@ same cache line, and scales when they do not.
 
 1. `SharedInterlocked`: every thread does `Interlocked.Increment(ref shared)`.
 2. `AdjacentSlots` (false sharing): `long[] slots`, thread $t$ increments `slots[t]`.
-3. `PaddedSlots`: one slot per 128 bytes (index `t * 16`, or a struct with
-   `[StructLayout(LayoutKind.Explicit, Size = 128)]`). 128 rather than 64 because adjacent-line
-   prefetchers pair lines on many Intel cores.
+3. `PaddedSlots`: one slot per 128 bytes, as `PaddedLong`
+   (`[StructLayout(LayoutKind.Explicit, Size = 128)]`, value at `[FieldOffset(64)]`, see
+   `rules/11`), or index `t * 16 + 8` in a `long[]`. 128 rather than 64 because adjacent-line
+   prefetchers pair lines on many Intel cores; offset 64 (or the `+ 8`) because otherwise slot 0
+   shares a line with the array's header, whose length the bounds check reads every iteration.
 4. `LocalThenMerge`: count in a local, write once at the end.
 5. Mark `LocalThenMerge` as the baseline (BenchmarkDotNet computes the Ratio within each $T$).
    Because the per-thread work $M$ is fixed, ideal scaling keeps the time constant, so the
@@ -51,4 +53,4 @@ comparison.
 
 CS:APP 3e 12.3-12.7; H&P 6e ch 5; Stallings 8e ch 17-18; MOS 4e ch 2, 8; Richter 4e ch 26-27,
 29-30; Albahari ch 14, 22-23; Wagner items 35-42; Alls ch 14-15; Watson 2e ch 4; Fabian ch 10;
-Fog optimizing_cpp §10; BOTR `threading.md`.
+Fog optimizing_cpp §11; Duffy ch 10; BOTR `threading.md`.

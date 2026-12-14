@@ -1,0 +1,287 @@
+Class 09, Garbage collector internals and tuning, part 2 of 5: the mechanism, layer by layer. A narrated script for listening, one track of the full class narration.
+
+A word on vocabulary before we start. The garbage collector is called the G C, and one run of it is a collection, or simply a G C. Generation 0, 1 and 2 are said as gen zero, gen one and gen two. The small object heap is the S O H, the large object heap is the L O H, and the pinned object heap is the P O H. The method table pointer at the start of every object is the M T pointer. DATAS stands for Dynamic Adaptation To Application Sizes. The book Pro dot NET Memory Management, second edition, by Kokosa and co-authors, is simply called Kokosa.
+
+Part three. The mechanism, layer by layer.
+
+Proposition one. Tracing is safe and complete.
+
+The statement. Assume precise roots and edges, and assume the mutator is stopped, or its stores are tracked, during marking. Then the mark phase sets the mark bit of exactly the objects in the live set L.
+
+The proof sketch, in three steps.
+
+Step one: only reachable objects are marked. An object is pushed only when it is found in the root set or through an edge from a marked object. By induction on the order of pushes, every marked object has a path from the roots.
+
+Step two: every reachable object is marked. Take p in L, with a path from a root r through o 1 and so on up to p. The root is pushed. Each object, when it is popped, pushes its unmarked children. By induction along the path, p is pushed and marked.
+
+Step three: therefore sweeping or compacting everything unmarked frees exactly H minus L. No live object is freed, which is safety. And every unreachable object, cycles included, is freed by the collection that condemns its generation, which is completeness.
+
+Both hypotheses are engineering. Precise means G C info from the JIT. A stopped mutator means suspension, or write tracking in background G C.
+
+Proposition two. What a collection costs.
+
+The cost model. For a collection condemning generation k, let L k be the live objects, E k the references among them, S k the surviving bytes, and H k the condemned space. Then the time T is approximately the sum of four terms.
+
+First, suspension: a constant c s times the number of threads.
+
+Second, marking: a constant c m times the sum of the number of live objects, the number of references among them, and the number of roots.
+
+Third, planning: a constant c p times the number of live objects.
+
+Fourth, depending on the decision, either sweeping, a constant c w times the number of gaps; or compacting, a constant c c times the surviving bytes, plus a constant c r times the number of references to moved objects.
+
+Garbage objects are never visited: the cost is in survivors, their references, and the roots. Compaction adds copying, proportional to the bytes that survive, and relocation, because every reference to a moved object is rewritten.
+
+From question 2 of list L09, based on MOS: compacting 4 gigabytes at 8 nanoseconds per moved word takes about 8.6 seconds; copying 2 mebibytes of gen zero survivors at 10 gigabytes per second takes about 0.21 milliseconds.
+
+The key idea: motivation two is explained. The list means a million objects and references to mark and relocate; the array is one object whose elements hold no references.
+
+The corollary: why generations pay off.
+
+The claim. If a fraction s 0, much smaller than one, of gen zero bytes survives, then a gen zero collection costs order s 0 times B 0 for copying, plus the roots, where B 0 is the gen zero budget. That is independent of the size of gen two.
+
+The derivation, in four steps.
+
+One. A gen zero collection marks from the roots but stops at any reference into gen one or gen two, because those objects are not condemned.
+
+Two. Its live set is the gen zero survivors, s 0 times B 0 bytes, and only they are copied, that is, promoted.
+
+Three. The missing piece: references from gen two into gen zero are roots too. Scanning all of gen two to find them would make the cost order of the size of gen two again.
+
+Four. The card table, in the next frames, bounds that extra work by the number of recently written gen two locations.
+
+The rates, with allocation rate a. Gen zero collections per second equal a divided by B 0. Bytes promoted into gen one per second equal s 0 times a. Worked example 1 uses exactly these two lines.
+
+Anatomy of a collection. Kokosa chapter 7, "GC Step by Step".
+
+The slide shows eight boxes in order: trigger; suspend threads; choose the condemned generation; mark; plan; then either relocate and compact, or sweep; and finally resume.
+
+In non-concurrent Workstation G C, the thread that triggered the collection runs the collector, and all other managed threads are suspended for the whole collection.
+
+Choose: the trigger gives a starting generation, and budgets, fragmentation and memory load may raise it. Kokosa scenario 7-5 shows this.
+
+Plan simulates a compaction and decides: compact or sweep. Compaction needs an extra relocate step that rewrites every reference to moved objects.
+
+The following frames take each box in turn.
+
+Suspension: safe points and interruptibility.
+
+The slide shows real JIT disassembly headers from dot net 10.0.1 on x64, with tiered compilation off. The method that stores a reference into a holder object is marked "partially interruptible". The method SumScalar, which sums an integer array, is marked "fully interruptible", and its loop is four instructions: add the current element to the accumulator, advance the pointer by 4, decrement the counter, and jump back if it is not zero. The loop contains no call.
+
+The G C can only inspect a thread at a safe point, where the G C info describes every live reference.
+
+Partially interruptible code has safe points only at calls and at G C polls. Its G C info is cheap.
+
+Fully interruptible code has a safe point at every instruction. The JIT picks it for loops without calls, exactly like SumScalar's loop, so that the G C is not delayed by an arbitrarily long loop. Kokosa chapter 7, "EE Suspension".
+
+Suspension time is part of the pause. Long native calls and tight loops are what make it visible.
+
+Mark phase: the traversal.
+
+The slide shows a schematic mark loop, not runtime source. Its order of operations: create an explicit stack; push every root; then, while the stack is not empty, pop an object and push each of its references. The push step itself returns immediately if the reference is null, or if the object's generation is older than the condemned generation, or if the object is already marked; otherwise it sets the mark and pushes the object.
+
+Five facts. The mark bit lives in the object itself, and each live object is pushed once. Objects in generations older than the condemned one are not traversed; they are assumed live. The list of references comes from the type's G C descriptor: an integer array or a struct node array has none, so its 8 megabytes are never scanned. For an ephemeral collection, the roots also include objects under dirty cards. And Kokosa chapter 8 covers each root kind; its scenario 8-1 shows hunting a leak by its roots.
+
+The old-to-young problem: remembered sets.
+
+The picture: an object E in gen two points to an object C in gen zero. The stack points to A in gen zero, but the reference from E is the only path to C.
+
+A gen zero collection that ignored gen two would see C as unreachable and free it while E still points to it: a dangling reference.
+
+The fix in theory is a remembered set of every old-to-young reference, maintained by the mutator on each store. Kokosa chapter 5, "Remembered Sets".
+
+The fix in dot net is to remember regions of memory instead of individual references: the card table.
+
+Young-to-old references need nothing, because a collection of gen two also condemns gen zero and gen one.
+
+Card table: granularity.
+
+The slide draws a row of 32 cards, each a bit, with a stretch of them set.
+
+On 64-bit dot net, one card covers 256 bytes of heap and is one bit. Eight cards make a byte, covering 2,048 bytes. Thirty-two cards make a 4-byte card word, covering 8,192 bytes. Kokosa chapter 5, "Card Tables", figure 5-9.
+
+The barrier sets a whole byte, hex F F, that is 8 cards at once, because a byte compare and store is cheaper than bit manipulation.
+
+An ephemeral collection scans every object that overlaps a set card as an extra root, and then clears the cards.
+
+Card bundles add one more level: a bit per group of card words, so a mostly clean card table is skipped quickly. Kokosa's example: a 2-gigabyte old generation needs a 1-megabyte card table.
+
+Write barrier: when it runs.
+
+Kokosa chapter 5: a barrier is needed only when all three conditions hold. One, the stored value is a reference to a managed object. Two, the destination is a field or element of an object in the managed heap. Three, the destination's generation is older than the value's generation.
+
+Conditions one and two are known at JIT time. The JIT emits a call to the helper CORINFO help assign ref when the destination is known to be on the heap, or to CORINFO help checked assign ref when it might not be, for example a ref that could point to the stack.
+
+Condition three is checked at run time by the helper, cheaply: is the value inside the ephemeral range?
+
+The x64 Workstation helper does not check that the destination is old. Young-to-young stores also dirty cards, and the G C ignores cards outside older generations.
+
+Server G C's barrier, called JIT write barrier S V R 64, sets the card unconditionally, because with many heaps the range check would be too slow.
+
+Write barrier: what the JIT emits on this machine.
+
+Three tiny methods. StoreRef stores an object reference into a field of a holder. StoreInt stores an integer into a field of the holder. StoreArr stores an object reference into an element of an object array.
+
+Real JIT disassembly, dot net 10.0.1, on the i7-9750H, prolog and epilog omitted:
+
+For StoreRef: compute the address of the field, at offset 8 of the holder, into the first argument register, then call CORINFO help assign ref.
+
+For StoreInt: a single move of the 32-bit value into the field at offset 16. Nothing else.
+
+For StoreArr: sign-extend the index, then call CORINFO help array address store.
+
+The facts. A reference store is a call: one move, then the ephemeral range check, and maybe a card update. An integer store is one move: value-type fields need no barrier. Object array stores go through the array address store helper, which does the array covariance type check plus the barrier. Locals never need a barrier, because the stack is a root, scanned at every collection.
+
+Inside the barrier. Kokosa listing 5-7, condensed.
+
+This is not this machine's dump; it is the listing from Kokosa chapter 5, from the runtime source file of fast write barriers. The destination address arrives in one register, and the stored reference in another. The order of operations:
+
+One. Do the store itself.
+Two. Load the low bound of the ephemeral range, a constant patched at run time, and compare the stored reference with it. If the reference is below it, the value is older than gen one: exit.
+Three. Load the high bound and compare. If the reference is at or above it, exit.
+Four. Load the card table address. Shift the destination address right by 11 bits, that is, divide by 2,048, to get the card byte index.
+Five. Compare that card byte with hex F F. If it is not yet set, jump to the code that sets it. Otherwise return.
+
+The fast path when the value is old is the store, two compares, and a return. The shift by 11 selects the card-table byte for 2,048 bytes of heap. The constants are patched in place when the ephemeral range or the card table moves; the runtime swaps barrier variants. The cost per store is small, but it is a call on every reference store, and in tight loops building object graphs it adds up.
+
+Plan phase: plugs and gaps.
+
+The picture: a heap of alternating live and dead runs; after compaction, the live runs slide down and the gaps are gone.
+
+A plug is a run of adjacent marked objects. A gap is the run of dead objects before it. Kokosa chapter 9.
+
+An internal allocator simulates compaction and gives each plug a relocation offset. The same pass yields three things: the compaction gain; where free-list items would go if sweeping; and where plugs would move if compacting.
+
+The plug information, meaning the gap size, the offset and tree links, is written into the gap just before the plug. That takes 24 bytes on 64-bit, which is the reason a gap, and hence any object, is at least 24 bytes.
+
+Plan phase: the brick table, and finding a plug fast.
+
+Relocating a reference needs to answer: which plug contains address X, and what is its offset?
+
+The brick table has one 16-bit entry per 4,096 bytes on 64-bit. A positive entry is the offset of the root of a small binary tree of plugs in that brick. A negative entry means "go back this many bricks". Zero means no plug information. The slide shows six bricks, with a plug spanning bricks 1 and 2, so brick 2 holds minus one. Kokosa chapter 9.
+
+The lookup: index by X divided by 4096, follow negative entries back, then walk the plug tree. The work per reference is bounded.
+
+The key idea: every compaction pays one such lookup per reference to a moved object, so relocation cost grows with references, not just bytes.
+
+Plan phase: pinning and demotion.
+
+The picture: before, a live run, a gap, a pinned plug P, another gap, another live run. After compaction, the live runs have slid down, but P stayed where it was, and the gap before it has become a free item.
+
+A pinned plug, made of objects pinned by fixed, by pinned handles, or by interop, has a relocation offset of zero. Compaction flows around it and leaves holes. Kokosa chapter 9, "Pinning".
+
+Demotion: to reuse the space before a pinned plug, the G C may leave it in a younger generation than promotion would put it. Kokosa chapter 9, "Demotion".
+
+Short pins, such as one fixed around a call, usually end before any collection. Long-lived pins in gen zero fragment the young heap on every collection, so put long-lived pinned buffers on the pinned object heap.
+
+Deciding: compact or sweep?
+
+Kokosa chapter 9, "Decide on Compaction": compact when any of five things holds. It is the last full collection before an OutOfMemoryException. Compaction was explicitly requested, by a G C dot Collect parameter or by the large object heap's compact-once setting. Free regions will not hold the predicted gen zero allocations, under regions. A generation is too fragmented. Or physical memory load is high and compaction reclaims enough.
+
+Kokosa table 9-1 gives the fragmentation limits. A generation is too fragmented if its fragmentation exceeds both limits. Gen zero: 40,000 bytes and 50 per cent. Gen one: 80,000 bytes and 50 per cent. Gen two: 200,000 bytes and 25 per cent.
+
+An example. A gen two of 1,000,000 bytes with 300,000 bytes of planned free space: 300,000 is more than 200,000, and 30 per cent is more than 25 per cent, so it is fragmented. The same 300,000 bytes in a 2,000,000-byte gen two is only 15 per cent: not fragmented.
+
+Sweep.
+
+Each gap becomes a free object linked into the generation's free list, organised per generation by size bucket. Nothing moves: there is no relocate step and no reference rewriting. Kokosa chapter 10, "Sweep Phase".
+
+It is cheap now and costly later: allocations into swept space need a fitting search, and the fragmentation stays. Question 3 of list L09 compares first, best, worst and next fit.
+
+The large and pinned object heaps are always swept, unless large object heap compaction is requested, or the G C decides it under a hard limit.
+
+Tiny gaps are too small to be useful and are left as unusable free space, counted as fragmentation.
+
+Compact: relocate, then slide.
+
+Three steps in order.
+
+One, relocate: rewrite every reference to a moved object, in the roots, meaning stacks, handles and statics; in objects under dirty cards; and in the moved objects themselves. Use the brick table and the plug tree to find each new address.
+
+Two, compact: copy each plug to its new place, lowest addresses first, pointer-sized words at a time, unrolled four at a time, as Kokosa listing 10-1 shows. Overlap is safe because copies always slide down.
+
+Three, fix the generation boundaries, create free items in front of pinned plugs, age the handles, and release empty regions.
+
+Kokosa chapter 10 says, and this is quoted: "In the case of a full GC, copying all plugs throughout all Managed Heap may introduce significant memory traffic. This is in fact the place where most of the time is spent during compacting GC."
+
+The payoff: no fragmentation, bump-pointer allocation, and survivors packed together, which gives better locality, as in class 06.
+
+Finalization internals.
+
+The slide shows the lifecycle as a chain. A new finalizable object is registered in the finalization queue. When it becomes unreachable, it moves to the f-reachable queue, which is a root. The finalizer thread runs its finalizer. The next collection of its generation frees the memory.
+
+At the collection that finds it unreachable, the object and everything it references are moved to the f-reachable queue, which is a root, so the object survives and is promoted. Kokosa chapter 12, "Finalization Internals".
+
+One finalizer thread runs the finalizers after the collection resumes the threads, and the memory is reclaimed only by a later collection.
+
+If objects are created faster than they are finalized, the f-reachable queue grows: a leak that no counter shows directly.
+
+Background G C.
+
+The slide draws three timelines: user threads, blocking G C, and background G C, with the background marking overlapping the user threads.
+
+Gen zero and gen one collections are always blocking, but usually short, because survivors are few.
+
+Background G C, on by default through the concurrent garbage collection setting, does most gen two marking while your threads run, and ephemeral collections may happen during it. Kokosa chapter 11, "Background Workstation".
+
+The mutator keeps writing while marking runs. The runtime tracks written pages with its own write watch and re-marks them in a short final pause. That is proposition one's "stores tracked" hypothesis.
+
+Background collections sweep. A blocking gen two collection, whether compacting, induced or under memory pressure, pauses for a time that grows with live data.
+
+G C flavours: Workstation, Server, DATAS.
+
+Three flavours, each with mechanism and typical fit.
+
+Workstation: one heap, and the collection runs on the thread that triggered it. It fits desktop apps, small services, and many processes per machine.
+
+Server: one heap and one G C thread per logical core, by default, with allocations spread over the heaps. It fits throughput services that own the machine.
+
+DATAS: Server G C that adapts the number of heaps to the application's size; the default for Server G C since dot net 9. It fits services whose load varies, and containers.
+
+Server G C trades memory for throughput: more heaps, larger gen zero budgets, fewer collections, parallel marking.
+
+Each flavour exists in a concurrent, background, variant and a non-concurrent variant: four combinations, Kokosa chapter 11.
+
+There is no universal winner: compare throughput and peak working set in the lab.
+
+DATAS: Dynamic Adaptation To Application Sizes.
+
+It is built on the conserve-memory mode: enabling it sets GCConserveMemory to 5 unless you choose another value. Kokosa chapter 11, "Dynamic Adaptation Mode".
+
+Effect one: the gen zero budget also depends on the size of the other generations, so a small process keeps a small gen zero even if survival is high.
+
+Effect two: the number of Server G C heaps changes at run time, using metrics from the last three collections, such as time in G C and time waiting for the per-heap allocation lock.
+
+It is the default with Server G C since dot net 9. Switch it off for a comparison run with the runtime setting System dot G C dot DynamicAdaptationMode equal to zero, or the environment variable DOTNET GCDynamicAdaptationMode equal to zero. The slide's chart of heap count following load is schematic, not a measurement.
+
+Latency modes. Kokosa chapter 11.
+
+Five modes of the G C latency mode setting.
+
+Batch: no background G C, the best throughput; the default when concurrent G C is off.
+
+Interactive: background G C enabled; the usual default.
+
+LowLatency: Workstation only; it avoids gen two collections except under low memory or explicit calls; meant for short phases.
+
+SustainedLowLatency: it avoids blocking full collections; ephemeral and background collections still run; it needs concurrent G C enabled at start-up.
+
+NoGCRegion: entered through G C dot TryStartNoGCRegion with a size; no collection happens while allocations stay within that size.
+
+All of them move cost in time; none removes it. Heap growth during a low-latency phase is paid later.
+
+Observed with GcFacts: TryStartNoGCRegion of 16 megabytes itself ran one collection first; allocating 1 megabyte inside caused none; and the latency mode was Interactive before and after.
+
+Configuring the G C.
+
+Three places. In the project file, inside a property group: Server garbage collection true, concurrent garbage collection true, and the garbage collection adaptation mode, 0 for off and 1 for on, which is DATAS.
+
+In the runtime config JSON file, under config properties: System dot G C dot Server true, and System dot G C dot HeapHardLimitPercent 60.
+
+In the environment, with no rebuild: DOTNET gcServer equal to 1; DOTNET GCHeapHardLimit equal to hex 4 followed by seven zeros, which is 1 gibibyte; and DOTNET GCDynamicAdaptationMode equal to 0.
+
+Environment variables take hexadecimal values. In a container, the G C sizes itself from the memory limit: the default hard limit is the maximum of 20 megabytes and 75 per cent of that limit, from Microsoft Learn and question 10 of list L09. Check at run time with GCSettings dot IsServerGC and G C dot GetGCMemoryInfo.
+
+The rules file shows a variant for DATAS: it turns DATAS off through a runtime host configuration option item named System dot G C dot DynamicAdaptationMode with value 0, instead of the adaptation-mode property the deck uses. Both set the same runtime setting.
+
+Checklist for part three. You should be able to prove that marking is safe and complete, and name the two hypotheses and how the runtime meets them. You should be able to write the cost model and say which terms garbage does not appear in. You should be able to derive the gen zero rate equations. You should be able to list the eight steps of a collection, and explain partially and fully interruptible code. You should be able to explain the old-to-young problem, card granularity, the three barrier conditions, and the barrier's fast path. You should be able to define plugs, gaps, bricks, pinned plugs and demotion, and apply the fragmentation table. You should be able to contrast sweep and compact. You should be able to trace a finalizable object through the queues. You should be able to compare the flavours, DATAS and the latency modes, and say where each setting is configured.

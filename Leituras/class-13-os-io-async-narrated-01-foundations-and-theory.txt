@@ -1,0 +1,227 @@
+Class 13, The operating system, I O, and async, part 1 of 5: motivation, the formal setup, and the core theory. A narrated script for listening, one track of the full class narration.
+
+How to listen.
+
+This is the listening version of class 13 of the course High-Performance C sharp through Computer Architecture. It carries every frame of the rebuilt slide deck for class 13, plus the unit rules file on the operating system, input and output, and async. It is not a summary: every definition, derivation, mechanism, worked example and measured number in the deck is here, re-voiced for the ear.
+
+Formulas are spoken in words. Tables become spoken lists. Code is never read aloud: you hear the routine's name, its inputs, the steps in the order they run, and the trap that breaks it. Shell commands are described, not spelled out.
+
+Measured numbers come with their machine. The course machine is an Intel Core i7-9750H laptop, 6 cores and 12 hardware threads, running Windows 11 and dot net 10, specifically dot net 10.0.1. Numbers marked as observed were measured there. One machine; re-run before quoting.
+
+Two abbreviations come up all the time. I O means input and output. IOCP means I O completion ports, the Windows completion mechanism. Other names, such as epoll, kqueue and io uring, are explained when they first appear.
+
+The class has eight teaching parts. Part one: where this sits, the learning goals, three motivations and the road map. Part two: the formal setup, meaning processes and threads, exceptions, system calls, context switches, Unix I O and descriptors, the layers a read goes through, four I O models, tasks and continuations, and the thread pool. Part three: the core theory, meaning per-event cost times rate, batching, context-switch cost, Little's law and its corollary for threads. Part four: the mechanisms, meaning epoll, IOCP, buffer ownership, what dot net uses on each operating system, and the anatomy of an await. Part five: the async machinery, meaning the state machine, when it allocates, contexts, ValueTask, pooling, starvation, Pipelines, async streams, files and runtime async. Part six: eight worked examples. Part seven: code and the empirical side. Part eight: pitfalls in the deck, misconceptions, in-class exercises and the lab.
+
+Then the support parts: pitfalls as error and correction, a spoken formula sheet, implementation routines described, the reading route, a self-test with pauses, a glossary, and the whole topic in five lines.
+
+In worked examples and in-class exercises you will hear a question, then "Pause here and answer before going on." Stop the player there. The answer follows.
+
+Part one. Where this sits, the learning goals, three motivations and the road map.
+
+Where this sits. The previous class, class 12, was about lock-free structures: threads that compute. This class is about threads that wait: system calls, context switches, how the operating system reports I O completion, and how async and await, ValueTask and Pipelines map onto it. The next class, class 14, is about whole-program performance: linking, startup, ahead-of-time compilation and profiling. It is the capstone.
+
+The model-course mapping. Carnegie Mellon 15-213: lecture 16, Processes; lecture 17, Exceptional Control Flow; lecture 18, System-Level I O and File Systems; lectures 19 and 20, Network Programming one and two. Cornell CS 3410, weeks 10 to 11: Processes, and System calls one and two. Harvard CS 61: the kernel unit, WeensyOS, process control, and the Shell problem set.
+
+The learning goals. By the end of this class you can do seven things. One: classify exceptions as interrupt, trap, fault or abort, and explain what a system call and a context switch cost, directly and indirectly. Two: use per-event cost times rate, and Little's law, to size threads, interrupts and system calls. Three: compare blocking, readiness-based I O, such as epoll and kqueue, and completion-based I O, such as IOCP and io uring. Four: trace an await on a socket read from the operating system's completion back to your continuation. Five: say where an async method allocates, and when ValueTask or pooling removes the allocation. Six: detect and fix thread-pool starvation caused by sync-over-async. Seven: parse a byte stream with System IO Pipelines, and measure all of it honestly.
+
+Motivation one. One thread per connection.
+
+The deck's routine is a naive server. Create a TCP listener on any address, port 7000, and start it. Then loop forever: accept a TCP client, which blocks until a client connects, and start a new thread that serves that client. The serving thread blocks in its reads.
+
+Three remarks. Each operating-system thread reserves a stack, whose size is set by the executable header on Windows and by the stack-size limit on Linux, and each thread owns a kernel object. If the reserve is 1 mebibyte, 10,000 connections reserve 10,000 mebibytes, about 9.8 gibibytes, of address space. That is reserved, not committed, as class 08 explained. And almost all of those threads are asleep, waiting for bytes.
+
+The key idea: a thread blocked on I O does no work but still costs memory and scheduling. The question of this class: how few threads can serve many waiting operations?
+
+Motivation two. Waiting time becomes threads.
+
+A service receives lambda equal to 600 requests per second. Each request waits W equal to 50 milliseconds for a downstream call. If the waiting holds a thread, then on average lambda times W, which is 30, threads are blocked at every instant. That is Little's law, coming below.
+
+If the downstream latency doubles, that becomes 60 blocked threads. The thread count follows the slowest dependency, not your code.
+
+With await, a waiting request holds no thread, and the thread count follows the CPU work.
+
+The deck pictures it as two rows of requests. In the blocking row, each thread is held for its CPU slice plus the blocked wait. In the async row, each thread is held for the CPU slice only, and the wait is a dashed line that holds nothing. These numbers come from list L13 question 9, which is worked example 6.
+
+Motivation three. But async is not free.
+
+Bytes allocated per call, over 10 to the 5 calls after warm-up, observed on the i7-9750H under Windows 11 and dot net 10.0.1. This was re-run for the deck and matches the L13 answer key. Four methods.
+
+A method returning ValueTask of int that completes synchronously: 0.0 bytes per call.
+
+A method returning Task of int that completes synchronously with the result 5, which is cached: 0.0 bytes per call.
+
+A method returning Task of int that completes synchronously with an uncached result: 72.0 bytes per call.
+
+A method returning Task of int that suspends once: 191.9 bytes per call.
+
+At 10 to the 6 suspensions per second, the last row is about 192 megabytes per second of garbage, all for bookkeeping. The async keyword itself costs nothing. Suspension and task objects cost. This class explains each row, and how ValueTask, the value-task source interface and pooling remove them.
+
+The road map: from await down to the device.
+
+Five layers, top to bottom. At the top, C sharp: an await on a stream's read-async with a buffer, which involves a state machine and a Task or ValueTask. Below it, the thread pool: worker queues and continuations. Below that, the runtime's I O engine: IOCP on Windows, epoll on Linux, kqueue on macOS. Below that, the kernel: the system call, the page cache, the driver, and the interrupt handler. At the bottom, the device: the network interface card, the SSD controller, and direct memory access, or DMA, into memory.
+
+The formal setup and theory go bottom-up: devices and the kernel first, then the runtime, then C sharp. Classes 06 to 08 live inside the kernel box: caches, the translation lookaside buffer, and pages.
+
+Checklist for part one. You should be able to compute the address space reserved by 10,000 threads with 1 mebibyte stacks. You should be able to compute 30 blocked threads from 600 requests per second and 50 milliseconds. You should be able to recite the four allocation rows, 0.0, 0.0, 72.0 and 191.9 bytes per call. You should be able to name the five layers of the road map.
+
+Part two. The formal setup.
+
+This part covers ten setup frames: process, thread and address space; exceptions; user mode, kernel mode and system calls; the context switch; Unix I O, descriptors and short counts; how the kernel represents open files; the layers a read goes through; four I O models; tasks, awaiters and continuations; and the thread pool.
+
+Setup one. Process, thread, address space. The definitions follow Tanenbaum and Bos, Modern Operating Systems, fourth edition, chapter 2, and Bryant and O'Hallaron, Computer Systems: A Programmer's Perspective, third edition, section 8.2.
+
+A process is a running program: a private virtual address space, as in class 08, a table of open descriptors or handles, and one or more threads.
+
+A thread is a logical control flow inside a process: its own registers, program counter and stack. It shares the address space with the other threads.
+
+The scheduler time-slices runnable threads over the cores. A thread is running; or ready, meaning runnable and waiting for a core; or blocked, meaning waiting for an event.
+
+In dot net, a Thread object is one operating-system thread. A Task is not a thread: it is an object describing work or a future result that some thread will produce or complete.
+
+Setup two. Exceptions: four ways to enter the kernel. This is quoted from Computer Systems: A Programmer's Perspective, section 8.1.2, figure 8.4, Classes of exceptions. Four classes, each with its cause, whether it is asynchronous or synchronous, and its return behaviour.
+
+Interrupt: caused by a signal from an I O device; asynchronous; always returns to the next instruction.
+
+Trap: an intentional exception; synchronous; always returns to the next instruction.
+
+Fault: a potentially recoverable error; synchronous; might return to the current instruction.
+
+Abort: a nonrecoverable error; synchronous; never returns.
+
+Seen from dot net. Interrupt: the network card signals that a packet arrived, and eventually your await resumes. Trap: a file read ends in a read system call on Linux or a ReadFile call on Windows. Fault: the first touch of a freshly allocated large array causes a page fault and a zero-filled page, as in class 08. Abort: a hardware machine-check error; the process does not continue.
+
+Setup three. User mode, kernel mode, system calls.
+
+Picture a time line with user mode on top and kernel mode below. The program runs in user mode, executes the syscall instruction and drops into kernel mode, the kernel does its work, and control returns up to user mode, to the next instruction.
+
+A system call is a trap. The program executes the syscall instruction with the call number in a register. On Linux x86-64, read is number 0 and write is number 1, per Computer Systems: A Programmer's Perspective, section 8.1.3. The CPU switches privilege, runs the handler, and returns to the next instruction. Interrupts take the same path without being asked.
+
+The key idea: a system call is not a function call. The mode switch, the kernel's work, and the disturbance to caches and the translation lookaside buffer all count. Batch work per call.
+
+The rules file adds one remark the deck does not make: side-channel mitigations raised the cost of a system call further.
+
+Setup four. The context switch. The definition, from Computer Systems: A Programmer's Perspective, section 8.2.5: the kernel saves the context of the current thread, meaning its registers, program counter and stack pointer, and between processes also the page-table base; it restores a saved context of another thread; and it passes control to it.
+
+The picture: thread A runs, calls read, and enters the kernel. The kernel switches to thread B, which runs. Later an interrupt arrives, the kernel runs briefly, and control returns to thread A. The stretch from A's entry into the kernel to B starting is the switch.
+
+A blocking read on an empty socket is exactly this picture: A sleeps, B runs, and the device's interrupt makes A ready again.
+
+Setup five. Unix I O: descriptors and short counts. From Computer Systems: A Programmer's Perspective, sections 10.1 to 10.4.
+
+Open returns a descriptor, a small integer. Quoting section 10.3, it is “always the smallest descriptor that is not currently open in the process”. Windows returns a handle instead, and dot net wraps either in a safe handle.
+
+Read, with a descriptor, a buffer and a count n, copies at most n bytes from the current file position and returns how many it copied. Zero means end of file. Minus one means an error.
+
+A short count, fewer than n bytes, is not an error. It is normal at end of file, for terminals, for pipes and for network sockets.
+
+In dot net, a stream's read with a buffer has the same contract. Loop, or use read-exactly or read-at-least, available since dot net 7.
+
+Setup six. How the kernel represents open files. From Computer Systems: A Programmer's Perspective, sections 10.8 to 10.9.
+
+Three tables. The descriptor table is per process: entries 0, 1 and 2 are standard input, standard output and standard error, then descriptor 3, descriptor 4 and so on. The open file table is shared: each entry holds a file position and a reference count. The v-node table is also shared: one entry per file, holding its size, type and so on.
+
+In the deck's picture, descriptor 3 points to an open-file entry with position 1 and reference count 1, and descriptor 4 points to another entry with position 0 and reference count 1. Both entries point to the same v-node, the file foobar dot txt.
+
+Three rules. Each open creates a new open-file-table entry with its own file position. Fork copies the descriptor table, so parent and child share entries, and hence the position. And dup2, with an old and a new descriptor, makes the new descriptor point to the old one's entry. Worked example 1 runs this picture.
+
+Setup seven. The layers a read goes through.
+
+Four boxes from right to left: device blocks, filled by DMA; the kernel page cache, with read-ahead; the file stream's or buffered stream's own buffer; and your buffer, a byte array or a span. Between the device and the page cache is the I O. Between the page cache and the stream buffer is the system call. Between the stream buffer and your buffer is a copy.
+
+Three remarks. The kernel caches file pages in memory, and on sequential access it reads ahead, so a second read of a file usually never touches the device. A user-space buffer, such as the Rio package in Computer Systems: A Programmer's Perspective or the file stream's buffer size, turns many small reads into few system calls. And each arrow is a copy or a transition with its own cost, which is why benchmarks must state whether the page cache was warm.
+
+The sources: Computer Systems: A Programmer's Perspective, section 10.5 on Rio; Modern Operating Systems, chapter 5; and the rules file, section I O path.
+
+Setup eight. Four I O models. For each: how the program learns about data, and examples.
+
+Blocking: the call returns when data is there, and the thread sleeps meanwhile. Examples: the read system call, and a stream's read.
+
+Non-blocking: the call returns at once, and "no data yet" is an error code, EAGAIN. Example: sockets opened with the O NONBLOCK flag.
+
+Readiness: the kernel says "this socket is ready now", and then a non-blocking call copies the data. Examples: Linux epoll, and BSD and macOS kqueue.
+
+Completion: the kernel says "your operation finished, the data is in your buffer". Examples: Windows IOCP, and Linux io uring.
+
+Two remarks. Readiness means the kernel tells you when to do the I O. Completion means the kernel does the I O and tells you it is done. And async in dot net sits on readiness or on completion, depending on the operating system; the API is the same.
+
+Setup nine. Tasks, awaiters and continuations. Five definitions.
+
+A Task of T is a reference object representing an operation that will complete with a T or with an exception.
+
+An expression is awaitable if it has a get-awaiter method returning an awaiter with an is-completed property, an on-completed method that takes an action, or its unsafe variant, and a get-result method.
+
+The continuation of an await is the rest of the method after it.
+
+A synchronization context decides where a continuation runs, such as the UI thread or a request context. With none, it runs on the thread pool.
+
+The execution context, which carries async-local values and the security context, flows across every await.
+
+In one sentence: await means "if not done, register the continuation and return to the caller; when done, resume".
+
+Setup ten. The thread pool.
+
+Picture a global queue of work items at the top, and below it three workers, each with its own small local queue. Workers take items from their local queue, then from the global queue, then steal from other workers.
+
+Continuations of awaits, and work passed to Task Run, become work items.
+
+The pool keeps at least a minimum number of threads, by default the processor count, and adds threads with a hill-climbing heuristic. When all threads are blocked it injects new ones only slowly.
+
+The sources: the rules file, section Thread pool and starvation, and Richter, CLR via C sharp, fourth edition, chapters 27 to 28.
+
+Checklist for part two. You should be able to define process, thread and the three thread states. You should be able to classify the four exceptions with cause, synchrony and return behaviour, with a dot net example each. You should be able to explain why a system call is a trap and not a function call, and define a context switch. You should be able to state the read contract and why a short count is not an error. You should be able to draw the three kernel tables and say what open, fork and dup2 do to them. You should be able to name the four I O models and the difference between readiness and completion. You should be able to define awaitable, continuation, synchronization context and execution context. You should be able to describe how pool workers find work and how the pool grows.
+
+Part three. The core theory.
+
+This part covers proposition 1 on per-event overhead, proposition 2 on batching reads, the direct and indirect cost of context switches, Little's law, and its corollary on threads.
+
+Proposition one. Per-event overhead times rate equals CPU share.
+
+The claim: if an event, such as an interrupt, a system call, a context switch or a completion, costs c seconds of CPU and occurs r times per second, it consumes the fraction u equals r times c of one core. The machine can sustain at most r max equals 1 over c events per second per core.
+
+The derivation has three steps. One: in one second, r events each take c seconds, so the total busy time is r times c seconds. Two: dividing by the one second available gives the share u equals r c; and u at most 1 gives r at most 1 over c. Three: with k events batched into one, as in interrupt coalescing or one system call for many bytes, the rate of events falls to r over k, and so does the share.
+
+The key idea: this one line explains interrupt coalescing, buffered streams, epoll wait returning many events at once, and Pipelines. Worked example 3 applies it.
+
+Proposition two. Batching reads.
+
+The claim: reading N bytes in chunks of b bytes takes T of b equals the ceiling of N over b, times c sys, plus N times c copy. Here c sys is the fixed cost per system call, and c copy is the cost per byte. T decreases in b toward the floor N times c copy.
+
+The derivation: the number of calls is the ceiling of N over b, and each pays c sys. Every byte is copied once, whatever the chunk size. Only the first term depends on b.
+
+Three remarks. One gibibyte in 1 kibibyte reads takes 1,048,576 calls. In 64 kibibyte reads, it takes 16,384 calls: 64 times fewer. Past the point where the call term is much smaller than the copy term, larger chunks buy nothing, and very large buffers stop fitting the caches, as class 06 showed. And c sys and c copy are machine-specific: measure them, do not assume.
+
+Context switches: direct and indirect cost.
+
+The state diagram has three states. A ready thread is scheduled and becomes running. A running thread that is preempted goes back to ready. A running thread that waits for I O becomes blocked. When the I O is done, a blocked thread becomes ready.
+
+The direct cost: enter the kernel, save and restore registers, run the scheduler, and, between processes, also switch page tables, as in class 08.
+
+The indirect cost: the new thread finds the level one and level two caches, the translation lookaside buffer and the branch predictors full of the old thread's state, and warms them up again, as in classes 05 to 06.
+
+Blocking I O costs two switches per operation: out when it sleeps, and in when the data arrives.
+
+The key idea: the indirect cost is usually larger than the direct one, and it does not show in the system-call timing. It shows as slower user code afterwards.
+
+The theorem: Little's law.
+
+The statement: in a stable system observed over a long period, where arrivals equal departures on average and the averages exist, the mean number of items in the system L, the mean arrival rate lambda, and the mean time an item spends in the system W satisfy L equals lambda times W.
+
+Why, as a sketch. Draw the number of items present as a function of time over an interval from 0 to T. The area under the curve counts item-seconds. It equals the sum of the residence times of the lambda T items, which is about lambda T times W. Divide by T: the time-average count L equals lambda W.
+
+The hypotheses matter. During a traffic step the system is not stable, and the law describes the target state, not the transient. Worked example 6 shows this.
+
+The corollary: threads needed, blocking against async.
+
+Let a request use c seconds of CPU and wait w seconds for I O, with arrivals at rate lambda.
+
+Blocking, where a thread is held for the whole request: N block equals lambda times the quantity c plus w threads on average.
+
+Async, where a thread is held only while running: N async equals lambda times c busy threads on average.
+
+The ratio N block over N async equals 1 plus w over c.
+
+The derivation: apply L equals lambda W to the set of requests currently holding a thread. Blocking: the holding time W is c plus w. Async: the holding time W is c, because the wait is an incomplete await, not a thread.
+
+The key idea: I O-bound services have w much larger than c, so async needs a factor of 1 plus w over c fewer threads. CPU-bound work, with w near zero, gains nothing from async.
+
+Checklist for part three. You should be able to derive u equals r c and the ceiling 1 over c, and say what batching by k does. You should be able to write T of b and say which term depends on the chunk size, and compute 1,048,576 against 16,384 calls. You should be able to separate direct and indirect context-switch cost. You should be able to state Little's law with its hypotheses and sketch its proof. You should be able to derive lambda times c plus w, lambda times c, and the ratio 1 plus w over c.

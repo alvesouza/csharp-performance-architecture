@@ -1,0 +1,257 @@
+Class 04, Pipelines and Instruction-Level Parallelism. Part 2 of 5: the core theory: pipelining, the out-of-order core and the two bounds.
+
+Part four. Pipelining.
+
+This part covers six frames: a proposition on the throughput and latency of a pipeline, its corollary on the two limits of pipelining, and three worked examples. Worked example 1 is where to put the pipeline registers, worked example 2 is diminishing returns, and worked example 3 is the speedup from pipelining.
+
+Proposition: throughput and latency of a pipeline.
+
+The setting comes from CS APP sections 4.4.1 to 4.4.3. Take a block of combinational logic of total delay D. Split it into k stages, with delays d 1, d 2, up to d k, which add up to D. Each stage is followed by a register of delay r.
+
+The proposition has three parts. The period equals the largest stage delay, the maximum over j of d j, plus r. The throughput equals one divided by that period: one over the quantity, maximum of d j plus r. And the latency equals k times that period: k times the quantity, maximum of d j plus r.
+
+The derivation, in three steps.
+
+Step one. All registers share one clock, so the clock cannot tick before the slowest stage's result is stable and stored. That takes the largest stage delay plus the register delay.
+
+Step two. One instruction leaves the last stage per tick, so the throughput is the inverse of the period.
+
+Step three. An instruction crosses k stages, one tick each, so its latency is k periods. Note that this is not D plus r: every stage costs a full period, even the fast ones.
+
+With uniform stages, where every d j equals D over k, the throughput is one divided by the quantity D over k plus r, and the latency is D plus k times r.
+
+Corollary: the two limits of pipelining.
+
+The first limit is nonuniform partitioning: the slowest stage sets the clock. Extra registers help only if they cut the maximum stage delay.
+
+The second limit is diminishing returns. As k tends to infinity, the throughput, one over the quantity D over k plus r, tends to one over r, while the latency, D plus k r, grows without bound. The register overhead caps the throughput, and the latency keeps growing.
+
+The frame draws the curve for D equal to 300 picoseconds and r equal to 20 picoseconds, the numbers of CS APP figure 4.32, used again in practice problem 4.29 below. The throughput, in giga-instructions per second, G I P S, is 1000 k divided by the quantity 300 plus 20 k. Three points are marked. At k equal to 1, 3.12 G I P S. At k equal to 6, 14.29. At k equal to 15, 25.0. A dashed horizontal line at 50 marks the ceiling the curve approaches but never reaches. The curve rises steeply at first and flattens out.
+
+The software analogue: each extra stage, whether a call, a copy or a queue hop, adds a fixed overhead, just like the register delay r.
+
+Worked example 1. Where to put the registers. The problem.
+
+The source is CS APP third edition, section 4.4.3, practice problem 4.28, printed pages 453 to 454, with the solution at the end of the chapter, printed pages 525 to 526. It is also question 1 of list L04.
+
+The statement, as the deck gives it. Suppose we analyze the combinational logic of Figure 4.32 and determine that it can be separated into a sequence of six blocks, named A to F, having delays of 80, 30, 60, 50, 70, and 10 picoseconds, respectively. We can create pipelined versions of this design by inserting pipeline registers between pairs of these blocks. Assume that a pipeline register has a delay of 20 picoseconds.
+
+So the blocks are: A, 80 picoseconds. B, 30. C, 60. D, 50. E, 70. F, 10. And each register costs 20.
+
+Four questions. A: inserting a single register gives a two-stage pipeline; where should it go to maximize throughput, and what are the throughput and the latency? B: where should two registers be inserted, for three stages, and what are the throughput and the latency? C: where should three registers be inserted, for four stages, and what are the throughput and the latency? D: what is the minimum number of stages that would yield the maximum achievable throughput? Describe it.
+
+Pause here and work out at least part A before you go on.
+
+Worked example 1: method, steps and answer.
+
+The method. The period is the maximum of the stage sums plus 20 picoseconds. The throughput is 1000 divided by the period, in G I P S, because one instruction per picosecond would be a thousand giga-instructions per second. The latency is the number of stages times the period.
+
+Walk the four designs.
+
+Two stages. The best split puts A, B and C in the first stage, 170 picoseconds, and D, E and F in the second, 130. The period is 170 plus 20, which is 190 picoseconds. The throughput is 5.26 G I P S. The latency is 2 times 190, which is 380 picoseconds.
+
+Three stages. A and B, 110; C and D, 110; E and F, 80. The period is 130 picoseconds. The throughput is 7.69 G I P S. The latency is 3 times 130, which is 390 picoseconds.
+
+Four stages. A alone, 80; B and C, 90; D alone, 50; E and F, 80. The period is 90 plus 20, which is 110 picoseconds. The throughput is 9.09 G I P S. The latency is 4 times 110, which is 440 picoseconds.
+
+Five stages. A, B, C and D each alone, and E with F. The largest stage is A at 80, so the period is 100 picoseconds. The throughput is 10.00 G I P S. The latency is 5 times 100, which is 500 picoseconds.
+
+Part D. Block A alone needs 80 picoseconds and cannot be split, so no design beats 80 plus 20, which is 100 picoseconds. Five stages reach it. A sixth stage only adds latency.
+
+The answer is as in the book. A brute force over all register placements, the check script L04-check in the course's Listas check folder, gives the same splits.
+
+The interpretation: throughput is set by the worst stage, latency by the count of stages.
+
+Worked example 2. Diminishing returns.
+
+The source is CS APP third edition, section 4.4.3, practice problem 4.29, printed pages 454 to 455, with the solution at the end of the chapter, printed page 526. It is question 2 of list L04.
+
+The statement. Suppose we could take the system of Figure 4.32, 300 picoseconds of logic and a 20 picosecond register, and divide it into an arbitrary number of pipeline stages k, each having a delay of 300 over k, and with each pipeline register having a delay of 20 picoseconds. A: what would be the latency and the throughput of the system, as functions of k? B: what would be the ultimate limit on the throughput?
+
+Pause here and write the two functions before you go on.
+
+The steps. Each stage takes 300 over k, plus 20, picoseconds. So the latency of k is k times the quantity 300 over k plus 20, which is 300 plus 20 k picoseconds. And the throughput of k is 1000 k divided by the quantity 300 plus 20 k, in G I P S.
+
+Two checks. k equal to 1 gives 3.12 G I P S, which is CS APP figure 4.32. k equal to 6 gives 14.29 G I P S and a latency of 420 picoseconds, which is figure 4.37.
+
+The answer. As k tends to infinity, the throughput tends to 1000 divided by 20, which is 50 G I P S, while the latency grows without bound. That is the book's answer.
+
+Worked example 3. Speedup from pipelining.
+
+The source is Hennessy and Patterson, sixth edition, appendix C, the example on printed page C-10, PDF page 784. The answer is given in the text.
+
+The statement, in the book's words. Consider the unpipelined processor in the previous section. Assume that it has a 4 gigahertz clock, or a 0.5 nanosecond clock cycle, and that it uses four cycles for ALU operations and branches and five cycles for memory operations. Assume that the relative frequencies of these operations are 40 per cent, 20 per cent, and 40 per cent, respectively. Suppose that due to clock skew and setup, pipelining the processor adds 0.1 nanoseconds of overhead to the clock. Ignoring any latency impact, how much speedup in the instruction execution rate will we gain from a pipeline?
+
+A remark on that statement: a 4 gigahertz clock would have a 0.25 nanosecond cycle, not 0.5. The deck quotes the statement as given and computes with the 0.5 nanosecond cycle, and so does this narration.
+
+Pause here and compute the speedup before you go on.
+
+The steps.
+
+Step one, unpipelined. The average instruction takes 0.5 nanoseconds times the quantity: 40 per cent plus 20 per cent, which is 60 per cent, times 4 cycles, plus 40 per cent times 5 cycles. That is 0.5 times 4.4, which is 2.2 nanoseconds per instruction.
+
+Step two, pipelined. One instruction completes per slowest stage plus overhead: 0.5 plus 0.1, which is 0.6 nanoseconds.
+
+Step three. The speedup is 2.2 divided by 0.6, which is about 3.7.
+
+The interpretation. The fixed 0.1 nanosecond overhead is the r of our proposition. By Amdahl's law, it, not the depth of the pipeline, limits the speedup.
+
+Checklist for part four. You should be able to derive the period, the throughput and the latency of a pipeline, and say why the latency is k periods and not D plus r. You should be able to state the two limits, the slowest stage and the register overhead, and the limit of 1 over r. You should be able to place the registers in practice problem 4.28 for two to five stages, with periods of 190, 130, 110 and 100 picoseconds. You should be able to write latency 300 plus 20 k and throughput 1000 k over the quantity 300 plus 20 k, tending to 50 G I P S. And you should be able to reproduce Hennessy and Patterson's speedup of about 3.7, from 2.2 nanoseconds down to 0.6.
+
+Part five. The out-of-order core.
+
+This part covers four frames: a superscalar out-of-order core, register renaming, the reorder buffer and in-order retirement, and the course machine.
+
+A superscalar out-of-order core. The frame follows CS APP section 5.7, simplified, and draws it as a block diagram. Walk it in the order an instruction travels.
+
+First, the front end. It fetches instructions, consults the branch predictor, and decodes the instructions into micro-ops, the small internal operations the core actually executes.
+
+Second, rename and allocate. Here each micro-op gets an entry in the reorder buffer, the R O B, and its registers are renamed.
+
+Third, the scheduler, also called the reservation station. Micro-ops wait here until their inputs are ready.
+
+Fourth, the execution units. The frame draws six: two integer ALUs, a floating-point adder, a floating-point multiplier, a load unit and a store unit. The load and store units talk to the level one data cache.
+
+Fifth, the results flow back to retirement, which commits them in program order.
+
+Three points about this picture.
+
+Many instructions are in flight at once. Each micro-op runs as soon as its inputs are ready, in data-flow order, not in program order.
+
+There are several functional units, and each is itself pipelined: a floating-point multiplier can start a new multiply every cycle, even though each multiply takes several cycles.
+
+The machine therefore runs ahead across many loop iterations, limited only by true dependences and by resources.
+
+Register renaming removes name dependences.
+
+The frame shows a short illustration, which the deck marks as not a JIT listing. It has four instructions, first as written with architectural registers, then after renaming with physical registers. Describe them by what they do.
+
+Instruction 1 multiplies register xmm0 by a value loaded from memory and writes the result back to xmm0.
+
+Instruction 2 loads the next element into xmm1.
+
+Instruction 3 multiplies xmm1 by the element after that, writing xmm1.
+
+Instruction 4 loads a fourth element into xmm1 again. As written, instruction 4 has a write-after-write dependence on instruction 3: both write xmm1.
+
+After renaming, each write of an architectural register gets a fresh physical register. Instruction 1 writes physical register p7, reading the old accumulator from p3. Instruction 2 writes p8. Instruction 3 reads p8 and writes p9. Instruction 4 writes p10, and is now independent.
+
+The points of the frame. The rename stage maps each write of an architectural register to a fresh physical register; the references are Hennessy and Patterson section 3.4 and Fog's microarchitecture manual, chapter 11, the part called register renaming.
+
+Instruction 4 no longer waits for instruction 3: the write-after-write name dependence is gone. Only read-after-write chains remain, for example from instruction 2 to instruction 3.
+
+The consequence: reusing xmm1 for unrelated values costs nothing. Reusing xmm0 as an accumulator does cost: that is a true dependence, and no renaming can remove it.
+
+And zeroing idioms, such as an exclusive or of a register with itself, the v x o r p s instruction, are recognised by the core and break dependences.
+
+The reorder buffer and in-order retirement.
+
+Every micro-op gets a reorder-buffer entry at rename, in program order. It may execute out of order. But it retires, meaning it updates the architectural state, only when all older micro-ops have retired.
+
+Therefore a mispredicted branch or a faulting load can be undone: the younger results are simply discarded. That is speculation, class 05.
+
+The size of the reorder buffer bounds how far the core can run ahead. A long-latency chain, or a cache miss, which is class 06, fills it, and then the front end stalls.
+
+The reservation station holds micro-ops waiting for operands. When it is full, rename stalls even if the reorder buffer still has room.
+
+The key idea: out-of-order execution hides latency only if there is independent work within the window. Your loop decides whether there is.
+
+The course machine: Coffee Lake, of the Skylake family.
+
+The Intel Core i7-9750H is a ninth-generation Core, which is Coffee Lake. Fog describes it in his Skylake chapter. Five facts, from Fog's The microarchitecture of Intel, AMD and VIA CPUs, the version on disk dated 2023-05-26, chapter 11, table 11.1.
+
+One. It is designed for a throughput of 4 instructions, counted as fused micro-ops, per clock.
+
+Two. The reorder buffer has 224 entries, and the reservation station has 97.
+
+Three. There are 8 execution ports. Floating-point add, multiply and fused multiply-add all run on ports 0 and 1.
+
+Four. There are two load ports, ports 2 and 3, and one store port, port 4. So the core can do 2 reads and 1 write per clock.
+
+Five. The branch misprediction penalty is measured at 16 to 20 clock cycles. That is class 05.
+
+The frame also draws the ports, simplified from Fog's table 11.1, as eight columns. Port 0: an integer ALU and floating-point multiply and add. Port 1: the same, an ALU and floating-point multiply and add. Port 5: an ALU and vector work. Port 6: an ALU and branches. Port 2: load. Port 3: load. Port 4: store. Port 7: store address.
+
+The consequence: there are two floating-point multiply and add units, so C equals 2 for floating-point multiply and also for floating-point add on this core. CS APP's Haswell had C equal to 1 for floating-point add. The latencies are measured later, in part ten.
+
+Checklist for part five. You should be able to walk an instruction through the out-of-order core: front end, rename, scheduler, execution ports, retirement. You should be able to explain, with the four-instruction illustration, why renaming removes a write-after-write dependence but never a true one, and why reusing a register as an accumulator is a true dependence. You should be able to say what the reorder buffer and the reservation station do, and what happens when each fills. And you should be able to quote the course machine's numbers from Fog: 4 fused micro-ops per clock, a 224-entry reorder buffer, a 97-entry reservation station, floating-point multiply and add on ports 0 and 1, two load ports and one store port, and a branch misprediction penalty of 16 to 20 cycles.
+
+Part six. The two bounds.
+
+This part covers five frames: the latency bound, the throughput bound, the theorem on how many accumulators, the data flow of one accumulator against two, and how to get from a listing to its data-flow graph.
+
+Proposition: the latency bound, from CS APP section 5.7.2.
+
+If each iteration of a loop extends a chain of true dependences by m operations of latency L per element, then C P E is greater than or equal to m times L.
+
+The proof, in three steps.
+
+Step one. The chain over n elements has n times m operations, and each of them cannot start before its predecessor's result is ready.
+
+Step two. So the last one finishes no earlier than n m L cycles after the first one starts: T of n is at least n m L.
+
+Step three. Dividing by n, C P E is at least m L. And this holds whatever the number of units, the reorder-buffer size or the clock. End of proof.
+
+The example: acc times-equals d of i has m equal to one multiply per element on the chain, so C P E is at least the multiply latency.
+
+Only changing the chain, not the hardware, moves this bound.
+
+Proposition: the throughput bound, also from CS APP section 5.7.2.
+
+Suppose each element needs u r operations of a kind r, and C r units can each start one such operation once per issue time I r. Then C P E is greater than or equal to the maximum, over all resources r, of u r times I r divided by C r.
+
+The proof. In T cycles, resource r can start at most C r times T divided by I r operations. It must start n times u r of them. So T is at least n u r I r over C r, for every resource r. Divide by n and take the largest. End of proof.
+
+The resources that count are three.
+
+The functional units: the floating-point multipliers and adders.
+
+The load ports. With 2 load units and 1 load per element, C P E is at least 0.5. Two loads per element, as in an inner product, give at least 1.
+
+The front end: about 4 fused micro-ops per cycle on this core. Loop overhead counts here.
+
+Theorem: how many accumulators.
+
+The claim. Split a reduction with an associative operation of latency L, capacity C and issue time 1 into k independent accumulators. Then C P E is at least the maximum of L over k and 1 over C. And the throughput bound is reached once k is at least L times C.
+
+The derivation, in three steps.
+
+Step one. Each accumulator carries a chain over n over k elements. By the latency bound, T is at least n over k times L, so C P E is at least L over k.
+
+Step two. The units still have to do n operations, so C P E is at least 1 over C.
+
+Step three. L over k is less than or equal to 1 over C exactly when k is at least L times C. This is Little's law: the operations in flight equal the throughput times the latency, which is C times L.
+
+The numbers for CS APP's Haswell, from CS APP section 5.9.1. Floating-point add, with L equal to 3 and C equal to 1, needs k at least 3. Floating-point multiply, with L equal to 5 and C equal to 2, needs k at least 10.
+
+There is an upper limit: registers. There are 16 xmm registers without AVX-512.
+
+Data flow: one accumulator against two.
+
+The frame draws two data-flow graphs side by side. Walk them.
+
+On the left, one accumulator. Four loads sit in a row along the top, one per element. Each load feeds a multiply below it. And the four multiplies are joined to each other, left to right, by thick arrows: each multiply needs the result of the previous one. That is n multiplies in sequence, so C P E is at least L.
+
+On the right, two accumulators. Again four loads. The first and third loads feed multiplies on one chain; the second and fourth feed multiplies on a second chain, drawn lower. Thick arrows join the first chain's multiplies to each other, and the second chain's multiplies to each other, but the two chains never touch. Two chains of n over 2 each, so C P E is at least L over 2.
+
+Two points. The loads depend only on the index, so they run ahead. The operations through the accumulator form the chain.
+
+And the loop runs at the speed of its longest dependency chain, not at the count of its instructions.
+
+From a listing to its data-flow graph, following CS APP section 5.7.3.
+
+The frame shows the Tier1 loop of combine4, observed on dot NET 10.0.1, Windows x64, Intel Core i7-9750H, with the JIT disassembly switch, Tier1 code. The loop has four instructions, in this order: a multiply of the accumulator register xmm0 by an element loaded straight from memory, through the pointer in register rcx; an add of 8 to that pointer, to step to the next double; a decrement of the counter in register eax; and a conditional jump back to the top while the counter is not zero.
+
+The recipe has three steps.
+
+Step one. Split each instruction into operations: load, multiply, add, decrement, and jump.
+
+Step two. Classify the registers: loop-carried, meaning read and then rewritten every iteration, which are xmm0, rcx and eax; or temporary.
+
+Step three. Keep only the paths that go from a carried register to a carried register.
+
+The graph on the right of the frame has the three carried registers along the top and again along the bottom. From rcx, one arrow goes to the load and one to the add; the add writes the new rcx. The load feeds the multiply. From xmm0, a thick arrow goes into the multiply, and a thick arrow from the multiply to the new xmm0. From eax, an arrow goes to the decrement, which writes the new eax.
+
+The critical path is xmm0, through the multiply, back to xmm0: one multiply per element. The rcx and eax chains are one-cycle integer operations, so they are far shorter.
+
+Checklist for part six. You should be able to state and prove the latency bound, C P E at least m times L, and the throughput bound, C P E at least the maximum of u r I r over C r. You should be able to name the three resources that count: functional units, load ports and the front end. You should be able to derive the accumulator theorem, C P E at least the maximum of L over k and 1 over C, with the throughput bound reached once k is at least L C, and link it to Little's law. You should be able to give CS APP's Haswell answers, 3 accumulators for floating-point add and 10 for floating-point multiply. And you should be able to turn a four-instruction loop into its data-flow graph and name the critical path.

@@ -1,0 +1,115 @@
+Class 11, Multicore, coherence, and the dot net memory model, part 2 of 5: false sharing, padding, and atomics. A narrated script for listening, one track of the full class narration.
+
+A word on vocabulary before we start. MESI names four cache-line states: Modified, Exclusive, Shared and Invalid, said by their full names. Sequential consistency is S C. Total store order is T S O. A read for ownership is an R F O. Simultaneous multithreading, which Intel calls hyper-threading, is S M T. The litmus test where each thread stores one variable and loads the other is the store-buffering test, S B. The test where one thread publishes data and then a flag is the message-passing test, M P. Interlocked, Volatile and Lock are dot net class names, said as words. The book Computer Architecture by Hennessy and Patterson, sixth edition, is H and P; Computer Systems, A Programmer's Perspective, is CS APP.
+
+Part four. False sharing, and the padded long layout.
+
+False sharing: different variables, same line.
+
+The picture: a long array of slots with s 0, s 1, s 2 and s 3 side by side in one line, written by threads T 0 to T 3.
+
+The code: a long array with one slot per thread; in a hot loop, worker t increments its own slot. There is no data race, and yet it is slow.
+
+Each thread writes only its own slot, so the updates are logically independent. But the hardware tracks ownership per line, so every increment invalidates the other cores' copies. The result is the MESI ping-pong, with no shared variable in the source.
+
+It is common in per-thread counters, in arrays of small structs written by different threads, and in adjacent fields of one object, such as a queue's head and tail.
+
+Proposition two. False sharing costs a coherence miss per write.
+
+The statement. Let threads A and B, on different cores, alternately write variables a and b, different, that lie in the same line L. Then, under MESI, every write after the first is a coherence miss on L.
+
+The proof. Step one: after A writes a, A holds L in Modified and B holds it Invalid, by proposition one. Step two: B's write to b needs L in Modified, so B misses and sends a read for ownership; A supplies L and goes to Invalid. Step three: now A holds Invalid, and its next write to a is again a miss: step two with the roles exchanged. Step four: by induction every write is a miss. The "independent" updates are serialised on the transfers of L.
+
+If a and b are in different lines, A and B keep their lines in Modified, and every write is a level-one hit. Only the placement changed.
+
+The fix: give each hot value its own line.
+
+The course's padded slot, used in classes 07, 11 and 12, is a struct called PaddedLong with explicit layout and a size of 128 bytes, whose single long field Value sits at field offset 64. An array of them holds one per thread, and worker t increments its own slot's Value.
+
+Why size 128: two values in an array are 128 bytes apart, so they are never in one line, and never in one aligned 128-byte pair, which matters because of the adjacent-line prefetcher and the 128-byte lines of some Arm64 cores, as the rules file explains.
+
+Why offset 64: there are 64 bytes of padding before the value and 56 after it, all inside the struct.
+
+Better still: do not share. Accumulate in a local and merge once, which is variant d.
+
+A disagreement with the rules file, stated once. The rules files for units 11 and 12, and the check programs of lists L11 and L12, put the value at field offset 0. The deck uses offset 64, and the next frames show why. This narration follows the deck.
+
+Proposition three. Offset 64 isolates the value wherever the struct lands.
+
+The statement. Let PaddedLong, of size 128 with the value at offset 64, start at any 8-aligned address s, and let v be s plus 64. Then the 64-byte line containing the value holds no byte outside the range from s up to s plus 128.
+
+The proof, in four steps.
+
+Step one. v is 8-aligned, so the 8-byte value lies in one line, from l to l plus 64, where l is a multiple of 64 and l is at most v and below l plus 64.
+
+Step two. Since v minus l is a multiple of 8 below 64, l lies between v minus 56 and v.
+
+Step three. So the line lies inside the range from v minus 56 up to v plus 64, which is from s plus 8 up to s plus 128, inside the struct.
+
+Step four. Every byte of that line other than the value is the struct's own padding, which nobody writes or reads.
+
+With offset 0, the same argument gives the range from s minus 56 up to s plus 64: up to 56 bytes before the struct can share the value's line.
+
+What lies before the struct? Measured on dot net 10.
+
+The slide draws two layouts of two consecutive slots against 64-byte boundaries: with offset 0, the values V 0 and V 1 sit at the start of each 128-byte slot; with offset 64, in the middle.
+
+An Unsafe probe measured the distance from the array's length field to slot 0's value: 8 bytes with offset 0, against 72 bytes with offset 64. The stride is 128 in both.
+
+In that run, the offset-0 values sat at an address congruent to 48 modulo 64, so slot 0's line also held the array's method table pointer and its length.
+
+In a class, as in the single-producer single-consumer ring of class 12, the distance from the mask field to the head value: 8 bytes with offset 0, against 72 bytes with offset 64. The probe used Unsafe ByteOffset on dot net 10.0.1, x64.
+
+Does it matter? The JIT re-reads the length every iteration.
+
+The test: an array of the offset-0 struct, one per thread, and each thread, inside a lambda, increments its own slot's Value 50 million times.
+
+In the lambda, the array is a field of the closure object. The loop reloads it, and the bounds check reads the length on every iteration. So every thread reads the line that holds the length, and with offset 0, thread 0 writes that line on every iteration.
+
+The JIT listing of the loop, for the offset-0 variant: load the array reference from the closure; compare the index with the array's length, read from offset 8 of the array; jump to the throw block if out of range; compute the slot's address; increment the 64-bit value in memory; decrement the loop counter; loop.
+
+Measured with four threads, three rounds: offset 0, 284, 353 and 361 milliseconds; offset 64, 111, 135 and 131 milliseconds. The same with six threads: medians of 382 against 140. The only change is the field offset.
+
+What the base class library does, read by reflection on this machine.
+
+Four types, in dot net 10.0.1 for x64. PaddedHeadAndTail, used by ConcurrentQueue segments, in CoreLib: size 192, with Head at offset 64 and Tail at offset 128. The thread pool's CacheLineSeparated, in CoreLib: size 384, first field at offset 64. Internal PaddingFor32 in CoreLib: size 60. Internal PaddingFor32 in System Threading Channels: size 124.
+
+The runtime's own padded types put a padding line before the first hot field: the offset-64 pattern, not offset 0. CoreLib on x64 pads to 64-byte lines, since 60 is 64 minus 4; Channels pads to 128, since 124 is 128 minus 4. So "the base class library always uses 128" is not what this build shows.
+
+Our choice, size 128 with the value at 64, covers 64-byte lines wherever the struct is placed, and 128-byte pairs between array elements.
+
+Padding: decisions and limits.
+
+For an array of per-thread slots, use a PaddedLong array, 128 bytes with offset 64: every slot, including slot 0, is isolated.
+
+For two hot fields in one class, such as head and tail, use two PaddedLong fields: each value is alone in its 64-byte line, by proposition three.
+
+For pair isolation of fields, against adjacent-line prefetch, you need 128 bytes before and after, for example a size of 256 with the field at offset 128. Measure before paying for it.
+
+The cost is memory and cache footprint: pad the few hot, write-shared values, never whole data arrays.
+
+Cheaper than padding: privatise. A local in a register has no line at all.
+
+And padding is not a fix for true sharing: one counter written by all threads stays one line, however padded.
+
+Checklist for part four. You should be able to explain false sharing and prove that every write becomes a coherence miss. You should be able to describe PaddedLong and justify both 128 and 64. You should be able to prove the isolation claim for offset 64 and say how much offset 0 exposes. You should be able to quote the 8 against 72 bytes and the offset-0 against offset-64 timings. You should be able to say what the base class library does, and when to pad, privatise, or neither.
+
+Part five. Atomics, and what they cost.
+
+Atomics in machine code.
+
+Two routines. SharedInc takes a reference to a total and a count, and in a loop calls Interlocked Increment on the total count times. Local takes the same, increments a local variable count times, and then calls Interlocked Add once to add the local to the total.
+
+The JIT output for SharedInc's loop: a lock-prefixed increment of the 64-bit value in memory; decrement the counter; loop. For Local: the loop increments a register, decrements the counter, and loops; then, after the loop, one lock-prefixed add of the register into memory.
+
+Interlocked Increment is one lock-prefixed increment: an atomic read-modify-write and a full fence, which drains the store buffer. The local version keeps the counter in a register and issues one locked add at the end.
+
+Proposition four. A shared atomic counter does not scale.
+
+The statement. If T threads each perform N atomic increments on one line, the increments are totally ordered and at most one is in progress at a time; the wall time is at least T times N times c transfer, when consecutive increments come from different cores.
+
+The proof. Step one: a lock-prefixed read-modify-write needs the line in Modified for its whole duration, by proposition one. Step two: only one cache holds Modified at a time, so the read-modify-writes on the line execute one after another. Step three: if the next one is on another core, the line must move first, which costs c transfer. Step four: the total time grows with T times N, while per-thread work is constant, so the efficiency T 1 over T T falls like one over T.
+
+Measured: variant a took 6173 milliseconds with four threads and 8988 with six, medians, while c and d stayed flat. Padding cannot help: there is one variable.
+
+Checklist for part five. You should be able to say what Interlocked Increment compiles to and what the lock prefix implies. You should be able to prove that a shared atomic counter serialises, and quote the 6173 and 8988 milliseconds.

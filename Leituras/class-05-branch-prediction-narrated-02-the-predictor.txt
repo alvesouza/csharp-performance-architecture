@@ -1,0 +1,193 @@
+Class 05, Branch Prediction and Control Flow. Part 2 of 5: the predictor, layer by layer.
+
+Part five. The predictor, layer by layer.
+
+This part covers thirteen frames. Layer zero, static prediction. Layer one, the one-bit predictor and its loop problem. Layer two, the two-bit saturating counter. Proposition 2, one miss per pass for a loop branch. Where a two-bit counter fails: alternating outcomes. Layer three, the two-level adaptive predictor with local history. Fog's rule for two-level predictors. Layer four, correlation between branches. The m comma n predictors and gshare. Modern predictors: tournaments, tagged tables and perceptrons. Proposition 3, no predictor beats random data. Layer five, targets: the branch target buffer, the indirect predictor and the return stack. And indirect branches in C sharp.
+
+Layer zero: static prediction.
+
+A static predictor has no history. It applies a fixed rule per branch. For example, predict not taken. Or, backward taken, forward not taken, because loops jump backward.
+
+How good can predict not taken be? Stallings, Computer Organization and Architecture, eighth edition, Table 12.5, with data from a 1984 study the book cites as MACD84, says that roughly three branches in four go to their target. The deck works this out later, as worked example 6.
+
+So a static predict-not-taken rule is wrong most of the time. And even a correct taken guess needs the target early, which is the job of the branch target buffer, layer five.
+
+The key idea of the frame: dynamic predictors learn per branch, from the branch's own past, and from other branches' past.
+
+Layer one: the one-bit predictor and its loop problem.
+
+One bit per branch: predict whatever the branch did last time.
+
+Take a loop branch that is taken 9 times and then not taken, at the loop exit, and the whole thing repeated. The frame shows eleven executions in a table with three rows: the outcome, the prediction, and whether it was a miss. Walk it.
+
+Executions one to nine: the outcome is taken, the bit says taken, the prediction is right every time.
+
+Execution ten, the exit: the outcome is not taken, but the bit still says taken. That is a miss, and the bit flips to not taken.
+
+Execution eleven, the first iteration of the next pass: the outcome is taken, but the bit now says not taken. That is a second miss, and the bit flips back to taken.
+
+So the one-bit predictor misses twice per pass: once at the exit, and again at the first iteration of the next pass, because the bit flipped to not taken.
+
+Simulated over 100 passes, it makes 199 misses. Not 200, because the first pass has only one: there is no previous exit to flip the bit before it. The simulation script is called numbers.py.
+
+Layer two: the two-bit saturating counter.
+
+The frame draws a state machine with four states in a row, numbered 0 to 3. State 0 is strongly not taken. State 1 is weakly not taken. State 2 is weakly taken. State 3 is strongly taken.
+
+The transitions. A taken outcome moves one state to the right: from 0 to 1, from 1 to 2, from 2 to 3. A not-taken outcome moves one state to the left: from 3 to 2, from 2 to 1, from 1 to 0. At the ends it saturates: a not-taken outcome in state 0 stays in state 0, and a taken outcome in state 3 stays in state 3.
+
+The prediction: predict taken in states 2 and 3, predict not taken in states 0 and 1.
+
+The consequence: starting from a strong state, the branch must deviate twice before the prediction changes. One surprise only weakens the belief. That is in Fog, section 3.1, and in Hennessy and Patterson, appendix C, section C.2.
+
+A table of these counters, indexed by bits of the branch address, is what Hennessy and Patterson section 3.3 call the zero comma two predictor.
+
+Proposition 2: one miss per pass for a loop branch.
+
+The claim. A two-bit counter in state 3 that sees the pattern taken L minus one times, then not taken, repeatedly, mispredicts exactly once per pass. Its miss rate is one over L.
+
+The proof, in four steps.
+
+Step one. In state 3, each taken outcome is predicted correctly, and the state stays at 3, by saturation.
+
+Step two. The not-taken outcome at the exit is predicted taken. That is one miss. The state drops to 2.
+
+Step three. State 2 still predicts taken, so the first taken outcome of the next pass is predicted correctly, and the state returns to 3.
+
+Step four. We are back in the situation of step one. So the pass costs exactly one miss. That ends the proof.
+
+The simulation in numbers.py: 100 passes of taken nine times then not taken gives 100 misses, against 199 for the one-bit predictor.
+
+Real cores go further. Fog, section 3.8, reports that loops are predicted perfectly up to a count of about 32 on the Haswell to Lake cores.
+
+Where a two-bit counter fails: alternating outcomes.
+
+Take a branch that is taken every second time: taken, not taken, taken, not taken, and so on. This example is from Fog, section 3.1. The counter alternates between two neighbouring states, and the prediction never follows the pattern.
+
+The frame shows a table with four rows, one per start state, giving the misses in 100 executions and the miss rate. The sequence starts with taken. Walk each start state.
+
+Start in state 0, strongly not taken. It predicts not taken; the outcome is taken: a miss, and the state moves to 1. State 1 predicts not taken; the outcome is not taken: correct, and the state moves back to 0. So it misses every taken outcome and gets every not-taken one: 50 misses in 100, a miss rate of 50 per cent.
+
+Start in state 1, weakly not taken. It predicts not taken; the outcome is taken: a miss, and the state moves to 2. State 2 predicts taken; the outcome is not taken: a miss, and the state moves back to 1. Every single prediction is wrong: 100 misses in 100, a miss rate of 100 per cent.
+
+Start in state 2, weakly taken. It predicts taken; the outcome is taken: correct, and the state moves to 3. State 3 predicts taken; the outcome is not taken: a miss, and the state moves to 2. So 50 misses, 50 per cent.
+
+Start in state 3, strongly taken. Taken is correct and the state stays 3. Not taken is a miss and the state drops to 2. State 2 then predicts the next taken correctly and returns to 3. Again 50 misses, 50 per cent.
+
+These were simulated in numbers.py. The lesson: a perfectly regular pattern, and a per-branch counter is no better than a coin, or worse. The fix is to remember history.
+
+Layer three: the two-level adaptive predictor, with local history.
+
+The frame draws three pieces. On the left, a branch history register: n bits holding the last n outcomes of this branch. The example shows the history zero, one, one, zero. In the middle, a pattern history table: two to the n two-bit counters, one per possible history, from all zeros to all ones. The history register selects one of them; in the picture the entry for zero one one zero is highlighted. On the right, the selected counter's state gives the prediction, taken or not taken. A dashed arrow loops back: the real outcome shifts into the history, and the selected counter is updated.
+
+So the order of operations for one prediction is: read this branch's last n outcomes, use them as an index into the table of counters, read the counter's prediction, and when the branch resolves, update that counter and shift the outcome into the history.
+
+This is Yeh and Patt's two-level adaptive predictor, as described in Fog section 3.1, figure 3.2: the last n outcomes of this branch select one of two to the n saturating counters.
+
+For the alternating pattern, write taken as one and not taken as zero. With two bits of history, the history zero one, meaning the last outcome was taken, is always followed by a zero. The history one zero is always followed by a one. Each counter sees only one answer, so each counter learns one answer, and after warm-up the alternating branch is predicted perfectly.
+
+Fog's rule for two-level predictors. This is a proposition from Fog, section 3.1.
+
+The claim has two halves. First: with an n-bit history, any repetitive pattern with a period of at most n plus one is predicted perfectly, after a warm-up of at most three periods. Second: a pattern whose period p lies above n plus one and at most two to the n is predicted perfectly if and only if all p of its n-bit subsequences are different.
+
+The reason is the one we just saw: each history must always be followed by the same outcome, so that its counter can settle.
+
+The frame shows a table with five rows: the history length n, the repeated pattern, whether its n-bit windows are distinct, and the steady-state misses in simulation. Walk it.
+
+Row one. n equals 2, the pattern taken, not taken, of period 2. The windows are distinct. Zero misses.
+
+Row two. n equals 2, the pattern zero zero one one, of period 4. The windows are zero zero, zero one, one one, and one zero: all four distinct. Zero misses, even though the period is above n plus one.
+
+Row three. n equals 2, the pattern zero zero zero one, of period 4. The windows are not distinct: the history zero zero occurs twice, once followed by a zero and once followed by a one. In simulation, 47 misses in 188 steady-state executions, which is one miss per period.
+
+Row four. n equals 4, the pattern four zeros then two ones, zero zero zero zero one one, of period 6. The windows are distinct. Zero misses.
+
+Row five. n equals 4, the pattern zero zero zero zero zero one, five zeros and a one, of period 6. The windows are not distinct: the history of four zeros appears twice, once followed by a zero and once by a one. More than zero misses.
+
+All simulated in numbers.py, with 50 repetitions, counted after three warm-up periods.
+
+Layer four: correlation between branches.
+
+The frame shows three lines of C, from Hennessy and Patterson sixth edition, section 3.3, taken from the eqntott benchmark. As an order of operations: branch b1 tests whether aa equals 2, and if so sets aa to zero. Branch b2 tests whether bb equals 2, and if so sets bb to zero. Branch b3 tests whether aa differs from bb, and if so runs some code.
+
+Three points.
+
+If neither b1 nor b2 skipped its assignment, both variables are now zero, so b3's outcome is fixed: they are equal.
+
+A per-branch counter for b3 can never see that. The information is in other branches' outcomes.
+
+Correlating, or two-level, predictors use the global history of the last m branches, whichever branches they were.
+
+In C sharp: a test that x is not null and x dot Count is greater than zero creates two branches whose outcomes are correlated. So do range checks that follow a length test. Global history captures such pairs for free.
+
+The m comma n predictors and gshare.
+
+An m comma n predictor, in Hennessy and Patterson section 3.3, uses the last m outcomes to choose among two to the m n-bit counters in each entry, and the entry is selected by the branch address.
+
+Its size in bits is two to the m, times n, times the number of entries selected by the address.
+
+A plain two-bit table is the zero comma two predictor.
+
+gshare, due to McFarling, forms the index as the branch address exclusive-or the global history.
+
+The frame's picture of gshare: the branch address bits and the global history both feed an exclusive-or. The result indexes a table of two-bit counters. The selected counter gives the prediction.
+
+Hennessy and Patterson report that correlating predictors often beat a two-bit table with the same number of state bits, and even one with unlimited entries. That is their figure 3.3. The deck works out the bit budget later, as worked example 5.
+
+Modern predictors: tournaments, tagged tables, perceptrons. Five kinds.
+
+A tournament predictor, Hennessy and Patterson section 3.3: a local predictor and a global predictor, plus a selector that learns which one to trust for each branch.
+
+A tagged hybrid, also Hennessy and Patterson section 3.3, in the style called TAGE: several tables indexed by histories of different lengths. The longest matching history wins.
+
+Intel's Haswell to Lake cores, Fog section 3.8: undocumented. Reverse engineering shows several tables of local and global histories, a history of at least 29 branches, and very long repetitive patterns predicted.
+
+AMD Zen, Fog section 3.13 and the rules file: perceptron-based prediction. The rules file also quotes Fog's penalties for AMD: about 18 cycles on Zen 1 to 3, and 15 to 18 on Zen 4. Use the subsection for your core.
+
+Loop counters, Fog section 3.1: hardware that counts the period of a loop and predicts the exit.
+
+The key idea: modern predictors learn almost any pattern. What none of them can learn is randomness.
+
+Proposition 3: no predictor beats random data.
+
+The claim. If the outcomes are independent, each taken with probability q, then every predictor has a miss rate of at least the minimum of q and one minus q.
+
+The proof. The prediction for execution k depends only on the past. By independence, it is therefore independent of outcome k. Let pi be the probability that the predictor predicts taken. A miss happens when it predicts taken and the branch is not taken, or predicts not taken and the branch is taken. So the probability of a miss equals pi times one minus q, plus one minus pi, times q. That is a weighted average of one minus q and q, with weights pi and one minus pi. A weighted average is never below the smaller of the two values. So the miss probability is at least the minimum of q and one minus q. That ends the proof.
+
+Fog's measured fractions, from his Table 3.1, as taken fraction against mispredicted fraction. Four rows.
+
+Taken 0.01, not taken 0.99: mispredicted 0.0101.
+
+Taken 0.10, not taken 0.90: mispredicted 0.110.
+
+Taken 0.30, not taken 0.70: mispredicted 0.362.
+
+Taken 0.50, not taken 0.50: mispredicted 0.500.
+
+Each is slightly above the bound. The predictor keeps looking for patterns that are not there. The deck's own plain two-bit simulation at q equal to 0.1 gives 0.110, from numbers.py.
+
+Layer five: targets. The branch target buffer, the indirect predictor, and the return stack.
+
+The frame's picture: the fetch address, the program counter, is looked up in a branch target buffer, a table whose entries pair a branch address with a target. On a match, the next fetch address is the stored target.
+
+Three structures.
+
+The branch target buffer, B T B, predicts where a taken branch goes. It is looked up with the fetch address before the instruction is even decoded. Hennessy and Patterson section 3.9.
+
+The indirect predictor keeps several targets per branch, and chooses among them with history. Fog section 3.1.
+
+The return stack buffer: a call pushes its return address, and a ret pops it. It has 16 entries on Haswell to Skylake, according to Fog section 3.8. Deeper call chains overflow it.
+
+Indirect branches in C sharp. Four sources.
+
+Virtual and interface calls: a call through a memory location at an offset in the method table, or through a dispatch stub.
+
+Delegates and lambdas: an indirect call to whatever the delegate points to.
+
+A dense switch: a jump table, ending in a jump through a register. A real listing comes in part seven.
+
+With Dynamic PGO, profile-guided optimisation, the JIT may guess the common target and emit a type check plus a direct, even inlined, call. That is called guarded devirtualization. The guard is a conditional branch, and it is predictable only if one type dominates.
+
+The pitfall on this frame: a loop over an array of IShape, an interface, with randomly mixed concrete types makes the call target random. You get indirect mispredictions, and a PGO guard that fails often. Keep one array per concrete type, which is the topic of class 07. The rules file adds the general form: hiding a branch inside a lambda or a virtual call does not remove it; the indirect call has its own target-prediction cost.
+
+Checklist for part five. You should be able to say why static predict-not-taken is wrong most of the time. You should be able to trace the one-bit predictor on a loop, two misses per pass and 199 in 100 passes, and the two-bit counter, one miss per pass and 100 in 100 passes, and prove Proposition 2. You should be able to trace the two-bit counter on alternating outcomes from each of the four start states, and explain why state 1 gives 100 per cent misses. You should be able to explain the two-level predictor and apply Fog's rule, including the zero zero zero one case with 47 misses in 188. You should be able to explain correlation with the eqntott branches, the m comma n size formula, and gshare. You should be able to name the modern predictor families. You should be able to prove Proposition 3 and quote Fog's Table 3.1. And you should be able to explain the branch target buffer, the indirect predictor, the return stack buffer and its 16 entries, and guarded devirtualization.

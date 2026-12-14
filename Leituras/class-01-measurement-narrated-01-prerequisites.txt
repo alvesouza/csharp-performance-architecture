@@ -1,0 +1,111 @@
+Class 01, Measurement and the Performance Model. Part 1 of 6: the opening and part zero, what you need first.
+
+Class 01. Measurement and the Performance Model. A narrated listening version.
+
+High-Performance C sharp through Computer Architecture. A self-study course.
+
+How to listen.
+
+This is the deep listening version of class 01, one of the three foundation classes of the course. It is built from the rebuilt class 01 slide deck, all eighty-five frames of it, from the unit rules file for measurement, and from exercise list L01. It carries everything the deck says, re-voiced for the ear, and then it goes further than the deck: it rebuilds the background you need before the class starts, it adds small worked examples from first principles after every key definition and result, and it stops after each result to discuss why each assumption is there, what breaks without it, what people usually get wrong, and where the result comes back later in the course. Where the deck and the rules file disagree, the narration follows the deck and mentions the rules-file variant once.
+
+How the extra material is marked. Every example that comes from a book or from list L01 is said with its source. Every example that was built for this narration is announced as "an illustration, not from the book", and its numbers are made up to be easy to follow, not measured. Every measured number comes from the deck and is said together with the machine and the runtime it was measured on.
+
+The structure. Part zero comes first and is new: what you need before the class starts. Then the eleven teaching parts of the deck, in the deck's order. Part one places the class in the course. Part two is the motivation. Part three is the formal setup. Part four is the core theory, with five propositions and their proofs. Part five is the mechanism, how dot NET turns one method into three machine programs, read from real compiler output. Part six is noise. Part seven is the empirical side: BenchmarkDotNet, statistics, hardware counters and profiling. Part eight is seven worked examples. Part nine is pitfalls and misconceptions. Part ten is four in-class exercises. Part eleven is the wrap-up: the lab, the readings, the summary and the next class. After most teaching parts comes a section called "Going deeper", with the extra examples, the discussion and a few think-aloud checks: questions, a pause, then the answer with its reasoning. After part eleven comes a section that states the five foundations of this class's models explicitly.
+
+Then come seven support parts, which are where listening beats reading: a pitfall review, a spoken formula sheet, the implementation routines, the reading route and exercises, a self-test, a glossary, and the whole topic in five lines.
+
+The file is long, about three and a half hours at normal speed, so it is also available as six separate tracks. Track one holds the opening and part zero, the prerequisites. Track two holds parts one to three, the motivation and the formal setup. Track three holds part four, the core theory. Track four holds parts five to seven, the mechanism, noise and the tools. Track five holds parts eight to eleven, the worked examples, pitfalls, exercises, wrap-up and the five foundations. Track six holds the support parts.
+
+Three conventions. First, every formula is spoken in words, the way you would dictate it to someone writing on a board, and then its meaning is said. Second, no code is ever read aloud. C sharp, assembly listings, benchmark attributes and command lines are described as the order of operations they perform: what goes in, what happens in sequence, and the one trap. Third, every table is walked as a spoken enumeration.
+
+One scope rule governs the whole course, and you will hear it again and again because it is the point of this class: every performance claim is a ratio against a baseline, measured in the same run, on a CPU you name. Absolute nanoseconds from someone else's machine are not evidence.
+
+When this narration quotes a measured number, it names the machine and the runtime with it. The course's reference machine is the Intel Core i7-9750H, a Coffee Lake laptop part, running dot NET 10. Numbers that come from a textbook, or that were invented for an exercise, are said to come from there, not from that machine.
+
+Part zero. What you need first.
+
+This part is not in the deck. The deck assumes that you already know a handful of things: what a processor instruction is, what a clock cycle is, how the units of time and size are named, what a compiler and a just-in-time compiler do, what a cache is in one sentence, and a few facts from statistics. This part rebuilds each of them in words, with small numbers, so that nothing in the class arrives unannounced. If you know all of it, skip to part one. If any of it is shaky, this is the place to fix it, because every later class leans on it.
+
+Zero point one. What a program is to the processor.
+
+The processor does not run C sharp. It runs machine instructions: small, fixed operations such as load a value from memory into a register, add two registers, compare two values, jump to another instruction if the comparison said so, store a register back to memory. A register is a tiny, very fast storage slot inside the core; an x86-64 core has sixteen general-purpose integer registers with names like eax, edx and rcx. Memory is the large, slow store outside the core.
+
+One line of C sharp becomes several instructions. The line that adds an array element into a sum becomes, at the very least, a load of the element and an add, and usually also a check that the index is inside the array. You will see exactly this in part five, where one loop body is four instructions in its best version and twenty-three in its worst.
+
+The count that matters is the dynamic instruction count: how many instructions actually execute when the program runs, not how many are written down. A loop of four instructions that runs one million times executes four million instructions. That is the quantity the deck calls IC, the instruction count.
+
+Zero point two. The clock, and the units of time.
+
+The core moves forward in steps called clock cycles. The clock frequency says how many cycles happen per second, and it is measured in gigahertz. One gigahertz is one billion cycles per second, ten to the ninth.
+
+The cycle time is one divided by the frequency. At one gigahertz, a cycle lasts one nanosecond, one billionth of a second. At 4 gigahertz, a cycle lasts one quarter of a nanosecond, 0.25 nanoseconds. At 2.6 gigahertz, the base clock of the course's reference machine, a cycle lasts about 0.385 nanoseconds.
+
+The ladder of time units, each a thousand times the next: a second, a millisecond, a microsecond, a nanosecond. BenchmarkDotNet prints all of them, abbreviated, and switches between them depending on the size of the result, so always read the unit before you compare two numbers.
+
+A worked illustration, not from the book. A loop costs 1000 cycles. At 2.6 gigahertz that is 1000 times 0.385 nanoseconds, about 385 nanoseconds. At 3.0 gigahertz it is 1000 divided by 3, about 333 nanoseconds. The work, a thousand cycles, did not change; only the time did. Keep this example: part four turns it into the reason this course prefers cycles and ratios to raw nanoseconds.
+
+Zero point three. The units of size.
+
+A byte is eight bits. An int in C sharp is four bytes; a long or a double is eight bytes. An array of one million ints therefore holds four million bytes of data, plus a small header.
+
+Memory and cache sizes are powers of two. A kibibyte is two to the tenth bytes, 1024 bytes. A mebibyte is two to the twentieth, 1,048,576 bytes. The deck and the lab sweep array sizes in powers of two for this reason. The decimal kilobyte, a thousand bytes, is close but not equal; when a cache is said to be 32 kilobytes, it means 32 times 1024, which is 32,768 bytes. The number 1,048,576 that appears in the first benchmark of part seven is exactly two to the twentieth.
+
+Zero point four. Compiler, intermediate language, and just-in-time compiler.
+
+The C sharp compiler does not produce machine code. It produces IL, the intermediate language: a compact, processor-independent instruction set for an imaginary stack machine. That IL is stored in the assembly, the dll file.
+
+When the program runs, the dot NET runtime turns IL into real machine instructions for the processor it is running on. The component that does this is the just-in-time compiler, the JIT. In dot NET the JIT is called RyuJIT. It compiles a method the first time the method is called, not before.
+
+Because the JIT compiles at run time, it can compile the same method more than once: first quickly and badly, so the program starts fast; later slowly and well, for the methods that turn out to be hot. This is tiered compilation, and it is the reason part two can say that one C sharp method became three machine programs inside one process. A C or C plus plus compiler, by contrast, compiles once, ahead of time, and the program runs that one version forever.
+
+Zero point five. Memory is slower than the core, and caches hide it.
+
+A load that has to go all the way to main memory costs on the order of 200 cycles, as CS APP section 6.4.7 puts it, and class 06 measured about 164 nanoseconds per dependent load for a 64-megabyte working set on the course's i7-9750H under dot NET 10. An add takes one cycle, a fraction of a nanosecond. If every load went to main memory, the core would spend almost all its time waiting.
+
+So the processor keeps copies of recently used memory in caches: small, fast memories close to the core, in levels. The level-one cache is the smallest and fastest, the level-two cache is larger and slower, the level-three cache is larger still and is shared by the cores, and main memory is the biggest and slowest. A load that finds its data in a cache is a hit; a load that does not is a miss, and it waits for the next level.
+
+You need only one consequence today: the time per element of a loop depends on how big the data is, because data that fits in level one is served faster than data that only fits in main memory. Worked example 7 in part eight, and the lab, measure exactly that, as steps in a plot called cache knees. Class 06 is the full treatment.
+
+Zero point six. Mean, spread, and why one number is not enough.
+
+Time the same code five times and you get five different numbers. That is not a bug; the machine is doing other things. So a timing is a sample from a distribution, and a result is a summary of samples.
+
+The mean is the sum of the samples divided by how many there are. The deviations are how far each sample sits from the mean. The variance is, roughly, the average squared deviation; for a sample, divide the sum of squared deviations by n minus one instead of n, which corrects for the fact that the mean was estimated from the same samples. The standard deviation is the square root of the variance, and it is in the same unit as the samples, so it can be read as a typical distance from the mean.
+
+A worked illustration, not from the book. Five timings in milliseconds: 10.2, 10.0, 10.1, 10.4 and 10.3. Their sum is 51.0, so the mean is 10.2. The deviations are 0, minus 0.2, minus 0.1, plus 0.2 and plus 0.1. Their squares are 0, 0.04, 0.01, 0.04 and 0.01, which sum to 0.10. Divide by n minus one, which is 4, and the variance is 0.025. Its square root, the standard deviation, is about 0.158 milliseconds. Part three and part seven will reuse these five numbers.
+
+Zero point seven. The normal distribution and Student's t.
+
+Many averages behave approximately like the normal distribution, the bell curve: most values near the middle, few far out, symmetric. This is why confidence intervals work: if you average enough independent samples, the average is close to normal around the true mean, whatever the individual samples look like.
+
+When the spread is not known and must be estimated from the same few samples, the right bell is slightly wider, with heavier tails. That is Student's t distribution. It has one parameter, the degrees of freedom, which is n minus one for a sample of n. With few degrees of freedom it is much wider than the normal; with many, it is almost the same.
+
+A quantile is a cut point. The 0.9995 quantile of a distribution is the value that only 0.05 per cent of the probability lies above. Part four needs the 0.9995 quantile of Student's t, because BenchmarkDotNet reports a 99.9 per cent confidence interval, which leaves 0.05 per cent in each tail. For 14 degrees of freedom that quantile is 4.1405. For 4 degrees of freedom it is about 8.61, more than twice as big: that is what estimating the spread from only five samples costs you.
+
+Zero point eight. Ratios, percentages, and logarithms.
+
+A ratio compares two quantities by division. If the new code takes 8 milliseconds and the old code 10, the ratio of new to old is 0.8.
+
+Percentages hide a trap that part three makes precise. "Twenty per cent less time" and "twenty per cent faster" are not the same claim. A time ratio of 0.8 means the new code does 1 divided by 0.8, which is 1.25 times as much work per second: twenty-five per cent faster. Say ratios and speedups, not loose percentages, and the trap disappears.
+
+The natural logarithm turns products into sums: the log of a times b is the log of a plus the log of b, and the log of a divided by b is the log of a minus the log of b. Part four uses exactly this to show why a common slowdown factor cancels in a ratio. You do not need to compute any logarithm; you only need the rule.
+
+Zero point nine. What a benchmark is for.
+
+A benchmark is an experiment. It has a question, for example "is the span loop faster than the array loop for one million ints on this machine", a treatment, the new code, a control, the baseline, and a measurement. Everything a scientist does to keep an experiment honest has a benchmark equivalent: same conditions for treatment and control, repeated measurements, a stated uncertainty, and a written record of the setup. Part seven names each of these in BenchmarkDotNet's vocabulary.
+
+Think-aloud checks for part zero.
+
+First question. A loop of five instructions runs over an array of two hundred thousand elements. What is its dynamic instruction count, and does the number of lines of C sharp matter? Pause here and answer before you go on.
+
+The answer. Five instructions per element times two hundred thousand elements is one million instructions. The number of source lines does not matter at all: one line can be many instructions, and the count that the hardware pays for is the number executed, which is why the deck calls IC a dynamic count.
+
+Second question. A benchmark reports 384.6 nanoseconds on a machine at 2.6 gigahertz. How many cycles is that, and what would the time be at 3.0 gigahertz if the cycles stay the same? Pause.
+
+The answer. Cycles equal time in nanoseconds times the frequency in gigahertz, so 384.6 times 2.6 is about 1000 cycles. At 3.0 gigahertz those 1000 cycles take 1000 divided by 3, about 333 nanoseconds. Reasoning: the cycle count describes the work, the frequency only converts it to time.
+
+Third question. Two timings of five samples each have the same standard deviation. Why is the confidence interval of the mean much wider with five samples than with fifteen? Pause.
+
+The answer. Two effects multiply. The standard error, the standard deviation divided by the square root of n, is larger for n equals 5 than for n equals 15. And the t quantile is larger for 4 degrees of freedom, about 8.61, than for 14, 4.1405, because with fewer samples the spread itself is less certain. Part four puts the two together in BenchmarkDotNet's Error column.
+
+Checklist for part zero. You should be able to say what a dynamic instruction count is; convert between gigahertz, cycle time and nanoseconds; name the size units and the powers of two behind them; say what IL is and why a JIT can compile a method more than once; say in one sentence why caches exist and why the time per element depends on data size; compute a mean and a sample standard deviation by hand; say what Student's t is for and why it is wider with few samples; and explain why "twenty per cent less time" means "twenty-five per cent faster".

@@ -99,11 +99,12 @@
 deck \texttt{Aula/class-05/class-05-branch-prediction.pdf}. Questions 1--5 are real textbook exercises:
 Bryant and O'Hallaron, \textit{Computer Systems: A Programmer's Perspective}, 3rd ed.\ (CS:APP),
 Hennessy and Patterson, \textit{Computer Architecture: A Quantitative Approach}, 6th ed.\ (H\&P), and
-Stallings, \textit{Computer Organization and Architecture}, 8th ed. Their statements are reproduced
-from the book PDFs; what a statement refers to follows it in a \emph{Referenced material} block.
-Questions 6--10 are original C\# exercises. \texttt{Listas/check/L05-check.py} reproduces the numbers;
-\texttt{Listas/check/L05/} holds the C program of Question 3 (gcc 15.2, MSYS2) and the C\# program of
-Questions 7, 9 and 10 (.NET 10), whose disassembly was printed with \texttt{DOTNET\_JitDisasm}. Show
+Stallings, \textit{Computer Organization and Architecture}, 8th ed.; Question 8 is a real exercise from
+Bakhvalov, \textit{Performance Analysis and Tuning on Modern CPUs}, 2nd ed. Their statements are
+reproduced from the book PDFs; what a statement refers to follows it in a \emph{Referenced material}
+block. Questions 6, 7, 9 and 10 are original C\# exercises. \texttt{Listas/check/L05-check.py} reproduces
+the numbers; \texttt{Listas/check/L05/} holds the C programs of Questions 3 and 8 (gcc 15.2, MSYS2) and the
+C\# program of Questions 7--10 (.NET 10), whose disassembly was printed with \texttt{DOTNET\_JitDisasm}. Show
 your steps.\par}
 
 \bigskip
@@ -422,39 +423,92 @@ data.}
 \end{sol}
 
 % ---------------------------------------------------------------- Q8
-\questao{When a conditional move loses (medium).}
-\origem{original exercise on the trade-off between branches and conditional moves, built on
-\texttt{rules/05\_branch-prediction.md}, ``Conditional moves'' and pitfalls (self-check question 3);
-deck class 05, slide ``When is branch-free better?''; CS:APP 3e \S3.6.6 and \S5.11.2.}
+\questao{Out-of-range inputs and the lookup-table guard (medium).}
+\fonte{Bakhvalov, \textit{Performance Analysis and Tuning on Modern CPUs}, 2nd ed.\ (2024), Ch.~10
+``Optimizing Branch Prediction'', Questions and Exercises, Question 1, printed pp.~242--243 [PDF
+pp.~242--243]; refers to Listing 10.1 (\S10.1, printed p.~238 [PDF p.~238]); no answer in the book.}
 
-For each case, say whether a \texttt{cmov}/branch-free version is likely to beat a branch, and why.
-\begin{enumerate}[label=(\alph*)]
-\item \texttt{if (x < lo) x = lo;} in a loop where \texttt{x} is below \texttt{lo} in 0.1\% of the
-iterations, randomly.
-\item \texttt{best = a[i] > best ? a[i] : best;} (a running maximum) over random data.
-\item \texttt{v = cond ? Expensive(x) : 0;} with an unpredictable \texttt{cond} true 5\% of the time.
-\item \texttt{node = key < node.Key ? node.Left : node.Right;} in a binary-tree search.
-\end{enumerate}
+Revisit the code example shown in Listing 10.1 on the right. Suppose we start frequently getting numbers
+outside of the [0-50) range. This will introduce many new mispredictions for the branch that guards
+against out-of-bounds access to the buckets array. How you will change the code to eliminate those newly
+introduced mispredictions?
+\begin{refmaterial}
+\S10.1 ``Replace Branches with Lookup'', printed pp.~237--238: ``Function \texttt{mapToBucket} maps values
+in the [0-50) range into corresponding five buckets, and returns -1 for values that are out of this range.
+[\dots] For the improved version of \texttt{mapToBucket} on the right, a compiler will likely generate a
+single branch instruction that guards against out-of-bounds access to the buckets array.''
+Listing 10.1 \emph{Replacing branches with lookup tables} (original on the left, improved on the right):
+\begin{minipage}[t]{0.42\linewidth}
+\begin{lstlisting}[language=C]
+int8_t mapToBucket(unsigned v) {
+  if (v < 10) return 0;
+  else if (v < 20) return 1;
+  else if (v < 30) return 2;
+  else if (v < 40) return 3;
+  else if (v < 50) return 4;
+  return -1;
+}
+\end{lstlisting}
+\end{minipage}\hfill
+\begin{minipage}[t]{0.55\linewidth}
+\begin{lstlisting}[language=C]
+int8_t buckets[50] = {
+  0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+  1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
+  2, 2, 2, 2, 2, 2, 2, 2, 2, 2,
+  3, 3, 3, 3, 3, 3, 3, 3, 3, 3,
+  4, 4, 4, 4, 4, 4, 4, 4, 4, 4 };
+
+int8_t mapToBucket(unsigned v) {
+  if (v < (sizeof(buckets) / sizeof(int8_t)))
+    return buckets[v];
+  return -1;
+}
+\end{lstlisting}
+\end{minipage}
+\end{refmaterial}
 \resolespaco
 \begin{sol}
-\passo{a}{Branch. $p\approx 0.001$: expected cost $0.001\times 17\approx 0.02$ cycles per iteration,
-while a \texttt{cmov} adds work every time. Prediction already makes the branch almost free.}
-\passo{b}{Usually the branch. On random data the running maximum changes rarely (about $\ln n$ times
-in $n$ elements), so the branch is well predicted. A \texttt{cmov} puts the select on the loop-carried
-chain of \texttt{best}: each iteration waits for compare + select (about 2 cycles of latency), whereas
-with a predicted branch the chain is broken by speculation. On \emph{increasing-then-random} or
-alternating data the answer flips.}
-\passo{c}{Branch. A \texttt{cmov} requires computing both operands, i.e.\ calling \texttt{Expensive}
-every time; the branch pays $\approx 0.05\times$ penalty but skips 95\% of the work.}
-\passo{d}{It depends, and it is the classic case for branch-free search. The direction is unpredictable
-(about 50/50), so the branch mispredicts often; but with a \texttt{cmov} the next load address depends on
-the select, so each level waits for the load and compare (no speculation into the next node). For trees
-that do not fit in cache the load latency dominates either way, and a branch's speculation can at least
-prefetch one path. Measure both.}
-\resposta{(a) branch; (b) usually branch (the select lengthens the chain); (c) branch (both sides would
-run); (d) measure: unpredictable, but the select serializes dependent loads.}
-\refbib{\texttt{rules/05\_branch-prediction.md}, ``Conditional moves'', pitfalls;
-\texttt{rules/04\_pipelines-ilp.md}, ``Two bounds''; CS:APP 3e \S3.6.6.}
+\begin{notacao}
+\item $p$: fraction of inputs outside $[0,50)$, in an unpredictable order; $P$: misprediction penalty
+(about 15--20 cycles, unit 05).
+\end{notacao}
+\passo{1, what goes wrong}{The guard \texttt{v < 50} was cheap because it almost always went the same
+way. With a large, random $p$ it mispredicts on the order of $\min(p,1-p)$ of the calls, costing about
+$\min(p,1-p)\,P$ cycles per call: at $p=0.3$, roughly 5 cycles per call for a function whose hot path is a
+compare and one load.}
+\passo{2, remove the branch: make out-of-range a table entry}{Append the out-of-range answer as entry
+50 and clamp the index with a minimum, which compilers turn into \texttt{cmp} + \texttt{cmov}:
+\begin{lstlisting}[language=C]
+static const int8_t buckets51[51] = { /* the 50 entries above */ ..., -1 };
+int8_t mapToBucket(unsigned v) {
+  unsigned i = v < 50 ? v : 50;   /* min(v, 50): cmp + cmova */
+  return buckets51[i];
+}
+\end{lstlisting}
+Every input $\ge 50$, including \texttt{UINT\_MAX}, reads entry 50 $=-1$; the index never leaves the
+table, so the bounds guard is gone. The same in C\# (a \texttt{ReadOnlySpan<sbyte>} over constant data,
+so the JIT knows the length):
+\begin{lstlisting}[language=CSharp]
+static ReadOnlySpan<sbyte> Buckets51 => [0, 0, /* ... */ 4, 4, -1];   // 51 entries
+static sbyte MapToBucket(uint v) => Buckets51[(int)Math.Min(v, 50u)];
+\end{lstlisting}}
+\passo{3, verification}{\texttt{Listas/check/L05/\allowbreak bucket.c} (\texttt{gcc -O2}, MSYS2 15.2) compares
+the clamped version with the original if-chain on $v=0,\dots,99{,}999$ and on $50$, $51$, $99$, $1000$,
+$2^{31}$, \texttt{UINT\_MAX}$-1$, \texttt{UINT\_MAX}: all equal. Its \texttt{gcc -O2 -S} output is
+\texttt{movl \$50,\%eax; cmpl \%eax,\%ecx; cmova \%eax,\%ecx} followed by the table load: no conditional
+jump. In \texttt{Listas/check/L05/} (.NET 10, \texttt{DOTNET\_JitDisasm}) the C\# clamp compiles to
+\texttt{cmp ecx,50; cmova ecx,eax} and the load, with no bounds check, while the guarded C\# version keeps
+\texttt{cmp ecx,50; jae}.}
+\passo{4, the trade-off}{The \texttt{cmov} costs one or two cycles of latency on the path from \texttt{v} to
+the load on every call. When out-of-range values are rare (the book's original assumption) the
+predicted branch is cheaper; once they are frequent and unpredictable, the branch-free form wins.
+Measure with both input mixes.}
+\resposta{Turn the out-of-range case into data: a 51-entry table whose last entry is $-1$, indexed by
+$\min(v,50)$. The minimum compiles to \texttt{cmov} (observed with gcc 15.2 and .NET 10), so no
+conditional branch, and hence no misprediction, remains.}
+\refbib{Bakhvalov 2e \S10.1, \S10.3 (``Replace Branches with Selection''); \texttt{rules/05\_branch-prediction.md},
+``Branch-free formulations'', ``Conditional moves''; CS:APP 3e \S3.6.6.}
 \end{sol}
 
 % ---------------------------------------------------------------- Q9

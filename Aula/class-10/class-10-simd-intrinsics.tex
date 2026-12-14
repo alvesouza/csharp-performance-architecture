@@ -6,16 +6,47 @@
 \date{}
 \lstset{language=[Sharp]C,morekeywords={var,async,await,ref,readonly,stackalloc,nint,nuint,unmanaged,record,init,scoped,when,is,not}}
 \newcommand{\cs}[1]{\texttt{#1}}
+\lstdefinestyle{asm}{language=[x86masm]Assembler,morekeywords={vzeroupper,popcnt,movsxd,vpaddd,vpcmpeqb,vpmovmskb,vpbroadcastb,vextracti128,vpsrldq,vmovd,vxorps,vfmadd231ps,vmovups,vmovaps}}
 
 \begin{document}
 
 \frame{\titlepage}
 
+% ===============================================================
+\begin{frame}{Agenda}
+\begin{columns}[T]
+\begin{column}{0.48\textwidth}\small
+\begin{enumerate}
+  \item Motivation: the JIT will not vectorize for you
+  \item Formal setup: lanes, widths, vertical vs horizontal, masks, the .NET layers
+  \item Core theory
+  \begin{itemize}\footnotesize
+    \item the speedup bound and loop anatomy
+    \item reductions and reassociation
+    \item accumulators (latency $\times$ throughput)
+    \item the roofline
+    \item dependences and vectorizability
+  \end{itemize}
+\end{enumerate}
+\end{column}
+\begin{column}{0.48\textwidth}\small
+\begin{enumerate}\setcounter{enumi}{3}
+  \item Worked examples (List L10 Q3, Q7--Q10)
+  \item Code: masks, FMA, dispatch, unsafe, BCL --- and the JIT listings
+  \item Empirical side: BenchmarkDotNet on this machine, statistics, threats
+  \item Pitfalls and misconceptions
+  \item In-class exercises
+  \item Lab, readings, self-check, summary
+\end{enumerate}
+\end{column}
+\end{columns}
+\end{frame}
+
 % ---------------------------------------------------------------
 \begin{frame}{Where this sits}
 \begin{itemize}
-  \item \textbf{Previous:} Class 09 --- GC internals. Classes 04--07 made scalar loops lean and data dense.
-  \item \textbf{This class:} data-level parallelism --- one instruction processes 4, 8, 16 or more elements.
+  \item \textbf{Previous:} Class 09 --- GC internals (pinning, \cs{fixed}, the POH). Classes 04--07 made scalar loops lean and data dense.
+  \item \textbf{This class:} data-level parallelism --- one instruction processes 4, 8, 32 elements.
   \item \textbf{Next:} Class 11 --- multicore, cache coherence and the .NET memory model (thread-level parallelism).
 \end{itemize}
 \medskip
@@ -23,7 +54,7 @@
 \begin{itemize}
   \item MIT 6.172 L1 \emph{Intro \& Matrix Multiplication} (the vectorization step of the matmul speedup ladder).
   \item Cornell CS 3410 wk 15 \emph{Parallel programming with maps \& reductions}.
-  \item Hennessy \& Patterson 6e ch.~4 is the architecture reference; Kusswurm 2e is the instruction-level one.
+  \item Hennessy \& Patterson 6e ch.~4 is the architecture reference; Kusswurm 2e (chs.~4, 8, 12, 15) the instruction-level one.
 \end{itemize}
 \end{frame}
 
@@ -31,17 +62,121 @@
 \begin{frame}{Learning goals}
 By the end of this class you can:
 \begin{enumerate}
-  \item Describe SIMD registers and lanes for SSE, AVX2, AVX-512 and Arm NEON.
-  \item Write a vectorized loop with \cs{Vector256<T>}: main loop, single horizontal reduction, scalar tail.
-  \item Use comparison masks for branch-free filtering and counting.
-  \item Drop to \cs{System.Runtime.Intrinsics.X86} only when the cross-platform API lacks an operation, with an \cs{IsSupported} guard and a fallback.
-  \item Decide when SIMD cannot help (memory bound) using arithmetic intensity.
-  \item Use \cs{Unsafe}, \cs{MemoryMarshal} and pointers knowingly, and verify the generated code.
+  \item Describe SIMD registers, lanes and masks for SSE, AVX2, AVX-512 and Arm NEON.
+  \item Write a vectorized loop with \cs{Vector256<T>}: guard, main loop with independent accumulators, one horizontal reduction, scalar tail --- and prove its index bounds.
+  \item Turn comparison masks into counts, indices and branch-free selections.
+  \item Bound the speedup with lane count and the roofline before writing code.
+  \item Drop to \cs{System.Runtime.Intrinsics.X86} only when needed, guarded, with a fallback.
+  \item Use \cs{Unsafe}, \cs{MemoryMarshal} and pointers knowingly; verify the generated code and the speedup with BenchmarkDotNet.
 \end{enumerate}
 \end{frame}
 
+% ===============================================================
+\section{Motivation}
+\begin{frame}[fragile]{Motivation 1: RyuJIT does not auto-vectorize}
+\begin{columns}[T]
+\begin{column}{0.44\textwidth}
+\begin{lstlisting}
+static int SumScalar(int[] a)
+{
+    int t = 0;
+    for (int i = 0; i < a.Length; i++)
+        t += a[i];
+    return t;
+}
+\end{lstlisting}
+\begin{lstlisting}[style=asm]
+; K:SumScalar(int[]):int (FullOpts)
+G_M000_IG04:
+       add      eax, dword ptr [rcx]
+       add      rcx, 4
+       dec      edx
+       jne      SHORT G_M000_IG04
+\end{lstlisting}
+\end{column}
+\begin{column}{0.53\textwidth}\small
+\begin{itemize}
+  \item Real \cs{DOTNET\_JitDisasm} output on this machine (.NET 10.0.1, i7-9750H, \cs{TieredCompilation=0}).
+  \item The JIT did good scalar work: the bounds check is gone, the loop counts down.
+  \item But it adds \textbf{one} \cs{int} per iteration with a 32-bit register while the CPU has 256-bit \cs{ymm} registers.
+  \item A C++ compiler at \cs{-O3} would vectorize this loop; RyuJIT does not. In .NET, vectorization is explicit: your code or the BCL's (\cs{rules/10\_simd-intrinsics.md}).
+\end{itemize}
+\end{column}
+\end{columns}
+\end{frame}
+
 % ---------------------------------------------------------------
-\begin{frame}{Registers and lanes}
+\begin{frame}[fragile]{Motivation 2: the same sum, eight lanes at a time}
+\begin{columns}[T]
+\begin{column}{0.5\textwidth}
+\begin{lstlisting}[style=asm]
+; K:SumVector256 main loop (FullOpts)
+G_M000_IG04:
+  vpaddd ymm0, ymm0, ymmword ptr [rax+4*rdx]
+  vpaddd ymm1, ymm1, ymmword ptr [rax+4*rdx+0x20]
+  add    rdx, 16
+  lea    r8, [rdx+0x10]
+  cmp    r8, rcx
+  jbe    SHORT G_M000_IG04
+\end{lstlisting}
+\end{column}
+\begin{column}{0.47\textwidth}\small
+\begin{itemize}
+  \item 16 \cs{int}s per iteration in two independent 8-lane accumulators.
+  \item Measured on this machine with BenchmarkDotNet (64 KiB of \cs{int}, L2-resident): \textbf{ratio 0.12} to the scalar loop, i.e.\ about $8\times$ faster.
+  \item With 64 MiB (DRAM): ratio \textbf{0.43}, only $2.3\times$.
+  \item Why $8\times$ and not 16, and why the gap collapses in DRAM, is the theory of this class.
+\end{itemize}
+\end{column}
+\end{columns}
+\end{frame}
+
+% ---------------------------------------------------------------
+\begin{frame}{Motivation 3: questions this class answers}
+\begin{enumerate}\small
+  \item How many lanes, and what is the best speedup they can give?
+  \item Why do two accumulators beat one, and how many are enough?
+  \item Why is a vector \cs{int} sum bit-identical to the scalar one while a \cs{float} sum is not?
+  \item When does a wider vector (AVX-512) not help --- and does this CPU even have it?
+  \item What do \cs{LoadUnsafe} and pointers give up compared with \cs{span[i]}?
+  \item When should you stop at \cs{span.Count} or \cs{TensorPrimitives} instead of writing intrinsics?
+\end{enumerate}
+\keyidea{SIMD raises throughput per instruction. Whether that becomes speed depends on where the data comes from.}
+\end{frame}
+
+% ===============================================================
+\section{Formal setup}
+\begin{frame}{Data-level parallelism (H\&P 6e ch.~4)}
+\begin{itemize}\small
+  \item \textbf{SIMD} (single instruction, multiple data): one instruction applies the same operation to every element of a short vector.
+  \item H\&P ch.~4 treats three forms: vector architectures (\S4.2), \textbf{SIMD instruction set extensions for multimedia} (\S4.3: SSE, AVX), and GPUs (\S4.4). x86 and Arm CPUs give us the second.
+  \item Why it pays: one instruction to fetch, decode and schedule does $W$ operations --- more work per instruction, without more instructions per cycle.
+  \item What it needs: the same operation on independent elements laid out contiguously (Class 07's struct-of-arrays layout).
+  \item What it does not change: the bytes that must come from memory.
+\end{itemize}
+\end{frame}
+
+% ---------------------------------------------------------------
+\begin{frame}{Definitions: vector, lane, width}
+\begin{itemize}\small
+  \item A \textbf{vector register} of $b$ bits holds $W = b / (8 \cdot s)$ \textbf{lanes} of an element type of $s$ bytes.
+  \item Notation: \cs{Vector256<int>} $=$ 8 lanes $v_0 \ldots v_7$; $W$ always means lanes per vector.
+  \item \textbf{Vertical} (lane-wise) operation: $c_k = a_k \circ b_k$ for every lane $k$, no interaction between lanes.
+  \item \textbf{Horizontal} operation: combines lanes of one vector (sum of lanes, shuffle, permute).
+  \item \textbf{Mask}: a vector whose lanes are all ones (true) or all zeros (false), produced by comparisons.
+\end{itemize}
+\begin{center}\small
+\begin{tabular}{@{}lrrrr@{}}\toprule
+ & \cs{byte} & \cs{short} & \cs{int}/\cs{float} & \cs{long}/\cs{double}\\\midrule
+\cs{Vector128} & 16 & 8 & 4 & 2\\
+\cs{Vector256} & 32 & 16 & 8 & 4\\
+\cs{Vector512} & 64 & 32 & 16 & 8\\\bottomrule
+\end{tabular}
+\end{center}
+\end{frame}
+
+% ---------------------------------------------------------------
+\begin{frame}{Registers and ISAs}
 \centering
 \begin{tikzpicture}[font=\scriptsize,x=0.16cm,y=0.42cm]
   \node[anchor=east] at (-0.5,3.5) {128-bit, 16 $\times$ \cs{byte}};
@@ -55,15 +190,15 @@ By the end of this class you can:
 \end{tikzpicture}
 
 \medskip
-\small
+\footnotesize
 \begin{tabular}{@{}llll@{}}
 \toprule
-ISA & bits & .NET type & availability \\
+ISA & registers & .NET type & availability \\
 \midrule
-SSE2 \ldots\ SSE4.2 & 128 (\texttt{xmm}) & \cs{Vector128<T>} & all x64 (SSE2 is baseline) \\
-AVX, AVX2 & 256 (\texttt{ymm}) & \cs{Vector256<T>} & most x64 in use \\
-AVX-512 & 512 (\texttt{zmm}) + masks & \cs{Vector512<T>} & some CPUs only \\
-NEON (AdvSimd) & 128 & \cs{Vector128<T>} & all Arm64 \\
+SSE2 \ldots\ SSE4.2 & 16 $\times$ 128-bit \texttt{xmm} & \cs{Vector128<T>} & all x64 (SSE2 is baseline) \\
+AVX, AVX2 & 16 $\times$ 256-bit \texttt{ymm} & \cs{Vector256<T>} & most x64; \textbf{this i7-9750H} \\
+AVX-512 & 32 $\times$ 512-bit \texttt{zmm}, \texttt{k0}--\texttt{k7} & \cs{Vector512<T>} & some CPUs; \textbf{not this one} \\
+NEON (AdvSimd) & 128-bit & \cs{Vector128<T>} & all Arm64 \\
 \bottomrule
 \end{tabular}
 \end{frame}
@@ -81,10 +216,52 @@ NEON (AdvSimd) & 128 & \cs{Vector128<T>} & all Arm64 \\
 
 \medskip
 \begin{itemize}\small
-  \item \textbf{Vertical} (lane-wise) operations are what SIMD is good at: add, multiply, compare, min/max, shifts, bitwise.
-  \item \textbf{Horizontal} operations (sum of lanes, shuffles across lanes) are slower: keep them out of the inner loop.
-  \item A reduction becomes: $W$ partial sums in one register during the loop, then one horizontal sum.
-  \item Ideal speedup $\approx W$ (lanes); the real one is limited by memory, the tail, and horizontal steps. Measure it.
+  \item Vertical operations are cheap: add, multiply, compare, min/max, shifts, bitwise --- typically one instruction.
+  \item Horizontal operations need several shuffle + add steps ($\log_2 W$ of them for a sum): keep them out of the inner loop.
+  \item A reduction becomes: $W$ partial sums in a register during the loop, then one horizontal sum.
+\end{itemize}
+\end{frame}
+
+% ---------------------------------------------------------------
+\begin{frame}{Masks and predication}
+\centering
+\begin{tikzpicture}[font=\scriptsize,x=1.0cm,y=0.5cm]
+  \foreach \i/\v in {0/3,1/-1,2/7,3/-5} \node[draw,minimum width=1cm] at (\i,3) {\v};
+  \node[anchor=east] at (-0.6,3) {\cs{v}};
+  \foreach \i/\v/\c in {0/1..1/ok!25,1/0..0/white,2/1..1/ok!25,3/0..0/white} \node[draw,fill=\c,minimum width=1cm] at (\i,2) {\v};
+  \node[anchor=east] at (-0.6,2) {\cs{v > 0}};
+  \foreach \i/\v in {0/3,1/0,2/7,3/0} \node[draw,fill=accent!15,minimum width=1cm] at (\i,1) {\v};
+  \node[anchor=east] at (-0.6,1) {\cs{select}};
+  \node[anchor=west,align=left] at (4.2,2) {SSE/AVX2: the mask is an ordinary vector\\AVX-512: compares write a \texttt{k} register,\\one bit per lane (Kusswurm ch.~12)};
+\end{tikzpicture}
+
+\medskip
+\begin{itemize}\small
+  \item A branch on data becomes: compute both sides, combine with the mask --- \cs{ConditionalSelect(mask, a, b)} $= (a \wedge m) \vee (b \wedge \neg m)$.
+  \item Masks reduce to scalars: \cs{ExtractMostSignificantBits} packs lane $k$'s top bit into bit $k$ of a \cs{uint}; then \cs{PopCount} = count, \cs{TrailingZeroCount} = first index.
+  \item AVX-512 adds \emph{merge masking} and \emph{zero masking}: any instruction can update only the lanes selected by a \cs{k} register.
+\end{itemize}
+\end{frame}
+
+% ---------------------------------------------------------------
+\begin{frame}{Integer arithmetic: wraparound and saturation}
+\begin{itemize}\small
+  \item Packed integer adds \textbf{wrap around} modulo $2^{8s}$, lane by lane, exactly like unchecked scalar C\# arithmetic (\cs{vpaddb/w/d/q}).
+  \item x86 also has \textbf{saturated} adds and subtracts for 8- and 16-bit lanes (\cs{vpadds*}, \cs{vpaddus*}, \cs{vpsubs*}): results are clipped to the type's range (Kusswurm ch.~4, Figs.~4-3 to 4-5). Example: \cs{short} $30000 + 10000$ wraps to $-25536$, saturates to $32767$.
+  \item Floating point lanes follow IEEE 754 per lane: same rounding as scalar \emph{per operation}, but a vectorized reduction adds in a different order (Proposition 3).
+  \item Checked arithmetic (\cs{checked}) has no SIMD form: overflow detection must be explicit.
+\end{itemize}
+\keyidea{Wraparound integer addition is associative; that single fact makes vector \texttt{int} sums exact.}
+\end{frame}
+
+% ---------------------------------------------------------------
+\begin{frame}{Memory access: loads, alignment, cache lines}
+\begin{itemize}\small
+  \item \cs{Vector256.LoadUnsafe(ref T, nuint offset)}: one 32-byte load (\cs{vmovdqu}/\cs{vmovups}), no bounds check.
+  \item Except for instructions that require alignment (\cs{vmovdqa}, \cs{vmovaps}), AVX operands need not be aligned --- but aligned data avoids penalties (Kusswurm ch.~4).
+  \item On modern cores the cost that remains is a load that \textbf{splits two cache lines} (64-byte lines, Class 06): with 32-byte vectors and an unaligned start, every other load splits.
+  \item Large kernels sometimes process a scalar prologue until the address is 32-byte aligned (``peeling''); \cs{LoadAligned} faults on misaligned addresses.
+  \item The GC may move arrays (Class 09): alignment of a managed array is not guaranteed across GCs unless it is pinned (or on the POH).
 \end{itemize}
 \end{frame}
 
@@ -100,76 +277,673 @@ NEON (AdvSimd) & 128 & \cs{Vector128<T>} & all Arm64 \\
 \end{tikzpicture}
 
 \medskip
-\keyidea{Climb down only as far as you must. The vectorization guidelines in dotnet/runtime recommend the cross-platform \texttt{Vector128/256/512} APIs first, intrinsics only for operations they lack.}
+\keyidea{Climb down only as far as you must. The dotnet/runtime vectorization guidelines recommend the cross-platform \texttt{Vector128/256/512} APIs first, intrinsics only for operations they lack.}
 \end{frame}
 
 % ---------------------------------------------------------------
-\begin{frame}[fragile]{Worked example: vectorized \texttt{int} sum}
+\begin{frame}{What this machine accelerates (observed)}
+\small
+\cs{Listas/check/L10/SimdChecks}, \cs{dotnet run -c Release}, Intel Core i7-9750H, .NET 10.0.1:
+\begin{center}
+\begin{tabular}{@{}lll@{}}\toprule
+Query & default & \cs{DOTNET\_EnableAVX2=0}\\\midrule
+\cs{Vector<int>.Count} & 8 & 4\\
+\cs{Vector128.IsHardwareAccelerated} & True & True\\
+\cs{Vector256.IsHardwareAccelerated} & True & False\\
+\cs{Vector512.IsHardwareAccelerated} & False & False\\
+\cs{Avx2.IsSupported} / \cs{Avx512F.IsSupported} & True / False & False / False\\\bottomrule
+\end{tabular}
+\end{center}
+\begin{itemize}
+  \item This CPU has AVX2 and FMA but \textbf{no AVX-512}: every \cs{Vector512} path in this deck is untested here, and the lab's 512-vs-256 comparison needs other hardware.
+  \item BenchmarkDotNet's header agrees: \cs{HardwareIntrinsics=AVX2+BMI1+BMI2+F16C+FMA+\ldots\ VectorSize=256}.
+  \item All checks still pass with AVX2 disabled: the fallbacks work.
+\end{itemize}
+\end{frame}
+
+% ---------------------------------------------------------------
+\begin{frame}[fragile]{Guards are JIT-time constants (this machine)}
 \begin{columns}[T]
-\begin{column}{0.62\textwidth}
+\begin{column}{0.5\textwidth}
 \begin{lstlisting}
-static int SumVector(ReadOnlySpan<int> s)
+static int Sum512(ReadOnlySpan<int> s)
 {
     int i = 0, sum = 0;
-    if (Vector256.IsHardwareAccelerated
-        && s.Length >= Vector256<int>.Count)
+    if (Vector512.IsHardwareAccelerated && s.Length >= 16)
+    { /* Vector512 loop + Vector512.Sum */ }
+    for (; i < s.Length; i++) sum += s[i];
+    return sum;
+}
+\end{lstlisting}
+\begin{lstlisting}[style=asm]
+; K:Sum512(ReadOnlySpan`1[int]):int (FullOpts)
+G_M000_IG04:
+       add      edx, dword ptr [rax+r8]
+       add      r8, 4
+       dec      ecx
+       jne      SHORT G_M000_IG04
+\end{lstlisting}
+\end{column}
+\begin{column}{0.47\textwidth}\small
+\begin{itemize}
+  \item Real listing: on this AVX2-only CPU the whole \cs{Vector512} branch is \emph{gone}; only the scalar loop remains (30 bytes of code).
+  \item The JIT compiles for the machine it runs on and folds \cs{IsSupported}/\cs{IsHardwareAccelerated} to constants.
+  \item So a guard costs nothing at run time --- but it also means you only test the path your CPU takes. Use \cs{DOTNET\_EnableAVX2=0} etc.\ to exercise the others.
+  \item Native AOT: the answer is fixed by the instruction set chosen at publish time.
+\end{itemize}
+\end{column}
+\end{columns}
+\end{frame}
+
+% ===============================================================
+\section{Core theory}
+\begin{frame}{Proposition 1: the lane bound}
+\textbf{Proposition.} A loop of $n$ independent element operations, vectorized with $W$ lanes, executes $\lfloor n/W \rfloor$ vector operations plus $n \bmod W$ scalar ones. If each instruction costs the same, the speedup is at most
+\[
+  S(n) = \frac{n}{\lfloor n/W \rfloor + (n \bmod W)} \;\le\; W, \qquad S(n) \to W \text{ as } n \to \infty .
+\]
+\small
+\textbf{Derivation.} Write $n = qW + r$, $0 \le r < W$. Scalar: $n$ operations. Vector: $q + r$. Then $n / (q + r) \le W$ iff $qW + r \le Wq + Wr$, true since $r \le Wr$; equality only when $r = 0$.
+
+\medskip
+\textbf{Where the bound breaks down in practice}
+\begin{itemize}
+  \item Loads, loop overhead and horizontal steps are not free; a dependency chain may limit issue (Proposition 4).
+  \item Memory bandwidth can cap throughput below both (Proposition 5).
+  \item For \cs{int} with \cs{Vector256}, $W = 8$: our measured $8.1\times$ at 64 KiB sits at the bound because the scalar loop is itself limited to about one add per cycle.
+\end{itemize}
+\end{frame}
+
+% ---------------------------------------------------------------
+\begin{frame}[fragile]{Proposition 2: loop anatomy and its index invariants}
+\begin{columns}[T]
+\begin{column}{0.55\textwidth}
+\begin{lstlisting}
+nuint i = 0, n = (nuint)data.Length, step = 8;
+if (Vector256.IsHardwareAccelerated && n >= step)
+{
+    for (; i + 2 * step <= n; i += 2 * step)  // L1
+    { acc0 += Load(i); acc1 += Load(i + step); }
+    for (; i + step <= n; i += step)          // L2
+        acc0 += Load(i);
+    sum = Vector256.Sum(acc0 + acc1);
+}
+for (; i < n; i++) sum += data[i];           // L3
+\end{lstlisting}
+\end{column}
+\begin{column}{0.42\textwidth}\small
+\textbf{Claim.} Every load reads only indices $< n$, and every element is added exactly once.
+
+\medskip
+\textbf{Invariant} (at each loop test): elements $[0, i)$ are in $\text{acc}_0 + \text{acc}_1 + \text{sum}$, none of $[i, n)$ is.
+\end{column}
+\end{columns}
+\small
+\begin{itemize}
+  \item L1 loads $[i, i+16)$ only when $i + 16 \le n$; L2 loads $[i, i+8)$ only when $i + 8 \le n$: never past the end.
+  \item Each body adds exactly the elements it advances over: the invariant is preserved. At exit of L3, $i = n$.
+  \item Counts: L1 runs $\lfloor n/16 \rfloor$ times, L2 once iff $n \bmod 16 \ge 8$, L3 $n \bmod 8$ times (L10 Q7a). For $n = 1000$: 62, 1, 0.
+\end{itemize}
+\end{frame}
+
+% ---------------------------------------------------------------
+\begin{frame}{Proposition 3: when reassociation is exact}
+\textbf{Proposition.} A vector reduction computes the same value as the sequential loop for every input iff the operation is associative and commutative on the element type.
+
+\medskip\small
+\textbf{Integers (wrapping).} $(\mathbb{Z}/2^{32}, +)$ is an abelian group: any grouping and order give the same residue. Each lane wraps like the scalar \cs{int}. $\Rightarrow$ the vector \cs{int} sum is bit-identical even when it overflows. Observed (\cs{SimdChecks}): 1,000,003 random \cs{int}s, vector $=$ scalar $= -876{,}104{,}300$.
+
+\medskip
+\textbf{Floating point.} $\mathrm{fl}(\mathrm{fl}(a+b)+c) \ne \mathrm{fl}(a+\mathrm{fl}(b+c))$ in general: each add rounds. Vectorizing changes the grouping (8 partial sums, then a tree), so the result can change in the last bits --- or more (worked example 3).
+
+\medskip
+\textbf{Min, max, and, or.} Associative, commutative \emph{and idempotent} ($x \circ x = x$): exact, and they even tolerate elements processed twice --- the overlapping-tail trick (worked example 4).
+\keyidea{Tests of vectorized \texttt{float} code compare with a tolerance (or against a \texttt{double} reference), never with \texttt{==}.}
+\end{frame}
+
+% ---------------------------------------------------------------
+\begin{frame}{Proposition 4: how many accumulators}
+\textbf{Proposition (Little's law for a dependency chain).} If the add has latency $\lambda$ cycles and the core can start $\theta$ such adds per cycle, a reduction needs at least
+\[
+  k \;\ge\; \lambda \cdot \theta
+\]
+independent accumulators to run at throughput; with $k$ accumulators it achieves $\min(\theta, k/\lambda)$ adds per cycle.
+
+\medskip\small
+\textbf{Derivation.} With one accumulator each add needs the previous result: one add every $\lambda$ cycles. $k$ independent chains interleave: $k$ adds every $\lambda$ cycles, capped by the issue rate $\theta$. Saturation when $k/\lambda = \theta$.
+
+\medskip
+\textbf{L10 Q7c (assumed figures):} \cs{vaddps ymm} latency 4, 2 per cycle $\Rightarrow k = 8$; \cs{vpaddd ymm} latency 1, 3 per cycle $\Rightarrow k = 3$, but 2 loads per cycle cap the loop at 2 vectors/cycle, so $k = 2$ reaches the bound. Real figures for your core: Fog's \emph{instruction tables}.
+\end{frame}
+
+% ---------------------------------------------------------------
+\begin{frame}{Accumulators: the picture}
+\centering
+\begin{tikzpicture}[font=\scriptsize,x=0.55cm,y=0.5cm]
+  \node[anchor=east] at (-0.3,3) {1 accumulator};
+  \foreach \t in {0,4,8,12} \draw[fill=warn!40] (\t,2.7) rectangle (\t+4,3.3);
+  \node[anchor=west] at (16.3,3) {1 add / 4 cycles};
+  \node[anchor=east] at (-0.3,1.6) {4 accumulators};
+  \foreach \t in {0,4,8} \foreach \k in {0,1,2,3} \draw[fill=ok!40] (\t+\k,1.0+\k*0.32) rectangle (\t+\k+4,1.25+\k*0.32);
+  \node[anchor=west] at (16.3,1.6) {1 add / cycle};
+  \draw[-{Stealth}] (0,0.3) -- (16,0.3) node[right] {cycles};
+  \foreach \x in {0,4,8,12,16} \node[below] at (\x,0.3) {\x};
+\end{tikzpicture}
+
+\medskip
+\begin{itemize}\small
+  \item Latency $\lambda = 4$ (a floating-point add): each bar is one add in flight.
+  \item The same mechanism as Class 04's multiple accumulators, now per vector.
+  \item Measured on this machine (\cs{int}, 64 KiB): one \cs{Vector256} accumulator ratio 0.18, two 0.12 --- a $1.47\times$ gain. Proposition 4 with $\lambda = 1$: one chain caps at 1 vector/cycle, two can reach the 2-loads/cycle bound; less than the ideal $2\times$ because loop overhead and the memory side also count.
+\end{itemize}
+\end{frame}
+
+% ---------------------------------------------------------------
+\begin{frame}{Proposition 5: the roofline (H\&P 6e \S4.3)}
+\[
+  I = \frac{\text{operations}}{\text{bytes moved from memory}}, \qquad
+  \text{attainable rate} = \min\bigl(P_{\text{peak}},\; B \cdot I\bigr), \qquad I^* = \frac{P_{\text{peak}}}{B}
+\]
+\begin{columns}[T]
+\begin{column}{0.55\textwidth}\small
+$P_{\text{peak}}$: compute peak; $B$: bandwidth of the level the data comes from; $I^*$: ridge point.
+\begin{itemize}
+  \item $I < I^*$: memory bound --- wider vectors cannot help.
+  \item $I > I^*$: compute bound --- SIMD raises $P_{\text{peak}}$ and shows.
+  \item \cs{int} sum: 1 add per 4 B, $I = 0.25$ op/B.
+  \item Each memory level has its own roof: L1 and L2 bandwidth are far higher than DRAM's.
+\end{itemize}
+\end{column}
+\begin{column}{0.42\textwidth}
+\centering
+\begin{tikzpicture}[font=\scriptsize,x=0.9cm,y=0.75cm]
+  \draw[-{Stealth}] (0,0) -- (4.6,0) node[below left] {$I$ (op/B)};
+  \draw[-{Stealth}] (0,0) -- (0,3) node[above] {rate};
+  \draw[thick,accent] (0,0) -- (2,2.4) -- (4.4,2.4);
+  \node[accent,anchor=south] at (3.3,2.4) {compute roof};
+  \node[accent,rotate=50] at (0.8,1.35) {$I\cdot B$};
+  \draw[dashed] (2,0) node[below] {$I^*$} -- (2,2.4);
+  \draw[dashed,warn] (0.45,0) -- (0.45,0.54) node[above left] {sum};
+\end{tikzpicture}
+\end{column}
+\end{columns}
+\end{frame}
+
+% ---------------------------------------------------------------
+\begin{frame}{Roofline: the \texttt{int} sum in L1 vs DRAM (L10 Q7d)}
+\small
+\textbf{Setup (assumed):} 4 GHz core; the \cs{int} loop can consume 16 elements per cycle from L1; DRAM delivers 20 GB/s.
+\begin{align*}
+  \text{L1-bound rate} &= 16 \times 4\ \text{GHz} = 64\ \text{G int/s}\\
+  \text{DRAM-bound rate} &= 20\ \text{GB/s} \,/\, 4\ \text{B} = 5\ \text{G int/s} \quad (12.8\times \text{ less})
+\end{align*}
+\begin{itemize}
+  \item From DRAM, a scalar loop with good prefetching gets close to the same 5 G int/s: SIMD's gain collapses.
+  \item Our measurement (i7-9750H, two accumulators): 64 KiB at about 51.6 GB/s; 64 MiB at about 12.35 GB/s (vs.\ 5.32 GB/s scalar) --- speedup $8.1\times$ in L2, $2.3\times$ in DRAM.
+  \item Rule: benchmark the SIMD effect on L1/L2-resident data (here L2 is 256 KB per core) and report DRAM separately.
+\end{itemize}
+\end{frame}
+
+% ---------------------------------------------------------------
+\begin{frame}[fragile]{Vectorizability: loop-carried dependences (H\&P 6e \S4.5)}
+\begin{columns}[T]
+\begin{column}{0.47\textwidth}
+\begin{lstlisting}[language=C]
+for (i=0;i<100;i++) {   /* (a) */
+  A[i] = B[2*i+4];
+  B[4*i+5] = A[i];
+}
+for (i=0;i<100;i++) {   /* (c) */
+  A[i] = A[i] + B[i];   /* S1 */
+  B[i+1] = C[i] + D[i]; /* S2 */
+}
+\end{lstlisting}
+\end{column}
+\begin{column}{0.5\textwidth}\small
+\begin{itemize}
+  \item A loop vectorizes when no iteration reads what an earlier iteration of the same vector writes: no \textbf{loop-carried} dependence (or one at distance $\ge W$).
+  \item \textbf{GCD test} (H\&P p.~342): store index $ai + b$, load index $ci + d$; a dependence requires $\gcd(c, a) \mid (d - b)$.
+  \item (a): $\gcd(2,4) = 2 \nmid -1$: no dependence; vectorizes (stride-2 load).
+  \item (c): S2 writes \cs{B[i+1]}, S1 reads it next iteration: a loop-carried \emph{true} dependence; shifting the statements removes it (L10 Q4).
+\end{itemize}
+\end{column}
+\end{columns}
+\keyidea{RyuJIT does none of this analysis; you do it by hand before writing a \texttt{Vector256} loop.}
+\end{frame}
+
+% ---------------------------------------------------------------
+\begin{frame}[fragile]{Reductions: recurrence doubling is the horizontal sum}
+\begin{columns}[T]
+\begin{column}{0.47\textwidth}
+\begin{lstlisting}[language=C]
+/* H&P 4.11a, L10 Q2: recurrence doubling */
+for (i=0;i<32;i++) dot[i] += dot[i+32];
+for (i=0;i<16;i++) dot[i] += dot[i+16];
+for (i=0;i<8;i++)  dot[i] += dot[i+8];
+for (i=0;i<4;i++)  dot[i] += dot[i+4];
+for (i=0;i<2;i++)  dot[i] += dot[i+2];
+dot[0] += dot[1];
+\end{lstlisting}
+\end{column}
+\begin{column}{0.5\textwidth}
+\begin{lstlisting}[style=asm]
+; Vector256.Sum(acc0 + acc1), this machine
+vpaddd   ymm0, ymm0, ymm1
+vmovaps  ymm1, ymm0
+vextracti128 xmm0, ymm0     ; upper half
+vpaddd   xmm0, xmm0, xmm1   ; 8 -> 4
+vpsrldq  xmm1, xmm0, 8
+vpaddd   xmm0, xmm1, xmm0   ; 4 -> 2
+vpsrldq  xmm1, xmm0, 4
+vpaddd   xmm0, xmm1, xmm0   ; 2 -> 1
+vmovd    r8d, xmm0
+\end{lstlisting}
+\end{column}
+\end{columns}
+\small
+\begin{itemize}
+  \item The JIT's horizontal sum is exactly recurrence doubling: halve, add, $\log_2 8 = 3$ steps (comments added; instructions verbatim from \cs{DOTNET\_JitDisasm}).
+  \item About 9 instructions: fine once per call, ruinous once per iteration.
+\end{itemize}
+\end{frame}
+
+% ---------------------------------------------------------------
+\begin{frame}{Shuffles, gathers and the cost of irregular access}
+\begin{itemize}\small
+  \item \textbf{Shuffle/permute}: rearrange lanes (\cs{Vector256.Shuffle}); crossing the two 128-bit halves of a \cs{ymm} register is slower on many x86 cores than shuffling within a half.
+  \item \textbf{Gather}: load lanes from $W$ arbitrary addresses (AVX2 \cs{vgatherdps}, \cs{Avx2.GatherVector256}). Needed for indirect accesses like \cs{Ca[material]} in the FDTD kernel (worked example 5).
+  \item A gather does $W$ memory accesses: it saves instructions, not cache misses. Contiguous layout (Class 07) is what makes SIMD loads cheap.
+  \item \textbf{Strided} access (\cs{B[2*i+4]}) wastes half of every loaded vector.
+  \item Kusswurm chs.~10--11 (AVX2 packed integers and extended instructions) show the instruction-level patterns; Fog \emph{Optimizing software in C++} \S12 discusses when vectorization is not worth it.
+\end{itemize}
+\end{frame}
+
+% ---------------------------------------------------------------
+\begin{frame}{AVX-512 and \texttt{Vector512<T>}}
+\begin{itemize}\small
+  \item 32 registers of 512 bits on x64, plus eight mask registers \texttt{k0}--\texttt{k7} for per-lane predication (Kusswurm ch.~12).
+  \item Availability varies by vendor and CPU generation: query \cs{Vector512.IsHardwareAccelerated} --- never assume. \textbf{The i7-9750H used for every measurement here has no AVX-512} (observed: \cs{Avx512F.IsSupported = False}).
+  \item \cs{Avx512F.IsSupported} can be true while \cs{Vector512.IsHardwareAccelerated} is false: the runtime may prefer 256-bit vectors on cores where 512-bit work lowers the clock, or when \cs{DOTNET\_PreferredVectorBitWidth} limits the width. A \cs{Vector512<T>} path tests \cs{IsHardwareAccelerated} (L10 Q6c).
+  \item Twice the lanes does not mean twice the speed when data comes from L3 or DRAM (Proposition 5).
+\end{itemize}
+\keyidea{Write width-generic code (or one path per width) and let a measurement on AVX-512 hardware decide.}
+\end{frame}
+
+% ---------------------------------------------------------------
+\begin{frame}{Frequency licences}
+\begin{itemize}\small
+  \item On some Intel server cores, sustained heavy 512-bit work (and on older parts heavy 256-bit floating point) makes the core run at a lower clock; newer cores largely removed the penalty (\cs{rules/10\_simd-intrinsics.md}).
+  \item Effect: the vector loop gets faster, but everything else on that core --- including scalar code after the loop --- runs slower for a while.
+  \item Consequence for benchmarks: a micro-benchmark of the kernel alone can show a gain that the whole application does not.
+  \item Consequence for design: short bursts of wide vectors in mostly scalar code are the worst case.
+  \item On this laptop the clock varies anyway (BenchmarkDotNet reports ``Max: 2.59GHz'' for a 2.60 GHz part with turbo): compare ratios measured in the same run.
+\end{itemize}
+\end{frame}
+
+% ---------------------------------------------------------------
+\begin{frame}[fragile]{Unsafe code: what you give up}
+\begin{columns}[T]
+\begin{column}{0.56\textwidth}
+\begin{lstlisting}
+// Reinterpret, no copy (sizes must divide).
+ReadOnlySpan<int> ints = MemoryMarshal.Cast<byte, int>(bytes);
+
+// Managed-ref arithmetic: GC-aware, no pin.
+ref int r = ref MemoryMarshal.GetReference(span);
+int x = Unsafe.Add(ref r, 3);
+
+// Pointers: needs <AllowUnsafeBlocks>.
+unsafe static long SumPtr(int[] data)
+{
+    long sum = 0;
+    fixed (int* p = data)
     {
-        ref int r = ref MemoryMarshal.GetReference(s);
-        var acc = Vector256<int>.Zero;
-        int last = s.Length - Vector256<int>.Count;
-        for (; i <= last; i += Vector256<int>.Count)
-            acc += Vector256.LoadUnsafe(ref r, (nuint)i);
-        sum = Vector256.Sum(acc);  // horizontal, once
+        int* end = p + data.Length;
+        for (int* q = p; q < end; q++) sum += *q;
     }
-    for (; i < s.Length; i++)  // scalar tail
-        sum += s[i];
     return sum;
 }
 \end{lstlisting}
 \end{column}
-\begin{column}{0.36\textwidth}\small
+\begin{column}{0.41\textwidth}\small
 \begin{itemize}
-  \item \cs{IsHardwareAccelerated} is a JIT-time constant: the unused branch is removed.
-  \item \cs{LoadUnsafe} skips bounds checks; \emph{you} guarantee \cs{i} $\leq$ \cs{last}.
-  \item The tail handles $n \bmod 8$ leftovers.
-  \item Integer overflow wraps exactly as the scalar loop does (unchecked).
+  \item \cs{MemoryMarshal}/\cs{Unsafe}: no bounds checks, but the GC still tracks \cs{ref}s (and updates them if the array moves).
+  \item Pointers need \cs{fixed} (a pin, Class 09) or native memory (\cs{NativeMemory.Alloc}).
+  \item Fixed-size buffers: \cs{fixed int buf[16];} in an \cs{unsafe struct} (Hejlsberg ch.~18), or \cs{[InlineArray]} without \cs{unsafe}.
+  \item An out-of-range \cs{Unsafe.Add} or pointer read is memory corruption, not an exception.
 \end{itemize}
 \end{column}
 \end{columns}
 \end{frame}
 
 % ---------------------------------------------------------------
-\begin{frame}[fragile]{Breaking the dependency chain: several vector accumulators}
+\begin{frame}[fragile]{Pointers vs managed refs: same loop (this machine)}
 \begin{columns}[T]
-\begin{column}{0.6\textwidth}
-\begin{lstlisting}
-int w = Vector256<float>.Count;
-Vector256<float> a0 = default, a1 = default,
-                 a2 = default, a3 = default;
-for (; i <= s.Length - 4 * w; i += 4 * w)
-{
-    ref float p = ref Unsafe.Add(ref r, i);
-    a0 += Vector256.LoadUnsafe(ref p);
-    a1 += Vector256.LoadUnsafe(ref p, (nuint)w);
-    a2 += Vector256.LoadUnsafe(ref p, (nuint)(2 * w));
-    a3 += Vector256.LoadUnsafe(ref p, (nuint)(3 * w));
-}
-float sum = Vector256.Sum((a0 + a1) + (a2 + a3));
-// then a 1-vector loop, then the scalar tail
+\begin{column}{0.48\textwidth}
+\begin{lstlisting}[style=asm]
+; K:SumPtr(int[]):long  -- fixed + int*
+       mov      gword ptr [rsp], rcx  ; pin
+G_M000_IG06:
+       movsxd   r8, dword ptr [rdx]
+       add      rax, r8
+       add      rdx, 4
+       cmp      rdx, rcx
+       jb       SHORT G_M000_IG06
+       xor      rcx, rcx
+       mov      gword ptr [rsp], rcx  ; unpin
 \end{lstlisting}
 \end{column}
-\begin{column}{0.37\textwidth}\small
+\begin{column}{0.49\textwidth}
+\begin{lstlisting}[style=asm]
+; K:SumRef(int[]):long -- Unsafe.Add
+G_M000_IG04:
+       movsxd   r10, dword ptr [rdx+r8]
+       add      rax, r10
+       add      r8, 4
+       dec      rcx
+       jne      SHORT G_M000_IG04
+\end{lstlisting}
+\small
 \begin{itemize}
-  \item As in Class 04: one accumulator makes each add wait for the previous one (latency bound).
-  \item $k$ independent accumulators let up to $k$ adds be in flight; the gain stops at the throughput bound.
-  \item Matters most when the add latency exceeds one cycle (floating point). Check latencies in Fog's \emph{instruction tables}.
+  \item Both inner loops: one load, one add, no bounds check (lab task 6).
+  \item The pointer version pays the pin (two stores to a pinned stack slot) and can create a pinned plug if a GC runs inside.
+  \item The \cs{ref} version needs no pin.
 \end{itemize}
 \end{column}
 \end{columns}
-\pitfall{Reordering a \texttt{float}/\texttt{double} sum changes rounding: vector and scalar results may differ in the last bits. Test with a tolerance.}
+\scriptsize Real \cs{DOTNET\_JitDisasm} excerpts (.NET 10.0.1, x64, \cs{TieredCompilation=0}); prologue and null/empty checks omitted; comments added.
+\end{frame}
+
+% ===============================================================
+\section{Worked examples}
+\begin{frame}{Worked example 1 (L10 Q7): a \texttt{Vector256} sum --- problem}
+\small
+\textbf{Source:} List L10, Question 7 (original; asserted by \cs{Listas/check/L10/SimdChecks}).
+\begin{enumerate}[(a)]
+  \item Write \cs{int SumVector256(ReadOnlySpan<int>)} with two \cs{Vector256<int>} accumulators, \cs{LoadUnsafe}, one horizontal sum and a scalar tail. For which lengths does each loop run?
+  \item Why is its result bit-identical to the plain \cs{unchecked} scalar loop, even on overflow?
+  \item With the latency/throughput figures of Proposition 4, how many accumulators for \cs{float}, for \cs{int}?
+  \item What does it get from a 512 MiB array at 20 GB/s DRAM? Which data size should a benchmark use?
+\end{enumerate}
+\medskip
+\textbf{Method:} Propositions 2 (anatomy), 3 (associativity), 4 (accumulators), 5 (roofline). Then check the JIT output.
+\end{frame}
+
+\begin{frame}[fragile]{Worked example 1: the code}
+\begin{lstlisting}
+static int SumVector256(ReadOnlySpan<int> data)
+{
+    ref int start = ref MemoryMarshal.GetReference(data);
+    nuint i = 0, n = (nuint)data.Length, step = (nuint)Vector256<int>.Count;
+    int sum = 0;
+    if (Vector256.IsHardwareAccelerated && n >= step)
+    {
+        Vector256<int> acc0 = Vector256<int>.Zero, acc1 = Vector256<int>.Zero;
+        for (; i + 2 * step <= n; i += 2 * step)          // 16 per iteration
+        {
+            acc0 += Vector256.LoadUnsafe(ref start, i);
+            acc1 += Vector256.LoadUnsafe(ref start, i + step);
+        }
+        for (; i + step <= n; i += step) acc0 += Vector256.LoadUnsafe(ref start, i);
+        sum = Vector256.Sum(acc0 + acc1);                 // horizontal, once
+    }
+    for (; i < n; i++) sum += Unsafe.Add(ref start, i);   // tail: n mod 8 elements
+    return sum;
+}
+\end{lstlisting}
+\end{frame}
+
+\begin{frame}[fragile]{Worked example 1: what the JIT made of it (this machine)}
+\begin{columns}[T]
+\begin{column}{0.55\textwidth}
+\begin{lstlisting}[style=asm]
+G_M000_IG03:                         ; n >= 8
+       vxorps   ymm0, ymm0, ymm0
+       vxorps   ymm1, ymm1, ymm1
+       cmp      rcx, 16
+       jb       SHORT G_M000_IG05
+G_M000_IG04:                         ; L1
+       vpaddd   ymm0, ymm0, ymmword ptr [rax+4*rdx]
+       vpaddd   ymm1, ymm1, ymmword ptr [rax+4*rdx+0x20]
+       add      rdx, 16
+       lea      r8, [rdx+0x10]
+       cmp      r8, rcx
+       jbe      SHORT G_M000_IG04
+G_M000_IG06:                         ; L2
+       vpaddd   ymm0, ymm0, ymmword ptr [rax+4*rdx]
+       ...
+G_M000_IG09:                         ; L3 tail
+       add      r8d, dword ptr [rax+4*rdx]
+\end{lstlisting}
+\end{column}
+\begin{column}{0.42\textwidth}\small
+\begin{itemize}
+  \item Labels and \cs{;} comments added; instructions verbatim (147 bytes in total).
+  \item \cs{ymm} registers and packed \cs{vpaddd} with a memory operand: load fused into the add.
+  \item No bounds check anywhere: \cs{LoadUnsafe} trusts our invariant.
+  \item The \cs{IsHardwareAccelerated} test has vanished (folded to true).
+  \item \cs{vzeroupper} before \cs{ret} (not shown) avoids AVX/SSE transition penalties in the caller.
+\end{itemize}
+\end{column}
+\end{columns}
+\end{frame}
+
+\begin{frame}{Worked example 1: answers and interpretation}
+\small
+\textbf{(a)} L1 runs $\lfloor n/16 \rfloor$ times, L2 at most once (when $n \bmod 16 \ge 8$), the tail $n \bmod 8$ times. Observed: equal to the scalar sum for every length 0--100 and for 1,000,003 random \cs{int}s (both $-876{,}104{,}300$, wrapped).
+
+\medskip
+\textbf{(b)} Two's-complement addition mod $2^{32}$ is associative and commutative and each lane wraps like the scalar \cs{int} (Proposition 3).
+
+\medskip
+\textbf{(c)} \cs{float}: $4 \times 2 = 8$ accumulators. \cs{int}: $1 \times 3 = 3$ by the adder, but 2 loads/cycle cap the loop at 2 vectors/cycle: 2 accumulators reach the bound.
+
+\medskip
+\textbf{(d)} L1: 64 G\,int/s; DRAM: $20/4 = 5$ G\,int/s, $12.8\times$ less --- bandwidth bound. Benchmark on L1/L2-resident data (tens to hundreds of KiB), report DRAM separately.
+
+\medskip
+\textbf{Interpretation:} the measured $8.1\times$ (64 KiB) and $2.3\times$ (64 MiB) on the i7-9750H are (c) and (d) seen from the outside.
 \end{frame}
 
 % ---------------------------------------------------------------
+\begin{frame}{Worked example 2 (L10 Q8): mask $\to$ count and index}
+\small
+\textbf{Source:} List L10, Question 8 (original; asserted by \cs{SimdChecks}). The 32 bytes \cs{"the quick brown fox jumps over t"} are loaded into \cs{Vector256<byte> v}.
+\begin{enumerate}[(a)]
+  \item What does \cs{Vector256.Equals(v, Vector256.Create((byte)'o'))} contain, and what \cs{uint} does \cs{ExtractMostSignificantBits} return (hex)?
+  \item Turn it into the number of matches and the first index with one \cs{BitOperations} call each.
+  \item Write \cs{IndexOfByte} that returns as soon as a vector contains a match, and say how to test it.
+\end{enumerate}
+\medskip
+\centering
+\begin{tikzpicture}[font=\tiny,x=0.36cm,y=0.45cm]
+  \foreach \c [count=\k from 0] in {t,h,e,\_,q,u,i,c,k,\_,b,r,o,w,n,\_,f,o,x,\_,j,u,m,p,s,\_,o,v,e,r,\_,t}
+    {\node[draw,minimum width=0.36cm,minimum height=0.45cm,inner sep=0pt] at (\k,1) {\c}; }
+  \foreach \k in {0,...,31} \node at (\k,0.25) {\k};
+  \foreach \k in {12,17,26} \node[draw,fill=ok!40,minimum width=0.36cm,minimum height=0.45cm,inner sep=0pt] at (\k,1) {o};
+\end{tikzpicture}
+\end{frame}
+
+\begin{frame}[fragile]{Worked example 2: steps and answer}
+\small
+\textbf{(a)} Lanes 12, 17, 26 become \cs{0xFF}, the rest \cs{0x00}. Bit $k$ of the mask = top bit of lane $k$: $2^{12} + 2^{17} + 2^{26} = \cs{0x04021000}$.
+\textbf{(b)} \cs{PopCount} $= 3$; \cs{TrailingZeroCount} $= 12$ (observed: \cs{mask=0x04021000 popcount=3 tzcnt=12}).
+\begin{lstlisting}
+static int IndexOfByte(ReadOnlySpan<byte> data, byte value)
+{
+    int i = 0;
+    if (Vector256.IsHardwareAccelerated) {
+        Vector256<byte> target = Vector256.Create(value);
+        for (; i <= data.Length - Vector256<byte>.Count; i += Vector256<byte>.Count) {
+            uint mask = Vector256.Equals(Vector256.Create(data[i..]), target).ExtractMostSignificantBits();
+            if (mask != 0) return i + BitOperations.TrailingZeroCount(mask);
+        } }
+    for (; i < data.Length; i++) if (data[i] == value) return i;
+    return -1;
+}
+\end{lstlisting}
+\textbf{(c)} Test vs.\ \cs{span.IndexOf} for lengths 0--200, 9 values, small alphabet: all passed. In production call \cs{span.IndexOf}.
+\end{frame}
+
+\begin{frame}[fragile]{Worked example 2: the compare-mask loop in machine code}
+\begin{columns}[T]
+\begin{column}{0.55\textwidth}
+\begin{lstlisting}[style=asm]
+; K:CountByte, this machine (excerpt)
+       vmovd    xmm0, edx
+       vpbroadcastb ymm0, ymm0      ; Create(target)
+G_M000_IG03:
+       movsxd   r11, r8d
+       vpcmpeqb ymm1, ymm0, ymmword ptr [rax+r11]
+       vpmovmskb r11d, ymm1         ; 32 bits
+       popcnt   r11d, r11d
+       add      r10d, r11d
+       add      r8d, 32
+       cmp      r8d, r9d
+       jle      SHORT G_M000_IG03
+\end{lstlisting}
+\end{column}
+\begin{column}{0.42\textwidth}\small
+\begin{itemize}
+  \item One API call, one instruction: \cs{Equals} $\to$ \cs{vpcmpeqb}, \cs{ExtractMostSignificantBits} $\to$ \cs{vpmovmskb}, \cs{PopCount} $\to$ \cs{popcnt}.
+  \item 32 bytes per iteration, no branch on the data.
+  \item The scalar tail (not shown) keeps a bounds check: \cs{s[i]} with an \cs{int} index the JIT could not prove safe.
+  \item Measured: 256 KiB, ratio 0.06 vs.\ the scalar loop (next section).
+\end{itemize}
+\end{column}
+\end{columns}
+\end{frame}
+
+% ---------------------------------------------------------------
+\begin{frame}{Worked example 3 (L10 Q9): why a vector \texttt{float} sum differs}
+\small
+\textbf{Source:} List L10, Question 9 (original; asserted by \cs{SimdChecks}). \cs{float[] f} has 16 elements: \cs{f[0] = 16777216f} ($2^{24}$), \cs{f[1..15] = 1f}.
+\begin{enumerate}[(a)]
+  \item Scalar loop \cs{s += f[i]}: result and why?
+  \item \cs{Vector256}: add \cs{f[0..7]} and \cs{f[8..15]} lane-wise, then \cs{Vector256.Sum}. Result? Does the horizontal order matter?
+  \item Which is closer to the exact sum; what does it imply for tests?
+\end{enumerate}
+\medskip
+\textbf{Method.} \cs{float} has a 24-bit significand: between $2^{24}$ and $2^{25}$ representable values are 2 apart; ties round to even.
+
+\medskip
+\textbf{Steps.} (a) $2^{24} + 1$ is halfway between $2^{24}$ and $2^{24} + 2$; round to even gives $2^{24}$. Each of the 15 additions is lost: $s = 16{,}777{,}216$.
+(b) Lane 0: $2^{24} + 1 \to 2^{24}$; lanes 1--7: $1 + 1 = 2$. Then $2^{24} + 7 \times 2$: every partial sum is $2^{24}$ + even, exact in any order: $16{,}777{,}230$.
+\end{frame}
+
+\begin{frame}{Worked example 3: answer and interpretation}
+\begin{center}\small
+\begin{tabular}{lrr}\toprule
+ & value & error\\\midrule
+exact ($2^{24} + 15$, in \cs{double}) & 16,777,231 & --\\
+scalar loop & 16,777,216 & 15 (rel.\ $8.9 \times 10^{-7}$)\\
+\cs{Vector256} (8 partial sums) & 16,777,230 & 1 (rel.\ $6.0 \times 10^{-8}$)\\\bottomrule
+\end{tabular}
+\end{center}
+\small Observed in \cs{SimdChecks}: \cs{scalar=16777216 vector=16777230 exact=16777231}.
+\begin{itemize}\small
+  \item The vector result is \emph{different} --- here better, because partial sums keep small terms together; neither is ``the'' answer.
+  \item Tests: compare against a \cs{double} (or compensated) reference with a tolerance relative to the magnitude; never \cs{==} between scalar and vector \cs{float} results.
+  \item Different widths (128/256/512) give different groupings, hence possibly different results on different machines.
+\end{itemize}
+\end{frame}
+
+% ---------------------------------------------------------------
+\begin{frame}[fragile]{Worked example 4 (L10 Q10): what \texttt{LoadUnsafe} gives up --- problem}
+\begin{lstlisting}
+static int SumBuggy(ReadOnlySpan<int> s)
+{
+    ref int r = ref MemoryMarshal.GetReference(s);
+    var acc = Vector256<int>.Zero;
+    for (int i = 0; i < s.Length; i += 8) acc += Vector256.LoadUnsafe(ref r, (nuint)i);
+    return Vector256.Sum(acc);
+}
+int[] backing = Enumerable.Range(1, 16).ToArray();     // 1, 2, ..., 16
+int x = SumBuggy(backing.AsSpan(0, 13));
+\end{lstlisting}
+\small
+\begin{enumerate}[(a)]
+  \item What is \cs{x}, what is the correct sum, and why is there no exception?
+  \item Fix it with a scalar tail; then write a \cs{Max} with \emph{no} scalar tail using one overlapping final load. Why is that valid for \cs{Max} and not for \cs{Sum}?
+  \item With pointers inside \cs{fixed (int* p = a)}: where does the \cs{fixed} go relative to the loop?
+\end{enumerate}
+\hfill\textit{Source: L10 Q10 (original; asserted by \cs{SimdChecks}).}
+\end{frame}
+
+\begin{frame}[fragile]{Worked example 4: steps}
+\small
+\textbf{(a)} Iterations $i = 0$ and $i = 8$; the second load reads elements 8--15, three beyond the span's 13. They exist in \cs{backing} (14, 15, 16): \cs{x} $= 136$ instead of $91$. No bounds check $\Rightarrow$ undefined behaviour: here a silent wrong answer, at a page end an access violation. Observed: \cs{buggy=136 correct=91}.
+
+\textbf{(b)} Correct bound: \cs{i <= s.Length - 8}, then a tail. Overlapping tail for \cs{Max}:
+\begin{lstlisting}
+static int MaxVector(ReadOnlySpan<int> s)        // s.Length >= 8 here
+{
+    ref int r = ref MemoryMarshal.GetReference(s);
+    var acc = Vector256.LoadUnsafe(ref r);
+    int i = 8;
+    for (; i <= s.Length - 8; i += 8)
+        acc = Vector256.Max(acc, Vector256.LoadUnsafe(ref r, (nuint)i));
+    acc = Vector256.Max(acc, Vector256.LoadUnsafe(ref r, (nuint)(s.Length - 8)));  // overlaps
+    int best = acc[0];
+    for (int k = 1; k < 8; k++) best = Math.Max(best, acc[k]);
+    return best;
+}
+\end{lstlisting}
+\end{frame}
+
+\begin{frame}{Worked example 4: answer and interpretation}
+\small
+\begin{itemize}
+  \item For $n = 13$ the last load covers elements 5--12; elements 5--7 are seen twice. $\max(x, x) = x$: unchanged. A sum would count them twice. Valid for idempotent operations: max, min, any, all, and/or.
+  \item Observed: \cs{MaxVector} equals \cs{a.Max()} for every length 1--100.
+  \item \textbf{(c)} One \cs{fixed} around the whole loop: a pin per iteration adds work in the hot loop and, if a GC runs, a pinned object every time (Class 09). Short pins only; long-lived buffers on the POH or in native memory.
+\end{itemize}
+\pitfall{Every \texttt{Unsafe}/pointer kernel needs a test against the scalar reference for all lengths $0 \ldots 3W$ (every tail size), plus unaligned starts and spans that end inside a larger array --- exactly the case that hid the bug in (a).}
+\end{frame}
+
+% ---------------------------------------------------------------
+\begin{frame}{Worked example 5 (L10 Q3 = H\&P 4.12): roofline for an FDTD kernel}
+\small
+\textbf{Source:} Hennessy \& Patterson 6e, ch.~4, Exercise 4.12, printed pp.~362--363; List L10 Q3. The kernel (a SPEC06fp FDTD loop) per inner iteration reads \cs{IDx[index]}, \cs{Hz[index]}, \cs{Hz[index-incrementY]}, \cs{dy[y]}, \cs{Hy[index]}, \cs{Hy[index-incrementZ]}, \cs{dz[z]}, \cs{Ca[material]}, \cs{Cb[material]}, \cs{Ex[index]} and writes \cs{Ex[index]}; all \cs{float} (\cs{IDx} unsigned int). Processor: 30 GB/s, 85 GFLOP/s peak.
+
+\medskip
+\textbf{Steps.}
+\begin{enumerate}
+  \item Bytes (no reuse): 10 reads $\times$ 4 B $+$ 1 write $\times$ 4 B $= 44$ B. FLOPs: \cs{dH1}, \cs{dH2}: 2 subtractions + 2 divisions; \cs{Ex}: 2 multiplications, 1 subtraction, 1 addition $\Rightarrow 8$.
+  \item $I = 8/44 \approx 0.18$ FLOP/B.
+  \item Bandwidth limit: $30 \times 0.18 = 5.45$ GFLOP/s. Ridge: $I^* = 85/30 = 2.83$ FLOP/B.
+\end{enumerate}
+\end{frame}
+
+\begin{frame}{Worked example 5: answer and interpretation}
+\begin{columns}[T]
+\begin{column}{0.52\textwidth}\small
+\begin{itemize}
+  \item (a) $I \approx 0.18$ FLOP/B. (c) Memory bound: at most 5.45 GFLOP/s, 6.4\,\% of peak. (d) attainable $= \min(85, 30I)$, ridge 2.83 FLOP/B.
+  \item (b) Vectorizable along \cs{z} (consecutive elements, no carried dependence); \cs{Ca[material]}, \cs{Cb[material]} need gathers, the \cs{if} becomes a mask, \cs{dy[y]} a broadcast.
+  \item The L10 key notes that the H\&P manual places the ridge at $85/4$; the correct ridge is $85/30$.
+  \item Lesson: SIMD helps this kernel only if blocking makes data cache-resident (raising effective $B$).
+\end{itemize}
+\end{column}
+\begin{column}{0.45\textwidth}
+\centering
+\begin{tikzpicture}[font=\scriptsize,x=1.1cm,y=0.032cm]
+  \draw[-{Stealth}] (0,0) -- (4.3,0) node[below left] {$I$};
+  \draw[-{Stealth}] (0,0) -- (0,100) node[above] {GFLOP/s};
+  \draw[thick,accent] (0,0) -- (2.83,85) -- (4.1,85);
+  \draw[dashed] (2.83,0) node[below] {2.83} -- (2.83,85);
+  \node[accent,anchor=south] at (3.5,85) {85};
+  \fill[warn] (0.18,5.45) circle (2pt);
+  \node[warn,anchor=east] (fd) at (1.3,62) {FDTD};
+  \draw[-{Stealth},warn] (fd.south) -- (0.2,8);
+  \node[warn,anchor=north] at (fd.south) {\tiny(0.18, 5.45)};
+\end{tikzpicture}
+\end{column}
+\end{columns}
+\end{frame}
+
+% ===============================================================
+\section{Code}
 \begin{frame}[fragile]{Comparisons give masks: counting a byte}
 \begin{lstlisting}
 static int CountByte(ReadOnlySpan<byte> s, byte target)
@@ -189,20 +963,11 @@ static int CountByte(ReadOnlySpan<byte> s, byte target)
     return count;
 }
 \end{lstlisting}
-\small \cs{Equals} sets a lane to all ones where equal; \cs{ExtractMostSignificantBits} packs one bit per lane into a \cs{uint}; \cs{PopCount} counts them. No branch on the data.
+\small Verify: compare with \cs{s.Count(target)} for every length and several targets (as \cs{SimdChecks} does).
 \end{frame}
 
 % ---------------------------------------------------------------
 \begin{frame}[fragile]{Masks for branch-free selection}
-\centering
-\begin{tikzpicture}[font=\scriptsize,x=1.0cm,y=0.5cm]
-  \foreach \i/\v in {0/3,1/-1,2/7,3/-5} \node[draw,minimum width=1cm] at (\i,3) {\v};
-  \node[anchor=east] at (-0.6,3) {\cs{v}};
-  \foreach \i/\v/\c in {0/1..1/ok!25,1/0..0/white,2/1..1/ok!25,3/0..0/white} \node[draw,fill=\c,minimum width=1cm] at (\i,2) {\v};
-  \node[anchor=east] at (-0.6,2) {\cs{v > 0}};
-  \foreach \i/\v in {0/3,1/0,2/7,3/0} \node[draw,fill=accent!15,minimum width=1cm] at (\i,1) {\v};
-  \node[anchor=east] at (-0.6,1) {result};
-\end{tikzpicture}
 \begin{lstlisting}
 // ReLU / clamp-at-zero over a span, one vector at a time
 Vector256<float> v    = Vector256.LoadUnsafe(ref r, (nuint)i);
@@ -210,7 +975,12 @@ Vector256<float> mask = Vector256.GreaterThan(v, Vector256<float>.Zero);
 Vector256.ConditionalSelect(mask, v, Vector256<float>.Zero).StoreUnsafe(ref dst, (nuint)i);
 // (here Vector256.Max(v, Zero) is shorter; ConditionalSelect is the general tool)
 \end{lstlisting}
-\small This is the SIMD form of Class 05's branch-free selection: both sides are computed, the mask picks per lane.
+\begin{itemize}\small
+  \item The SIMD form of Class 05's branch-free selection: both sides computed, the mask picks per lane.
+  \item No branch misprediction regardless of the data pattern; the cost is computing both sides.
+  \item \cs{StoreUnsafe} writes 8 floats: the destination must have room --- same tail discipline as loads.
+  \item For filtering (keep only the positive values, compacted) you need a \emph{compress} operation: AVX-512 has one; on AVX2 it takes a shuffle table. This is where hand-written kernels get hard.
+\end{itemize}
 \end{frame}
 
 % ---------------------------------------------------------------
@@ -237,83 +1007,44 @@ static float Dot(ReadOnlySpan<float> a, ReadOnlySpan<float> b)
 \small The length check is not optional: \cs{LoadUnsafe} would read past \cs{b} silently. On Arm64, add an \cs{AdvSimd.IsSupported} branch (\cs{AdvSimd.FusedMultiplyAdd}).
 \end{frame}
 
-% ---------------------------------------------------------------
-\begin{frame}{AVX-512 and \texttt{Vector512<T>}}
-\begin{itemize}\small
-  \item 512-bit registers, 32 of them on x64, plus \textbf{mask registers} for per-lane predication.
-  \item Availability varies by vendor and CPU generation: query \cs{Vector512.IsHardwareAccelerated} (or \cs{Avx512F.IsSupported}) --- never assume.
-  \item On some cores, heavy 512-bit (and even 256-bit) code lowers the clock frequency (``frequency licences''), which can cancel the width gain; the runtime may also decline to accelerate \cs{Vector512} on parts where that is known to hurt.
-  \item Twice the lanes does not mean twice the speed when data comes from L3 or DRAM.
-\end{itemize}
-\keyidea{Write width-generic code (or one path per width) and let the lab decide: measure \texttt{Vector256} vs \texttt{Vector512} on the same machine, same data, same run.}
-\end{frame}
-
-% ---------------------------------------------------------------
-\begin{frame}{When SIMD cannot help: arithmetic intensity}
-\[
-  I = \frac{\text{operations}}{\text{bytes moved from memory}}, \qquad
-  \text{rate} \le \min\bigl(P_{\text{peak}},\; I \cdot B\bigr)
-\]
+\begin{frame}[fragile]{\texttt{Fma.MultiplyAdd} in machine code (this machine)}
 \begin{columns}[T]
-\begin{column}{0.55\textwidth}\small
-$P_{\text{peak}}$: compute peak; $B$: bandwidth of the level the data comes from.
-\begin{itemize}
-  \item \cs{int} sum: 1 add per 4 B, $I = 0.25$ op/B --- low.
-  \item From DRAM, the loop is \textbf{bandwidth bound}: wider vectors add little.
-  \item From L1/L2, it is compute bound: SIMD shines.
-\end{itemize}
-\end{column}
-\begin{column}{0.42\textwidth}
-\centering
-\begin{tikzpicture}[font=\scriptsize,x=0.9cm,y=0.75cm]
-  \draw[-{Stealth}] (0,0) -- (4.6,0) node[below left] {$I$ (op/B)};
-  \draw[-{Stealth}] (0,0) -- (0,3) node[above] {rate};
-  \draw[thick,accent] (0,0) -- (2,2.4) -- (4.4,2.4);
-  \node[accent,anchor=south] at (3.3,2.4) {compute roof};
-  \node[accent,rotate=50] at (0.8,1.35) {$I\cdot B$};
-  \draw[dashed,warn] (0.45,0) -- (0.45,0.54) node[above left] {sum};
-\end{tikzpicture}
-\end{column}
-\end{columns}
-\medskip
-\small This is why the lab keeps data L2-resident: to measure the SIMD effect, not the memory system (Class 06).
-\end{frame}
-
-% ---------------------------------------------------------------
-\begin{frame}[fragile]{Unsafe code: when bounds checks and copies must go}
-\begin{columns}[T]
-\begin{column}{0.58\textwidth}
-\begin{lstlisting}
-// Reinterpret, no copy (sizes must divide).
-ReadOnlySpan<int> ints =
-    MemoryMarshal.Cast<byte, int>(bytes);
-
-// Managed-ref arithmetic: GC-aware, no pin.
-ref int r = ref MemoryMarshal.GetReference(span);
-int x = Unsafe.Add(ref r, 3);
-
-// Pointers: needs <AllowUnsafeBlocks>.
-unsafe static long SumPtr(int[] data)
-{
-    long sum = 0;
-    fixed (int* p = data)
-    {
-        int* end = p + data.Length;
-        for (int* q = p; q < end; q++) sum += *q;
-    }
-    return sum;
-}
+\begin{column}{0.52\textwidth}
+\begin{lstlisting}[style=asm]
+; K:Dot, main loop (FullOpts)
+G_M000_IG04:
+       movsxd   r11, r10d
+       vmovups  ymm1, ymmword ptr [r8+4*r11]
+       vfmadd231ps ymm0, ymm1, ymmword ptr [rax+4*r11]
+       add      r10d, 8
+       cmp      r10d, r9d
+       jle      SHORT G_M000_IG04
 \end{lstlisting}
 \end{column}
-\begin{column}{0.4\textwidth}\small
+\begin{column}{0.45\textwidth}\small
 \begin{itemize}
-  \item \cs{MemoryMarshal}/\cs{Unsafe}: no bounds checks, but the GC still tracks \cs{ref}s.
-  \item Pointers need \cs{fixed} (pinning) or native memory (\cs{NativeMemory.Alloc}).
-  \item Fixed-size buffers: \cs{fixed int buf[16];} in an \cs{unsafe struct} (Hejlsberg ch.~18), or \cs{[InlineArray]} (Class 07) without \cs{unsafe}.
-  \item An out-of-range \cs{Unsafe.Add} is memory corruption, not an exception.
+  \item One fused multiply-add per 8 floats, rounding once ($x \cdot y + z$ rounded, not $\mathrm{fl}(\mathrm{fl}(xy) + z)$): results differ from separate multiply and add.
+  \item \textbf{One accumulator} \cs{ymm0}: the FMA latency is a chain. By Proposition 4 this loop needs several accumulators to reach FMA throughput --- an exercise below.
+  \item The horizontal sum after the loop uses \cs{vpermilps} + \cs{vaddps} pairs (in the full listing).
 \end{itemize}
 \end{column}
 \end{columns}
+\end{frame}
+
+% ---------------------------------------------------------------
+\begin{frame}[fragile]{ISA dispatch: one path per capability, scalar always present}
+\begin{lstlisting}
+if (Vector512.IsHardwareAccelerated)      { /* Vector512<T> path   -- untested on this CPU */ }
+else if (Avx2.IsSupported)                { /* Vector256<T> / Avx2-only instructions      */ }
+else if (AdvSimd.IsSupported)             { /* Vector128<T> / AdvSimd path on Arm64       */ }
+else                                      { /* scalar path: always present, always tested */ }
+\end{lstlisting}
+\begin{itemize}\small
+  \item The JIT folds every test to a constant: the method keeps only the taken branch (the \cs{Sum512} listing).
+  \item Test the other branches by disabling ISAs per run: \cs{DOTNET\_EnableAVX2=0}, \cs{DOTNET\_EnableAVX512F=0} (as BenchmarkDotNet job environment variables in the lab).
+  \item Prefer width-generic helpers (\cs{Vector128/256/512} share the API) so the paths differ only in the type.
+  \item Fog \emph{Optimizing software in C++} \S13: making critical code in multiple versions for different instruction sets --- the same idea in C++.
+\end{itemize}
 \end{frame}
 
 % ---------------------------------------------------------------
@@ -326,113 +1057,278 @@ float total = TensorPrimitives.Sum(samples);   // NuGet System.Numerics.Tensors
 TensorPrimitives.Multiply(x, y, destination);  // element-wise
 \end{lstlisting}
 \begin{itemize}\small
-  \item These are written by the runtime team per ISA, tested, and improve every release (Toub's yearly ``Performance Improvements in .NET'' posts).
-  \item Your hand-written kernel must \textbf{beat} them in a benchmark to justify its code and its risk.
-  \item The lab target is ``within 20\% of \cs{TensorPrimitives.Sum} / \cs{span.Count}'': matching the library is the realistic bar.
+  \item Written per ISA by the runtime team, tested, improved every release (Toub's yearly ``Performance Improvements in .NET'' posts).
+  \item Measured here: hand-written \cs{V256Mask} count 12.45 $\mu$s vs.\ \cs{span.Count} 10.68 $\mu$s on 256 KiB --- the BCL was faster; ours is within the lab's 20\,\% bar.
+  \item Your kernel must \textbf{beat} the library in a benchmark to justify its code and its risk.
 \end{itemize}
 \end{frame}
 
 % ---------------------------------------------------------------
-\begin{frame}[fragile]{Verify the code the JIT generated}
-\begin{columns}[T]
-\begin{column}{0.56\textwidth}
+\begin{frame}[fragile]{Testing a vector kernel}
 \begin{lstlisting}
-[DisassemblyDiagnoser(maxDepth: 2)]
-[MemoryDiagnoser]
+var rng = new Random(10);                         // fixed seed: reproducible
+for (int len = 0; len <= 100; len++)              // every tail size, many times over
+{
+    int[] a = new int[len];
+    for (int k = 0; k < len; k++) a[k] = rng.Next(int.MinValue, int.MaxValue);
+    Check(SumVector256(a) == SumScalar(a), $"int sum len={len}");
+}
+int[] backing = Enumerable.Range(1, 16).ToArray();
+Check(SumVector256(backing.AsSpan(0, 13)) == 91, "span ending inside a larger array");
+\end{lstlisting}
+\begin{itemize}\small
+  \item From \cs{Listas/check/L10/SimdChecks}: random values over the full range (overflow included), lengths $0 \ldots \geq 3W$.
+  \item Spans that end inside a larger array catch overruns that a bare array would hide (out-of-bounds reads hit real data).
+  \item Run the same tests with \cs{DOTNET\_EnableAVX2=0}: the fallback path must pass too (it does here).
+  \item \cs{float} kernels: compare with a \cs{double} reference and a relative tolerance.
+\end{itemize}
+\end{frame}
+
+% ===============================================================
+\section{Empirical side}
+\begin{frame}[fragile]{BenchmarkDotNet methodology for SIMD}
+\begin{lstlisting}
 public class SumBench
 {
-    int[] _data = null!;
-    [GlobalSetup]
-    public void Setup() => _data =
-        Enumerable.Range(0, 64 * 1024).ToArray();
+    [Params(16_384, 16_777_216)] public int N;   // 64 KiB (L2-resident) and 64 MiB (DRAM)
+    int[] _a = null!;
+    [GlobalSetup] public void Setup() { var r = new Random(1); _a = new int[N]; for (int i = 0; i < N; i++) _a[i] = r.Next(); }
     [Benchmark(Baseline = true)]
-    public int Scalar() => Kernels.SumScalar(_data);
-    [Benchmark]
-    public int V256() => Kernels.SumVector(_data);
+    public int Scalar() { int t = 0; var a = _a; for (int i = 0; i < a.Length; i++) t += a[i]; return t; }
+    [Benchmark] public int VectorT()    { /* Vector<int>, 1 accumulator */ }
+    [Benchmark] public int V256OneAcc() { /* Vector256, 1 accumulator   */ }
+    [Benchmark] public int V256TwoAcc() { /* SumVector256 above         */ }
 }
 \end{lstlisting}
-\begin{lstlisting}[language=bash]
-DOTNET_JitDisasm=SumVector dotnet run -c Release
-\end{lstlisting}
-\end{column}
-\begin{column}{0.41\textwidth}\footnotesize
-\begin{itemize}
-  \item In the listing look for \texttt{ymm} (256-bit) or \texttt{zmm} (512-bit) registers and packed instructions (\texttt{vpaddd}, \texttt{vmovdqu}, \texttt{vpcmpeqb}).
-  \item \texttt{xmm} with scalar instructions (\texttt{addss}, \texttt{add}) means the vector path did not run.
-  \item Check that no bounds-check compare/branch sits inside the hot loop.
-  \item 64 Ki \cs{int}s = 256 KiB: pick a size that fits \emph{your} L2.
+\begin{itemize}\small
+  \item Baseline in the \emph{same run}: report \textbf{Ratio}, not absolute ns (clock varies on a laptop).
+  \item \cs{[Params]} sizes chosen against the cache sizes of \emph{this} CPU (L2 256 KB/core, L3 12 MB).
+  \item Return the result (no dead-code elimination); data built in \cs{[GlobalSetup]}, outside the timing.
+  \item \cs{[DisassemblyDiagnoser]} prints the measured code (lab); here \cs{DOTNET\_JitDisasm} was used.
 \end{itemize}
-\end{column}
-\end{columns}
 \end{frame}
 
 % ---------------------------------------------------------------
-\begin{frame}{Pitfalls}
+\begin{frame}{Result: \texttt{int} sum, L2 vs DRAM (this machine)}
+\centering\small
+\begin{tabular}{@{}lrrrrr@{}}\toprule
+Method & $N$ & Mean & Error & Ratio & RatioSD\\\midrule
+\cs{Scalar} & 16,384 & 10.303 $\mu$s & 0.989 $\mu$s & 1.01 & 0.11\\
+\cs{VectorT} & 16,384 & 2.797 $\mu$s & 0.218 $\mu$s & 0.27 & 0.03\\
+\cs{V256OneAcc} & 16,384 & 1.863 $\mu$s & 0.324 $\mu$s & 0.18 & 0.03\\
+\cs{V256TwoAcc} & 16,384 & 1.271 $\mu$s & 0.207 $\mu$s & 0.12 & 0.02\\\midrule
+\cs{Scalar} & 16,777,216 & 12,607 $\mu$s & 1,090 $\mu$s & 1.01 & 0.11\\
+\cs{VectorT} & 16,777,216 & 6,497 $\mu$s & 511 $\mu$s & 0.52 & 0.05\\
+\cs{V256OneAcc} & 16,777,216 & 5,438 $\mu$s & 612 $\mu$s & 0.43 & 0.05\\
+\cs{V256TwoAcc} & 16,777,216 & 5,434 $\mu$s & 576 $\mu$s & 0.43 & 0.05\\\bottomrule
+\end{tabular}
+
+\scriptsize BenchmarkDotNet 0.15.8, .NET 10.0.1 (RyuJIT x86-64-v3, VectorSize=256), Intel Core i7-9750H, Windows 11; WarmupCount=3, IterationCount=15. BDN removed 1--2 outliers per method and flagged \cs{V256TwoAcc} (64 KiB) as possibly bimodal.
+\end{frame}
+
+% ---------------------------------------------------------------
+\begin{frame}{Reading the result with the theory}
 \begin{itemize}\small
-  \item No \cs{IsHardwareAccelerated}/\cs{IsSupported} guard: \cs{PlatformNotSupportedException} or a slow software fallback.
-  \item Forgetting the scalar tail, or an off-by-one in the main-loop bound: wrong results or out-of-bounds reads with \cs{LoadUnsafe}.
-  \item Horizontal operations (\cs{Sum}, shuffles) inside the inner loop.
+  \item \textbf{L2, two accumulators}: $10.303 / 1.271 = 8.1\times$ --- the lane bound $W = 8$ (Proposition 1). The lab target ``Ratio $\le 0.167$'' is met.
+  \item \textbf{One vs two accumulators}: 0.18 $\to$ 0.12; breaking the chain and halving loop overhead (Proposition 4).
+  \item \textbf{\cs{Vector<T>}} (also 8 lanes here, one accumulator, a \cs{Slice} per iteration): 0.27 --- same width, more overhead.
+  \item \textbf{DRAM}: every vector version lands at 0.43--0.52; one or two accumulators no longer matter. $64\,\text{MiB} / 5.434\,\text{ms} \approx 12.35$ GB/s: the memory roof (Proposition 5).
+  \item Byte count, 256 KiB: scalar 211.00 $\mu$s, \cs{V256Mask} 12.45 $\mu$s (ratio 0.06, 32 lanes), \cs{span.Count} 10.68 $\mu$s (0.05).
+\end{itemize}
+\keyidea{Two sizes, one table: the same code is compute bound at 64 KiB and memory bound at 64 MiB.}
+\end{frame}
+
+% ---------------------------------------------------------------
+\begin{frame}{Statistics: what the columns mean and how to compare}
+\begin{itemize}\small
+  \item \textbf{Mean}: average of the measured iterations (after warm-up; outliers removed by BDN's default rule).
+  \item \textbf{Error}: half-width of the 99.9\,\% confidence interval of the mean. \textbf{StdDev}: spread of the iterations.
+  \item \textbf{Ratio / RatioSD}: per-iteration ratio to the baseline and its spread --- the number to report.
+  \item Two methods differ convincingly only if their intervals do not overlap: \cs{V256Mask} $12.45 \pm 1.92$ vs.\ \cs{span.Count} $10.68 \pm 1.37$ $\mu$s overlap --- ``within 20\,\%'' is all we can claim.
+  \item Multimodal warnings mean the distribution has several modes (frequency changes, interrupts, alignment): rerun, and do not trust a single mean.
+  \item Repeat the whole run on another day before believing a 5\,\% difference.
+\end{itemize}
+\end{frame}
+
+% ---------------------------------------------------------------
+\begin{frame}{Threats to validity in SIMD benchmarks}
+\begin{itemize}\small
+  \item \textbf{Wrong memory level}: DRAM-sized data measures the memory system, not SIMD; too-small data measures call overhead.
+  \item \textbf{Clock}: turbo, thermal throttling and power plans on a laptop; frequency licences on servers. Same-run ratios mitigate.
+  \item \textbf{Dead-code elimination}: a result that is never used can be removed; return it.
+  \item \textbf{Alignment}: a different array start can change cache-line splits between runs; a source of bimodality.
+  \item \textbf{Tiering}: BDN warms up to Tier1; a quick \cs{Stopwatch} test may time Tier0 code.
+  \item \textbf{One ISA only}: results on AVX2 say nothing about AVX-512 or Arm64. Name the CPU and its flags in every report (here: i7-9750H, AVX2, no AVX-512).
+  \item \textbf{Correctness}: a fast wrong kernel is worthless --- run the property tests first.
+\end{itemize}
+\end{frame}
+
+% ===============================================================
+\section{Pitfalls}
+\begin{frame}{Pitfalls 1: guards, tails, bounds}
+\begin{itemize}\small
+  \item No \cs{IsHardwareAccelerated}/\cs{IsSupported} guard: \cs{PlatformNotSupportedException} for intrinsics, or a slow software fallback for \cs{Vector256} on hardware without AVX2.
+  \item Forgetting the scalar tail, or \cs{i < n} instead of \cs{i <= n - W} in the main loop: wrong results or out-of-bounds reads with \cs{LoadUnsafe} (worked example 4).
+  \item \cs{Dot}-style kernels without a length check on the second span.
+  \item Assuming \cs{Vector<int>.Count == 8}: it was 4 on this machine with \cs{DOTNET\_EnableAVX2=0}.
+\end{itemize}
+\end{frame}
+
+\begin{frame}{Pitfalls 2: performance traps}
+\begin{itemize}\small
+  \item Horizontal operations (\cs{Sum}, shuffles, \cs{acc[k]} element access) inside the inner loop.
+  \item One accumulator on a long-latency operation (\cs{float} add, FMA): latency bound (Proposition 4).
   \item Benchmarking DRAM-resident data and concluding ``SIMD does not help''.
-  \item Comparing float results bit-for-bit between scalar and vector versions.
-  \item Mixing widths carelessly; assuming AVX-512 exists, or that it is faster.
-  \item Writing intrinsics before checking whether the BCL already has a vectorized method.
+  \item \cs{fixed}-pinning inside the hot loop instead of once around it (Class 09).
+  \item Gathers and strided loads where a layout change (SoA, Class 07) would give contiguous loads.
+  \item Assuming AVX-512 exists, or that it is faster.
 \end{itemize}
-\pitfall{Every \texttt{Unsafe}/pointer kernel needs a test against the scalar reference for all lengths $0 \ldots 3W$ (every tail size) and unaligned starts.}
 \end{frame}
 
-% ---------------------------------------------------------------
-\begin{frame}{Lab brief}
-\labbox{\small \textbf{Folder:} \cs{Labs/lab-10-simd-intrinsics/}
-
-\textbf{Task:} vectorize \cs{Sum}, \cs{Min}/\cs{Max} and ``count occurrences of a byte'' over L2-resident data; scalar baseline in the same run; \cs{[DisassemblyDiagnoser]} on.
-
-\textbf{Target:} $\geq 6\times$ the scalar loop for \cs{int} sum with \cs{Vector256}; a measured \cs{Vector512} vs \cs{Vector256} comparison if your CPU has AVX-512; within 20\% of \cs{TensorPrimitives.Sum} / \cs{span.Count}.
-
-\textbf{Record:} CPU model, ISA support (\cs{Avx2.IsSupported}, \cs{Vector512.IsHardwareAccelerated}), L2 size and the data size you chose.}
-\medskip
+\begin{frame}{Pitfalls 3: correctness and maintenance}
 \begin{itemize}\small
-  \item Correctness first: a property test against the scalar version for random lengths and offsets.
-  \item Then repeat one kernel with DRAM-sized data and explain the change in ratio with arithmetic intensity.
+  \item Comparing \cs{float} results bit-for-bit between scalar and vector versions (worked example 3).
+  \item Testing only the path your CPU takes; never running with ISAs disabled.
+  \item Re-implementing \cs{IndexOf}/\cs{Count}/\cs{SequenceEqual} by hand and ending slower than the BCL (as measured here).
+  \item \cs{MemoryMarshal.Cast} on data whose size is not a multiple of the target type: the tail bytes are silently dropped.
+  \item Keeping a \cs{ref} or pointer into a buffer after it was returned to a pool.
 \end{itemize}
 \end{frame}
 
-% ---------------------------------------------------------------
-\begin{frame}{Readings}
-\begin{itemize}\small
-  \reading{Hennessy \& Patterson, \emph{Computer Architecture} 6e, ch.~4 ``Data-Level Parallelism in Vector, SIMD, and GPU Architectures''}{}
-  \reading{Kusswurm, \emph{Modern X86 Assembly Language Programming} 2e, ch.~4 ``Advanced Vector Extensions''}{}
-  \reading{Kusswurm 2e, ch.~8 ``Advanced Vector Extensions 2''; ch.~12 ``Advanced Vector Extensions 512''}{}
-  \reading{Kusswurm 2e, ch.~15 ``Optimization Strategies and Techniques''}{}
-  \reading{Fog, \emph{Optimizing software in C++} (\cs{optimizing\_cpp}): vector operations}{by topic}
-  \reading{Hejlsberg et al., \emph{The C\# Programming Language} 4e, ch.~18 ``Unsafe Code''}{\S18.7}
-  \reading{MS Learn: ``Use SIMD and hardware intrinsics in .NET''}{learn.microsoft.com}
-  \reading{dotnet/runtime \cs{vectorization-guidelines.md}; BOTR \cs{vectors-and-intrinsics.md}}{github.com}
-\end{itemize}
-\end{frame}
-
-% ---------------------------------------------------------------
-\begin{frame}{Self-check questions}
+\begin{frame}{Misconceptions}
 \begin{enumerate}\small
-  \item How many \cs{short} lanes does a 256-bit register hold, and how many \cs{double}?
-  \item Why is the horizontal \cs{Vector256.Sum} placed after the loop and not inside it?
-  \item What does \cs{Vector256.Equals} return, and how do you turn it into a count?
-  \item When would you choose \cs{Avx2} intrinsics over \cs{Vector256} operators?
-  \item An \cs{int} sum over a 1 GiB array gains little from \cs{Vector512}. Explain with arithmetic intensity.
-  \item Why can a vectorized \cs{float} sum differ from the scalar sum, and how should a test compare them?
-  \item What can go wrong with \cs{LoadUnsafe} that cannot go wrong with \cs{span[i]}?
+  \item \emph{``The JIT vectorizes my loops.''} RyuJIT does not auto-vectorize (Motivation 1).
+  \item \emph{``Wider is always faster.''} Bounded by bandwidth (roofline), the tail, horizontal steps, and possibly the clock.
+  \item \emph{``SIMD needs unsafe code.''} \cs{Vector256} + \cs{span} indexing works; \cs{LoadUnsafe}/\cs{Unsafe} only remove bounds checks.
+  \item \emph{``Unaligned loads are slow.''} On modern x86 mostly not; cache-line splits are what costs.
+  \item \emph{``The vector float result is wrong.''} It is a different rounding of the same sum, often more accurate.
+  \item \emph{``\texttt{Avx512F.IsSupported} means use \texttt{Vector512}.''} Test \cs{Vector512.IsHardwareAccelerated}.
 \end{enumerate}
 \end{frame}
 
-% ---------------------------------------------------------------
+% ===============================================================
+\section{In-class exercises}
+\begin{frame}{Exercise 1: lanes and loop counts}
+\small
+\begin{enumerate}[(a)]
+  \item How many \cs{short} lanes does a \cs{Vector256} hold, and how many \cs{double}?
+  \item For \cs{SumVector256} (two accumulators, $W = 8$) and $n = 100$: how many times does each of the three loops run?
+  \item Same for $n = 13$.
+\end{enumerate}
+\pause
+\medskip
+\textbf{Answers.} (a) $256/16 = 16$ \cs{short}; $256/64 = 4$ \cs{double}. (b) $\lfloor 100/16 \rfloor = 6$ paired iterations (96 elements); $100 \bmod 16 = 4 < 8$ so the single-vector loop runs 0 times; tail $100 \bmod 8 = 4$. (c) $13 < 16$: paired 0; $13 \bmod 16 = 13 \ge 8$: single-vector once; tail $13 \bmod 8 = 5$.
+\end{frame}
+
+\begin{frame}{Exercise 2: a mask by hand}
+\small
+The 16 bytes \cs{"hello, world! ok"} are loaded into a \cs{Vector128<byte> v}.
+\begin{enumerate}[(a)]
+  \item Give \cs{Vector128.Equals(v, Vector128.Create((byte)'o')).ExtractMostSignificantBits()} in hex.
+  \item What do \cs{PopCount} and \cs{TrailingZeroCount} return?
+  \item Which two instructions does the JIT emit for compare and extract on x64?
+\end{enumerate}
+\pause
+\medskip
+\textbf{Answers.} Positions: h0 e1 l2 l3 \textbf{o4} ,5 \_6 w7 \textbf{o8} r9 l10 d11 !12 \_13 \textbf{o14} k15. (a) $2^4 + 2^8 + 2^{14} = \cs{0x4110}$. (b) 3 and 4. (c) \cs{pcmpeqb}/\cs{vpcmpeqb} and \cs{pmovmskb}/\cs{vpmovmskb} (the 256-bit forms appear in the \cs{CountByte} listing).
+\end{frame}
+
+\begin{frame}{Exercise 3: roofline for SAXPY}
+\small
+\cs{y[i] = a * x[i] + y[i]} over \cs{float} arrays far larger than the caches, on a core with 20 GB/s DRAM bandwidth and a compute peak far above it.
+\begin{enumerate}[(a)]
+  \item FLOPs and DRAM bytes per element? Arithmetic intensity?
+  \item Attainable GFLOP/s?
+  \item Would \cs{Vector512} instead of \cs{Vector256} help here?
+\end{enumerate}
+\pause
+\medskip
+\textbf{Answers.} (a) 2 FLOPs (multiply, add); 12 B (read \cs{x}, read \cs{y}, write \cs{y}); $I = 2/12 = 1/6$ FLOP/B. (b) $20 \times 1/6 \approx 3.33$ GFLOP/s, whatever the vector width. (c) No: memory bound; only reuse (e.g.\ fusing with the next operation over the same data) raises $I$.
+\end{frame}
+
+\begin{frame}{Exercise 4: accumulators for the FMA dot product}
+\small
+Assume FMA latency 4 cycles and 2 FMAs can start per cycle; loads are not the limit.
+\begin{enumerate}[(a)]
+  \item How many FMAs per cycle does the \cs{Dot} loop shown earlier (one accumulator) achieve?
+  \item How many accumulators reach throughput?
+  \item What must the code do after the loop, and does the result change?
+\end{enumerate}
+\pause
+\medskip
+\textbf{Answers.} (a) $1/4$ FMA per cycle (one chain of latency 4): $1/8$ of peak. (b) $k = 4 \times 2 = 8$ accumulators (Proposition 4). (c) Add the 8 accumulators (a tree), then one \cs{Vector256.Sum}; the \cs{float} result can change in the last bits (Proposition 3) --- test with a tolerance.
+\end{frame}
+
+\begin{frame}{Exercise 5: which is safe?}
+\small
+For each kernel over \cs{ReadOnlySpan<int> s} with \cs{s.Length = n} $\ge 8$, is an overlapping final load at \cs{n - 8} (instead of a scalar tail) correct?
+\begin{enumerate}[(a)]
+  \item maximum \quad (b) sum \quad (c) ``does any element equal 0?'' \quad (d) count of zeros \quad (e) bitwise OR of all elements
+\end{enumerate}
+\pause
+\medskip
+\textbf{Answers.} Correct for idempotent operations: (a) max, (c) any, (e) OR. Wrong for (b) and (d): the overlapped elements would be counted twice --- unless you mask off the already-processed lanes of the last vector before combining.
+\end{frame}
+
+% ===============================================================
+\section{Wrap-up}
+\begin{frame}{Lab brief}
+\labbox{\small \textbf{Folder:} \cs{Labs/lab-10-simd-intrinsics/} (code in \cs{Labs/Bench/Lab10/})
+
+\textbf{Task:} vectorize \cs{Sum}, \cs{Min}/\cs{Max} and ``count occurrences of a byte'' over L2-resident data; scalar baseline in the same run; several accumulators; \cs{Vector<T>}, \cs{Vector256}, \cs{Vector512} (guarded), \cs{TensorPrimitives.Sum}, \cs{span.Count}; one \cs{unsafe} pointer variant and one \cs{Unsafe.Add} variant compared in the disassembly.
+
+\textbf{Target:} \cs{Vector256Sum} Ratio $\le 0.167$; within 20\,\% of \cs{TensorPrimitives.Sum} / \cs{span.Count}; a measured \cs{Vector512} vs \cs{Vector256} comparison on AVX-512 hardware \emph{or a statement that the CPU lacks AVX-512} (true for the i7-9750H).
+
+\textbf{Record:} CPU model, ISA flags, L2 size and the data size you chose.}
+\medskip
+\small This deck's own run already meets the first target on the i7-9750H (0.12); your lab code must be tested before it is timed.
+\end{frame}
+
+\begin{frame}{Readings}
+\begin{itemize}\small
+  \reading{Hennessy \& Patterson, \emph{Computer Architecture} 6e, ch.~4 (\S4.2 Vector Architecture, \S4.3 SIMD Extensions, \S4.5 Loop-Level Parallelism)}{pp.~283, 304, 336}
+  \reading{Kusswurm, \emph{Modern X86 Assembly Language Programming} 2e, ch.~4 ``Advanced Vector Extensions''}{p.~87}
+  \reading{Kusswurm 2e, ch.~8 ``Advanced Vector Extensions 2''; ch.~12 ``Advanced Vector Extensions 512''}{pp.~277, 421}
+  \reading{Kusswurm 2e, ch.~15 ``Optimization Strategies and Techniques''}{p.~529}
+  \reading{Fog, \emph{Optimizing software in C++}: \S12 vector operations; \S13 multiple versions per instruction set}{by section}
+  \reading{Fog, \emph{Optimizing subroutines in assembly language}: \S13 vector programming}{by section}
+  \reading{Hejlsberg et al., \emph{The C\# Programming Language} 4e, ch.~18 ``Unsafe Code''}{\S18.7}
+  \reading{Watson, \emph{Writing High-Performance .NET Code} 2e, ch.~6 (SIMD section)}{}
+  \reading{MS Learn ``Use SIMD-accelerated numeric types''; dotnet/runtime \cs{vectorization-guidelines.md}; BOTR \cs{vectors-and-intrinsics.md}}{web}
+\end{itemize}
+\end{frame}
+
+\begin{frame}{Self-check questions}
+\begin{enumerate}\small
+  \item A loop sums \cs{int} over a 512 MiB array; AVX2 gives far less than $8\times$. Explain with the roofline, and say which data size the lab uses instead.
+  \item Why does a vector sum need two or more accumulators, and how many follow from latency and throughput?
+  \item When can \cs{Avx512F.IsSupported} be true while \cs{Vector512.IsHardwareAccelerated} is false, and what should your code check?
+  \item Why is a vectorized \cs{int} sum bit-identical to the scalar one while a \cs{float} sum is not?
+  \item Describe two ways to handle the tail of a vector loop and when each is valid.
+  \item What does \cs{Vector256.LoadUnsafe} give up compared with indexing a span, and what bug becomes silent?
+  \item Turn a \cs{Vector256<byte>} equality result into (a) a match count and (b) the first match index.
+  \item When should you stop at \cs{TensorPrimitives} or a BCL method instead of writing intrinsics?
+\end{enumerate}
+\end{frame}
+
 \begin{frame}{Summary}
 \begin{itemize}
   \item SIMD applies one instruction to $W$ lanes; vertical operations are cheap, horizontal ones go after the loop.
-  \item Pattern: guard $\to$ vector main loop (often several accumulators) $\to$ one reduction $\to$ scalar tail.
-  \item Masks from comparisons give branch-free filtering, counting and selection.
-  \item Prefer the BCL, then \cs{Vector128/256/512}, then guarded intrinsics with a fallback.
-  \item Memory-bound loops do not get faster with wider vectors; verify codegen and measure on your CPU.
+  \item Pattern: guard $\to$ vector main loop with independent accumulators $\to$ one reduction $\to$ scalar tail (or an overlapping load for idempotent operations).
+  \item Bounds: speedup $\le W$; accumulators $\ge$ latency $\times$ throughput; rate $\le \min(P, B \cdot I)$.
+  \item Integer reductions are exact, \cs{float} ones are reassociated: test with tolerances.
+  \item Prefer the BCL, then \cs{Vector128/256/512}, then guarded intrinsics; verify with the disassembly and a same-run benchmark on L2-sized data.
 \end{itemize}
-\keyidea{Next class: many cores, shared caches --- coherence, false sharing and the memory model.}
+\keyidea{Measured here: $8.1\times$ in L2, $2.3\times$ from DRAM --- the same code, two different roofs.}
+\end{frame}
+
+\begin{frame}{Next class}
+\begin{itemize}
+  \item \textbf{Class 11 --- Multicore, cache coherence and the .NET memory model.}
+  \item From many lanes in one core to many cores sharing caches: MESI, false sharing, \cs{volatile}, \cs{Interlocked}, memory barriers.
+  \item Today's roofline returns: several cores share one DRAM bandwidth, so a memory-bound loop does not scale with cores either.
+  \item Prepare: List L11 Question 1; check your core count and whether hyper-threading is on (the i7-9750H: 6 cores, 12 threads).
+\end{itemize}
 \end{frame}
 
 \end{document}

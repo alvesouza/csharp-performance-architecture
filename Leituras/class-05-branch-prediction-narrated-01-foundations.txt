@@ -1,0 +1,217 @@
+Class 05, Branch Prediction and Control Flow. Part 1 of 5: the opening, motivation, formal setup and the cost model.
+
+Class 05. Branch Prediction and Control Flow. A narrated listening version.
+
+High-Performance C sharp through Computer Architecture. A self-study course.
+
+How to listen.
+
+This is the spoken version of class 05, built from the rebuilt class 05 slide deck, every frame of it, and from the unit rules file for branch prediction and control flow. It carries the same content as those two sources, re-voiced for the ear. Where the deck and the rules file disagree, the narration follows the deck, which is newer, and mentions the rules-file variant once.
+
+There are twelve teaching parts, in the order of the deck. Part one places the class in the course. Part two is the motivation. Part three is the formal setup: kinds of control transfer, prediction, speculation, the penalty, and the assumptions behind the model. Part four is the core theory, the expected-cost model, with its proof and its corollary. Part five is the predictor, layer by layer: static prediction, the one-bit predictor, the two-bit counter, two-level predictors, global history, modern predictors, the limit set by randomness, and the prediction of targets. Part six is conditional moves and the break-even miss rate. Part seven is what the dot NET 10 JIT actually emits, together with exceptions, switch statements, lookup tables and data layout. Part eight is seven worked examples. Part nine is the empirical side: BenchmarkDotNet, its statistics, the measured results, hardware counters and profiling. Part ten is pitfalls. Part eleven is four in-class exercises. Part twelve is the wrap-up: the lab, the readings, the self-check questions, the summary and the next class.
+
+Then come seven support parts, which are where listening beats reading: a pitfall review, a spoken formula sheet, the implementation routines, the reading route and exercises, a self-test, a glossary, and the whole topic in five lines.
+
+The file is long, so it is also available as five separate tracks. Track one holds parts one to four, the foundations and the cost model. Track two holds part five, the predictor. Track three holds parts six and seven, conditional moves and what the JIT emits. Track four holds parts eight to twelve, the worked examples, the measurements, the pitfalls, the exercises and the wrap-up. Track five holds the support parts.
+
+Three conventions. First, every formula is spoken in words, the way you would dictate it to someone writing on a board, and then its meaning is said. Second, no code is ever read aloud. C sharp, C, assembly listings, benchmark attributes and command lines are described as the order of operations they perform: what goes in, which group of instructions does what, in sequence, and the one trap. Third, every table is walked as a spoken enumeration, and every predictor state machine and history table is walked step by step.
+
+One scope rule governs the whole course: every performance claim is a ratio against a baseline, measured in the same run, on a CPU you name. Absolute nanoseconds from someone else's machine are not evidence.
+
+When this narration quotes a measured number, it names the machine and the runtime with it. The course's reference machine is the Intel Core i7-9750H, a Coffee Lake laptop part, running dot NET 10. Numbers that come from a textbook, from Agner Fog's microarchitecture manual, or that were stated as assumptions for an exercise, are said to come from there, not from that machine.
+
+Three book names recur. The book by Bryant and O'Hallaron, Computer Systems: A Programmer's Perspective, third edition, is called CS APP here. The book by Hennessy and Patterson, Computer Architecture: A Quantitative Approach, sixth edition, is called Hennessy and Patterson. And Agner Fog's manual, The microarchitecture of Intel, AMD and VIA CPUs, is called Fog's manual, or simply Fog.
+
+Part one. Where this class sits.
+
+This part covers the title frame, the agenda, the frame called where this sits, and the learning goals.
+
+The class title is Branch Prediction and Control Flow. The course is High-Performance C sharp through Computer Architecture.
+
+The agenda has twelve items. One, motivation: same instructions, different data. Two, formal setup: branches, speculation, the penalty. Three, core theory: the expected-cost model. Four, the predictor, layer by layer: one-bit, two-bit, two-level, global history, and targets. Five, conditional moves and the break-even miss rate. Six, what the dot NET 10 JIT actually emits. Seven, worked examples, from CS APP, from Hennessy and Patterson, from Stallings, and from the course exercise list L05. Eight, exceptions, switch statements, lookup tables and data layout. Nine, the empirical side: BenchmarkDotNet, statistics, hardware performance counters, and profiling. Ten, pitfalls. Eleven, in-class exercises. Twelve, the lab, the readings, the self-check and the summary.
+
+Where this sits. The previous class, class 04, was pipelines, instruction-level parallelism, and the latency and throughput bounds.
+
+This class is about control hazards: how the core guesses branches, what a wrong guess costs, and how to write C sharp whose control flow is either predictable or absent.
+
+The next class, class 06, is the memory hierarchy.
+
+The model-course lectures behind this class are two. Carnegie Mellon's 15-213, lectures 3 and 4, Machine-Level Programming: Control, which follows CS APP section 3.6. And Cornell's CS 3410, fall 2025, week 6, on RISC-V control flow. The exercise list for the class is the file lista-L05-branch-prediction, in the Listas folder.
+
+The learning goals. By the end of this class you can do six things.
+
+One. Explain why a pipelined core must predict branches, and what a misprediction costs.
+
+Two. Derive the expected cost, T OK plus p times T M P, and use it to infer a penalty from two timings.
+
+Three. Trace one-bit, two-bit and two-level predictors, and explain the branch target buffer and the return stack.
+
+Four. Compare conditional jumps with conditional moves, as in CS APP sections 3.6.5 and 3.6.6, and compute the break-even miss rate.
+
+Five. Write branch-free C sharp, with masks, ternaries and tables, and verify it in a real JIT listing.
+
+Six. Measure with BenchmarkDotNet, read its statistics, and use hardware performance counters where they are available.
+
+The unit rules file words its goals a little differently, and adds two of its own: recognise when sorting or partitioning the data is the better fix, and keep exceptions and other cold paths off the hot path. The deck covers both, in part seven, so this narration does too.
+
+Checklist for part one. You should be able to say what this class adds to class 04, name the class that follows it, name the two model-course lectures behind it, and list the six learning goals.
+
+Part two. Motivation.
+
+This part covers three frames: same work, different data; what is at stake per element; and three questions for today.
+
+Same work, different data.
+
+The frame shows a small C sharp method called SumBig. Here is what it does, as an order of operations. It takes an array of bytes. It sets a long accumulator, sum, to zero. It walks every byte b of the array. For each byte it tests whether b is at least 128. If it is, it adds b to sum. Otherwise it does nothing. At the end it returns sum. A comment on the test says it is taken for about half of the elements.
+
+Three points follow on the frame.
+
+First. Run it on two to the twentieth random bytes, that is 1,048,576 bytes, then on the same bytes sorted. The instructions are identical, and so is the count of elements.
+
+Second. On many machines the sorted run is much faster, if the JIT emitted a branch. That condition matters, and we will see listings where it did and where it did not.
+
+Third. Predict the ratio before measuring. This class explains the gap and how to remove it.
+
+What is at stake per element.
+
+Agner Fog measured a misprediction penalty of 15 to 20 clock cycles on Haswell, Broadwell, Skylake and the later Lake cores, in section 3.8 of his microarchitecture manual. That is the family of this course's machine, the Intel Core i7-9750H, a Coffee Lake part.
+
+A random byte is at least 128 with probability one half. So about every second prediction is wrong.
+
+The expected extra cost is therefore one half times 15 to 20, which is 7.5 to 10 cycles per element.
+
+The useful work, the load, the compare and the add, is a cycle or so per element when everything is predicted.
+
+So the branch, not the arithmetic, can dominate the loop.
+
+The key idea of the frame: the same code can be fast or slow depending on whether its branches follow a pattern the hardware can learn.
+
+Three questions for today.
+
+One, mechanism. Why does the core guess at all, and how does it learn from history?
+
+Two, model. Given a miss rate p and a penalty P, what does a branch cost, and when does removing it pay?
+
+Three, practice. What did the dot NET 10 JIT emit for my C sharp, and how do I measure the effect honestly?
+
+Every answer ends in something you can check: a trace you can simulate, a listing you can print with the JIT's disassembly setting, called DOTNET JitDisasm, and a benchmark you can run.
+
+Checklist for part two. You should be able to describe the SumBig loop and why the sorted run can be faster with identical instructions. You should be able to quote Fog's penalty of 15 to 20 cycles for the Lake cores and turn it into 7.5 to 10 extra cycles per element on random bytes. And you should be able to state the three questions of the class: mechanism, model, practice.
+
+Part three. Formal setup.
+
+This part covers four frames: the kinds of control transfer; prediction, speculation and the penalty; why branches cost, with the speculation-and-flush picture; and the assumptions behind the model.
+
+Definitions: kinds of control transfer.
+
+The frame is a table with three columns: the kind of transfer, an x86-64 example, and what must be predicted. Walk it row by row.
+
+A conditional direct branch. The example is a compare of a register with 128, followed by a jump-if-less to a label. What must be predicted is the direction: taken or not taken.
+
+An unconditional direct branch. The examples are a plain jump to a label, and a call to a function. Nothing has to be predicted about where it goes: the target is written in the instruction itself.
+
+An indirect branch. The examples are a jump through a register, and a call through a memory location found at an offset from a register, which is how a method table is read. What must be predicted is the target address.
+
+A return. The example is the ret instruction. What must be predicted is the target, which is the return address.
+
+Three definitions under the table.
+
+Taken means control goes to the target. Not taken means it falls through to the next instruction.
+
+In C sharp: if statements, loops, and the short-circuit operators, logical and and logical or, become conditional branches. Virtual calls, interface calls, delegates and dense switch statements become indirect branches. Every method return becomes a ret.
+
+A control dependency means that whether an instruction executes depends on a branch outcome.
+
+Definitions: prediction, speculation, penalty.
+
+Prediction: the front end chooses the next fetch address before the branch executes.
+
+Speculation: instructions on the predicted path are fetched, decoded and executed, but they cannot commit until the branch is resolved.
+
+Resolution: the branch executes and compares its real outcome with the prediction.
+
+Misprediction: all younger instructions are squashed, and fetch restarts at the correct address.
+
+The notation, from CS APP third edition, the aside in section 3.6.6. T OK is the time of the code when the branch is predicted correctly. T M P, also written capital P, is the misprediction penalty: the extra cycles per wrong guess. And small p is the misprediction probability, the miss rate, of that branch.
+
+Why branches cost: speculation and flush.
+
+The frame draws a five-stage pipeline sketch, with the stages instruction fetch, decode, execute, memory and write-back. Walk it row by row.
+
+The first row is the branch itself, going through all five stages, one per cycle.
+
+The second row is guessed path instruction one. It starts one cycle after the branch, and gets through fetch and decode.
+
+The third row is guessed path instruction two. It starts one cycle later still, and also gets through fetch and decode.
+
+Then the branch reaches the execute stage and is resolved. A label says: resolved in execute, wrong, so flush. The two guessed instructions are thrown away.
+
+The last row is the correct path. Its first instruction is fetched only after the branch has resolved, and goes through all five stages.
+
+Three points below the picture.
+
+In this five-stage sketch two slots are wasted. A real out-of-order core resolves branches much later, and may have squashed dozens of instructions.
+
+Fog, in section 3.1 of his manual, says the wasted time is, quote, approximately equal to the length of the pipeline, end of quote.
+
+Deeper pipelines and wider issue make each wrong guess cost more instructions, not only more cycles.
+
+Assumptions behind the model. There are four.
+
+One. Each execution of the branch is either predicted correctly, at cost T OK, or not, at cost T OK plus T M P.
+
+Two. T M P is a constant of the core. Fog's measured penalty is a range, 15 to 20, because it varies with where the branch resolves and with what was in flight.
+
+Three. The mispredictions of successive executions do not overlap with each other.
+
+Four. The miss rate p is a property of the predictor and the data together, not of the code alone.
+
+What each assumption buys. Assumptions one and two give a model that is linear in p. Assumption three lets the costs add up across iterations. Assumption four is why the same binary is fast on sorted input and slow on random input.
+
+When a measurement disagrees with the model, one of these failed. Usually it is the fourth: the code shape, or the data, were not what you thought.
+
+Checklist for part three. You should be able to name the four kinds of control transfer and what each requires the predictor to supply. You should be able to define prediction, speculation, resolution and misprediction. You should be able to explain, with the five-stage sketch, why a wrong guess wastes about a pipeline length. And you should be able to state the four assumptions of the model and what each one buys.
+
+Part four. Core theory: the cost model.
+
+This part covers three frames: Proposition 1, its proof, and the corollary that infers a penalty from two timings.
+
+Proposition 1, the expected time of a predicted branch. The source is CS APP third edition, the aside in section 3.6.6.
+
+The claim. Under assumptions one to three, if the branch is mispredicted with probability p, the expected time per execution, T average of p, equals T OK plus p times T M P.
+
+Three consequences on the frame.
+
+It is linear in p: halving the miss rate halves the extra cost.
+
+At p equal to zero the branch is free. At p equal to one half, which is random data, it costs T M P divided by two on average.
+
+Over a loop of n executions, the extra cycles are approximately n times p times T M P. The rules file calls this the expected cost.
+
+The proof, step by step. There are five steps.
+
+Step one. There are two disjoint outcomes: correct, with probability one minus p, and wrong, with probability p.
+
+Step two. The cost in each outcome is T OK, and T OK plus T M P, by assumption one.
+
+Step three. The expectation is the probability-weighted sum. T average of p equals one minus p, times T OK, plus p times the quantity T OK plus T M P.
+
+Step four. Expand it: T OK, minus p times T OK, plus p times T OK, plus p times T M P.
+
+Step five. The two p times T OK terms cancel, leaving T average of p equals T OK plus p times T M P. That ends the proof.
+
+Linearity of expectation then gives the loop total, n times T OK plus n times p times T M P, when assumption three holds.
+
+Corollary: inferring the penalty from two timings.
+
+Measure the same code on predictable data, where p is approximately zero. That gives T OK.
+
+Measure it on random data with p equal to one half. That gives T random, which equals T average of one half, which equals T OK plus one half of T M P.
+
+Solve for the penalty. The boxed result: T M P equals two times the quantity T random minus T OK.
+
+CS APP's own data, for its absdiff function on a Haswell machine: T OK about 8 cycles, T random about 17.5 cycles. So T M P is about two times 17.5 minus 8, which is two times 9.5, which is 19 cycles. Those are the book's numbers on the book's machine.
+
+The pitfall on this frame: use cycles, or convert time to cycles with the actual clock. With turbo the clock varies, so a penalty inferred from nanoseconds is only approximate.
+
+Checklist for part four. You should be able to state Proposition 1 and prove it in five steps, ending in T OK plus p times T M P. You should be able to give the loop total, n times T OK plus n times p times T M P. You should be able to derive the corollary, T M P equals twice T random minus T OK, and reproduce CS APP's 19 cycles from 8 and 17.5. And you should be able to say why a penalty inferred from nanoseconds is only approximate.

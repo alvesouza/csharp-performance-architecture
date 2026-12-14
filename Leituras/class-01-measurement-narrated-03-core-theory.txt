@@ -1,0 +1,295 @@
+Class 01, Measurement and the Performance Model. Part 3 of 6: part four, the core theory, with the deeper examples.
+
+Part four. Core theory.
+
+This part covers fourteen frames: the processor performance equation, its derivation and the CPI mix, who controls which factor in C sharp, Amdahl's law with its proof, its corollaries, its generalisation, its inversion, the linear cost model and crossover, lower bounds on CPE, converting cycles to time, what BenchmarkDotNet's Error column is, why a same-run ratio is more stable, and mean versus median when the noise has a tail.
+
+There are five propositions. Each is stated, then proved step by step.
+
+Proposition 1, the processor performance equation.
+
+The statement. If a program executes IC instructions, with an average of CPI cycles per instruction, on a clock whose period is t cycle, then the CPU time, T CPU, equals IC times CPI times t cycle.
+
+The frame labels each factor with who sets it. The instruction count is set by the algorithm, the compiler and the JIT. CPI is set by the microarchitecture. The cycle time is one over f.
+
+The hypotheses. The clock period is fixed during the run. CPI is the measured average, so it already includes stalls, cache misses and branch mispredictions.
+
+All three factors enter equally. A 10 per cent improvement in any one of them gives a 10 per cent shorter CPU time, provided the other two do not move.
+
+The source is Hennessy and Patterson, sixth edition, section 1.9, page 53.
+
+The derivation, in four steps.
+
+Step one. By the definition of the clock, T CPU equals the number of cycles times t cycle.
+
+Step two. By the definition of CPI, the number of cycles equals IC times CPI. Substitute, and T CPU equals IC times CPI times t cycle. Check the units: instructions per program, times cycles per instruction, times seconds per cycle, gives seconds per program. The instructions cancel, the cycles cancel, and what is left is seconds per program.
+
+Step three. Split the instructions by class. Instruction class i has a count IC i and its own CPI i. Then the total cycles equal the sum over classes of IC i times CPI i. Divide both sides by the total count IC, and the overall CPI equals the sum over classes of the fraction IC i over IC, times CPI i.
+
+Step four. So the overall CPI is a frequency-weighted average of the per-class CPIs. A rare but slow class, a division or a cache miss, can dominate it.
+
+The source is Hennessy and Patterson, sixth edition, section 1.9, pages 53 to 54.
+
+Who controls which factor, in C sharp. The frame is a table of three rows; here they are as an enumeration.
+
+The instruction count is set by the algorithm, the C sharp compiler and the JIT. The examples in this course are bounds-check removal, inlining, and using a single popcount instruction instead of a loop to count bits, which are classes 02 and 03.
+
+CPI is set by the microarchitecture, the data, and the memory layout. The examples are dependency chains in class 04, branch mispredictions in class 05, and cache misses in classes 06 and 07.
+
+The cycle time is set by the chip, its power state, and its temperature. The examples are turbo boost and thermal throttling. This factor is noise you control; it is not something you optimise.
+
+The factors are not independent. SIMD lowers the instruction count and may raise CPI. Unrolling lowers the branch count but grows the code.
+
+This is why we measure the product, which is time, and use the factors to explain it.
+
+Proposition 2, Amdahl's law.
+
+The statement. If a fraction alpha of the original run time is sped up by a factor k, and the rest is unchanged, then the speedup S of alpha and k, which is T old over T new, equals one divided by the quantity one minus alpha, plus alpha over k.
+
+And the limit as k goes to infinity, S infinity, equals one divided by one minus alpha.
+
+The hypotheses. Alpha is between zero and one inclusive; k is greater than zero; the two parts are disjoint in time and do not interact.
+
+A k below one, which is a slowdown, is allowed. Then S is below one.
+
+The sources are CS APP third edition, section 1.9.1, equation 1.1; and Hennessy and Patterson, sixth edition, section 1.9, page 50.
+
+The proof, in five steps.
+
+Step one. The unenhanced part keeps its time: one minus alpha, times T old.
+
+Step two. The enhanced part took alpha times T old, and now takes alpha times T old divided by k.
+
+Step three. Times add, because the parts do not overlap. So T new equals T old times the quantity one minus alpha plus alpha over k.
+
+Step four. Divide. S equals T old over T new, which equals one divided by the quantity one minus alpha plus alpha over k.
+
+Step five. As k goes to infinity, alpha over k goes to zero, so S goes to one over one minus alpha. That ends the proof.
+
+The key idea: the untouched part, one minus alpha, becomes the floor of the new run time. Profile first, and optimise the part with the large alpha.
+
+Corollaries: the ceiling and diminishing returns.
+
+Worked numbers. With alpha 0.6 and k 3: S equals one over the quantity 0.4 plus 0.2, which is one over 0.6, about 1.67. The ceiling, S infinity, is one over 0.4, which is 2.5.
+
+With alpha 0.05 and k 10: S is about 1.047. A ten times win on 5 per cent of the time buys less than 5 per cent overall.
+
+Each further doubling of k adds less. The derivative of S with respect to k equals alpha times S squared, divided by k squared, and that goes to zero as k grows.
+
+The frame plots S against k, for k from 1 to 16, for three values of alpha. The curve for alpha 0.9 rises steeply and is still climbing at k 16, where it sits a little above 6. The curve for alpha 0.6 bends over early and flattens toward its ceiling of 2.5. The curve for alpha 0.3 barely leaves one, flattening toward its ceiling of about 1.43, which is one over 0.7. All three start at S equals one when k equals one.
+
+Generalisation: several parts, some slower. This is Proposition 2 prime.
+
+The statement. Split T old, normalised to one, into disjoint fractions f 1 to f m that sum to one. Part i is changed by a factor k i. Then T new equals the sum over i from 1 to m of f i divided by k i, and S equals one divided by that sum.
+
+The proof is the same as before, with one term per part. Amdahl's law is the case m equals two, with k 1 equal to one: the unchanged part and the enhanced part.
+
+A k i below one models a side effect: a bigger inlined body that evicts hot code from the cache; a cache that adds garbage-collector work; a wider unit that slows another path. Hennessy and Patterson's Exercise 1.14 is such a case, and it is worked in part eight.
+
+In dot NET terms: a microbenchmark measures one k i. The application sees the whole sum.
+
+Inverting Amdahl: fractions measured after the change.
+
+A profiler on the optimised program says that a fraction beta of the new time runs in the enhanced mode, which was sped up by k. Recover the speedup and the original fraction in four steps.
+
+Step one. Set the new time T new to one. The enhanced part is beta of it; the rest is one minus beta.
+
+Step two. Before the change, the enhanced part took k times beta. The rest took the same one minus beta.
+
+Step three. So T old equals one minus beta, plus k times beta. Since T new is one, the speedup S equals one minus beta plus k beta. And the original fraction alpha equals k beta divided by the quantity one minus beta plus k beta.
+
+Step four. Check by substituting this alpha back into Proposition 2. It returns the same S.
+
+The example used later is Hennessy and Patterson's Exercise 1.13: beta 0.5 and k 10 give S equals 5.5, and alpha equals 10 over 11, about 0.91.
+
+Proposition 3, the linear cost model and the crossover.
+
+The statement. Two versions have costs T 1 of n equals a 1 plus c 1 times n, and T 2 of n equals a 2 plus c 2 times n. Suppose c 1 is greater than c 2, so version 2 has the lower CPE, and a 2 is greater than a 1, so version 2 has the higher overhead. Then version 2 is faster exactly when n is greater than n star, where n star equals a 2 minus a 1, divided by c 1 minus c 2.
+
+The proof, in two steps.
+
+Step one. T 2 of n less than T 1 of n holds if and only if a 2 plus c 2 n is less than a 1 plus c 1 n, which holds if and only if c 1 minus c 2, times n, is greater than a 2 minus a 1.
+
+Step two. Divide by c 1 minus c 2, which is positive, so the inequality keeps its direction. That ends the proof.
+
+What it means. Low-overhead, high-CPE code wins on small inputs. Low-CPE code needs n large enough to amortise its setup: a SIMD prologue, an allocation, building a dictionary.
+
+The consequence for benchmarks: always sweep n with the Params attribute. A single size can pick the wrong winner.
+
+Lower bounds on CPE, a preview of class 04.
+
+The latency bound. If every iteration depends on the previous one through an operation of latency L, then CPE is at least L.
+
+The throughput bound. If each element needs u operations of a kind the core can start c per cycle, then CPE is at least u divided by c.
+
+The real Tier-1 loop of Sum, which you will see in part five, is one chain of adds, each adding the next array element into the register eax. Every add needs the previous value of eax. So its CPE cannot go below the latency of one integer add.
+
+Splitting the sum into several accumulators breaks the chain and moves the bound toward throughput. That is CS APP section 5.9, and question 7 of list L01 contrasts a CPE of about 1 with a CPE of about 0.5.
+
+The sources are CS APP third edition, section 5.7.2, on latency and throughput bounds, and the rules file for class 04, pipelines and instruction-level parallelism.
+
+From cycles to time, and why f moves.
+
+Two conversions. Nanoseconds per element equals CPE divided by f in gigahertz. And cycles equal time in nanoseconds times f in gigahertz.
+
+The conversion is only as good as f. This course's reference machine reports itself as "Intel Core i7-9750H CPU at 2.60 gigahertz". But 2.60 gigahertz is the base clock. Under load the chip runs above it, which is turbo, and falls back when it is hot or on battery.
+
+So nanoseconds per element from a laptop is not a CPE unless the clock is pinned, or the cycles are counted directly with the hardware counter called TotalCycles, which part seven introduces.
+
+Example: 1000 cycles take 385 nanoseconds at 2.6 gigahertz, but fewer nanoseconds at any turbo clock. The cycles did not change.
+
+Ratios against a baseline in the same run cancel the clock, because both methods saw the same f. That is Proposition 5, two frames ahead.
+
+Proposition 4, what BenchmarkDotNet's Error column is.
+
+The statement. With n samples that are independent and identically distributed, and approximately normal, the 99.9 per cent confidence interval of the mean is x bar plus or minus t times s over the square root of n, where t is the 0.9995 quantile of Student's t distribution with n minus one degrees of freedom. BenchmarkDotNet prints the half-width of that interval as Error. So Error equals that t quantile, times s, divided by the square root of n.
+
+The derivation, in three steps.
+
+Step one. The quantity x bar minus the true mean mu, divided by s over root n, follows Student's t distribution with n minus one degrees of freedom.
+
+Step two. The probability that the absolute value of that t statistic is at most the 0.9995 quantile is 0.999. Solve that inequality for mu, and you get the interval.
+
+Step three. Two numbers. With n equal to 15, the 0.9995 quantile with 14 degrees of freedom is 4.1405, so Error equals 1.069 times s. With n equal to 100, Error is about 0.339 times s.
+
+The consequence: Error shrinks like one over the square root of n; StdDev does not. Error says how well the mean is known. StdDev says how noisy one iteration is.
+
+Proposition 5, why a same-run ratio is more stable.
+
+The model. Each timing is a true cost, times a run-level factor c, which captures the clock, the thermal state and the background load, times an independent noise term. So the time of method A is a times c times epsilon A, and the time of method B is b times c times epsilon B.
+
+Three steps.
+
+Step one, the same run. The natural log of A over B equals the log of a over b, plus the log of epsilon A, minus the log of epsilon B. The run factor c cancels.
+
+Step two, different runs. If A comes from run 1 and B from run 2, the log of A 1 over B 2 equals the log of a over b, plus the log of c 1 over c 2, plus the log of epsilon A, minus the log of epsilon B. The run-to-run drift, the log of c 1 over c 2, is added to the error.
+
+Step three, in general. The variance of the log of A over B equals the variance of log A, plus the variance of log B, minus two times the covariance of log A and log B. Shared conditions make that covariance positive, so the ratio is tighter.
+
+The key idea: report the Ratio from one run, not two Means from two runs. Re-run the baseline every time.
+
+Mean versus median when the noise has a tail.
+
+The frame draws a schematic, not data: a density of time per operation with a tall narrow peak, and a long thin tail to the right labelled GC pauses, interrupts, and migrations. The median sits at the peak. The mean, drawn dashed, sits to the right of the peak, pulled by the tail.
+
+Four points.
+
+Timing noise is one-sided: interference only ever adds time.
+
+A few slow iterations pull the mean to the right; the median stays with the bulk.
+
+BenchmarkDotNet removes upper outliers by default, and prints the Median column when it differs from the mean.
+
+Two separated humps, a bimodal distribution, are not noise. They mean two code versions or two memory placements. Investigate.
+
+Checklist for part four. You should be able to state and derive the processor performance equation, time equals instruction count times CPI times cycle time, and write CPI as a frequency-weighted average over instruction classes. You should be able to say which factor the compiler, the microarchitecture and the chip control. You should be able to state and prove Amdahl's law, give its ceiling, one over one minus alpha, and compute the cases alpha 0.6 with k 3, and alpha 0.05 with k 10. You should be able to state the generalised form, the sum of f i over k i, and explain how a k i below one models a side effect. You should be able to invert a profile of the new program, from beta and k to S and alpha. You should be able to derive the crossover n star, a 2 minus a 1 over c 1 minus c 2, and say why benchmarks sweep n. You should be able to state the latency and throughput bounds on CPE. You should be able to convert between cycles and nanoseconds and say why a laptop's base clock spoils that conversion. You should be able to derive Error as a 99.9 per cent confidence half-width, and give its multipliers, 1.069 for 15 samples and about 0.339 for 100. You should be able to show that the run factor cancels in a same-run ratio. And you should be able to say why the median beats the mean on tailed timing data, and what a bimodal result means.
+
+Going deeper on part four. Each proposition, tested, stretched and broken.
+
+This section goes through the five propositions of part four, plus the generalised and inverted forms of Amdahl's law and the bounds on CPE. For each one: one more worked example, then why its assumptions are there and what happens without them, the usual confusions, a variation, and where it comes back.
+
+Proposition 1, the processor performance equation, once more.
+
+A worked illustration, not from the book. Two versions of the same routine. Version A executes 10 million instructions at a CPI of 0.5. Version B uses a smarter algorithm and executes 6 million instructions, but they are mostly loads that miss the cache, and its CPI is 1.2. At the same clock of 3 gigahertz: version A needs 10 million times 0.5, which is 5 million cycles, about 1.67 milliseconds. Version B needs 6 million times 1.2, which is 7.2 million cycles, about 2.4 milliseconds. The version with 40 per cent fewer instructions is about 1.44 times slower.
+
+That is the trap the equation guards against: counting instructions, or operations, or lines, and calling it speed. All three factors enter the product.
+
+Why the hypotheses. The first hypothesis, a fixed clock period, is needed because the equation multiplies by one cycle time. If the clock changes during the run, as it does under turbo and thermal throttling, there is no single cycle time; the equation still holds for the cycle count, but the conversion to seconds needs the average period, which you usually do not know. That is exactly the "from cycles to time" frame, and the reason the course leans on cycle counters and same-run ratios.
+
+The second hypothesis, that CPI is the measured average including stalls, is what makes the equation an identity rather than a model. If you plugged in an ideal CPI from a manual, say the throughput of an add, you would get a lower bound, not the time. A counterexample is the illustration in part three: an ideal CPI of 1.4 against a real one of 3.36 once misses were included.
+
+A common confusion: thinking the three factors are independent knobs. The deck's last point on the "who controls which factor" frame says they are not. A worked illustration, not from the book: vectorising a loop with four-wide instructions divides the instruction count of the arithmetic by about four, but if the loop was waiting on memory, the CPI of the remaining instructions rises, because the same number of cache misses is now spread over fewer instructions. The time may barely move. Class 10, SIMD, shows this when the data no longer fits in cache.
+
+A variation: what if we change the clock? Raise the frequency by 20 per cent on a loop that waits on main memory. The cycle time falls, but a main-memory access costs a fixed number of nanoseconds, so it now costs more cycles: the CPI rises and part of the gain disappears. Frequency speeds up the core, not the memory. Class 06 returns to this.
+
+Where it is used later. Every class from 02 to 10 attacks one factor. Class 02 and class 03 cut the instruction count: bit tricks, the popcount instruction, inlining, bounds-check removal. Classes 04 to 07 cut the CPI: dependency chains, mispredictions, misses. Class 10 cuts the instruction count with wide instructions.
+
+Proposition 2, Amdahl's law, once more.
+
+A foundational example from the book. CS APP third edition, section 1.9.1, Practice Problem 1.2, printed page 59, which is also question 2 of list L01. A car company has promised a four times improvement in a new engine, and only 90 per cent of the engine can be improved. How much must that 90 per cent be improved?
+
+Step one: start from the law, the speedup S equals one divided by the quantity one minus alpha plus alpha over k. Step two: take the reciprocal of both sides: one over S equals one minus alpha plus alpha over k. Step three: isolate alpha over k: it equals one over S minus the quantity one minus alpha. With S equal to 4 and alpha equal to 0.9, that is 0.25 minus 0.1, which is 0.15. Step four: k equals alpha divided by 0.15, which is 0.9 divided by 0.15, which is 6. Check: one divided by the quantity 0.1 plus 0.9 over 6, which is 0.1 plus 0.15, which is 0.25, gives 4. The book's answer is also 6.
+
+The lesson in the numbers: the ceiling for alpha 0.9 is one over 0.1, ten times. A target of four, less than half the ceiling, already needs a six times improvement of nine tenths of the engine. Here is how the speedup grows for alpha 0.9, computed from the law: k equal to 2 gives about 1.82; k equal to 4 gives about 3.08; k equal to 8 gives about 4.71; k equal to 16 gives 6.4; and an infinite k gives 10. Each doubling of k buys less than the one before. That is the curve on the deck's corollaries frame.
+
+Why the assumption "the parts are disjoint in time and do not interact". The proof adds the time of the two parts. That is only valid if they happen one after the other and if speeding up one leaves the other alone.
+
+A counterexample for the first half, overlap. An illustration, not from the book. A program computes for 6 seconds and, at the same time, on another thread, waits 4 seconds for input and output; the two fully overlap, so the run takes 6 seconds, the longer of the two. The disjoint model would call the run 10 seconds with a compute fraction of 0.6, and would predict that doubling the compute speed gives one divided by the quantity 0.4 plus 0.3, about 1.43. The truth: compute now takes 3 seconds, input and output still take 4, and the run takes 4 seconds, the longer of the two. The real speedup is 6 divided by 4, which is 1.5. Doubling the compute speed again changes nothing at all: the run stays at 4 seconds, bound by input and output. With overlap, the law to use is a maximum, not a sum, and the critical path decides. Class 13, the operating system, input and output and async, works in that world.
+
+A counterexample for the second half, interaction. That is Hennessy and Patterson's Exercise 1.14 in part eight: a faster floating-point unit that slows down data-cache accesses. The generalised form of the law handles it by giving the slowed part a factor below one.
+
+Common confusions. One: Amdahl's law is a statement about time fractions, not about code size. A function that is one per cent of the source can be ninety per cent of the time. Two: alpha is a fraction of the old time; part three already showed the trap. Three: a microbenchmark's ratio is a k, not an S. A three times faster parser gives three times only if parsing was all the program did.
+
+A variation: what if the problem grows with the machine? Amdahl assumes a fixed amount of work. If instead you use a faster machine to do more work in the same time, a bigger input, a finer simulation, the serial part may stay fixed while the parallel part grows, and the fraction that benefits grows too. That way of counting is known as Gustafson's law. It is not in this class's deck; it is mentioned here only so that you recognise the name when class 11 measures scaling over cores.
+
+Where it is used later. Class 11 applies the same law to cores: the serial fraction caps the speedup of a parallel loop. Class 14, the capstone, uses a profile to get the alphas of a whole application before choosing what to optimise.
+
+Proposition 2 prime, several parts, once more.
+
+A worked illustration, not from the book. A program spends half its time parsing, three tenths computing and one fifth writing output. You make parsing four times faster, leave computing alone, and your change makes output twice as slow because it now allocates. The new time, with the old time normalised to one, is 0.5 divided by 4, plus 0.3 divided by 1, plus 0.2 divided by 0.5. That is 0.125 plus 0.3 plus 0.4, which is 0.825. The speedup is one divided by 0.825, about 1.21.
+
+Without the slowdown the speedup would have been one over the quantity 0.125 plus 0.3 plus 0.2, which is one over 0.625, that is 1.6. The side effect, invisible in a microbenchmark of the parser, took the speedup from 1.6 down to about 1.21. That is why the course measures allocations next to time from class 02 on, and studies the garbage collector in class 09.
+
+Inverting Amdahl, once more.
+
+A worked illustration, not from the book. After an optimisation, a profiler says the optimised routine takes 25 per cent of the new time, and you know you made it four times faster. Set the new time to one. Then the routine took 0.25 times 4, which is 1, before the change, and the rest took 0.75 both before and after. The old time is 1.75, so the speedup is 1.75. The original fraction alpha is 1 divided by 1.75, about 0.571. Check with the forward law: one divided by the quantity 0.429 plus 0.571 divided by 4, which is 0.429 plus 0.143, which is 0.571, gives 1.75. The check closes.
+
+Notice how different the two fractions are: 25 per cent of the new time, 57 per cent of the old. Someone who read the new profile and concluded "this routine was only a quarter of the run, the optimisation cannot have been worth much" would be wrong by a factor of more than two.
+
+Proposition 3, the crossover, once more.
+
+The foundational example from the book is CS APP third edition, section 5.2, Practice Problem 5.2, printed page 540, which is also question 3 of list L01, and worked example 2 in part eight: three versions at 60 plus 35 n, 136 plus 4 n, and 157 plus 1.25 n cycles. Version 1 wins for n up to 2, version 2 for n from 3 to 7, version 3 from 8 on.
+
+A second illustration, not from the book, in the shape this course will meet. A scalar loop costs 20 plus 1 cycle per element. A vectorised loop with a setup prologue costs 60 plus 0.25 cycles per element. The crossover n star is the difference of the overheads, 40, divided by the difference of the slopes, 0.75, which is about 53.3. Since n is an integer, check the neighbours: at 53 elements the scalar loop costs 73 cycles and the vector loop 73.25, so the scalar loop still wins by a hair; at 54 elements the scalar loop costs 74 and the vector loop 73.5, so the vector loop wins. For short arrays the "faster" code is slower.
+
+Why the assumptions. The proof divides by c 1 minus c 2 and needs it positive. If the slopes are equal there is no crossover at all: the lower overhead wins at every size. If the version with the lower slope also has the lower overhead, it wins everywhere and there is nothing to decide. The proposition is only interesting in the crossing case, which is the common one: setup cost is what buys a lower slope.
+
+The linear model itself is an assumption. Real cost curves bend when the data stops fitting in a cache level: the slope changes at each knee, which is worked example 7 and the lab. So a crossover computed from small sizes can be wrong at large ones. Sweep the real range.
+
+Where it is used later. Class 10 has vector loops with a scalar tail and a crossover at small n. Class 08, allocation, has pooled buffers whose setup only pays off past a size. Class 12 compares a lock-free structure with a locked one, and the winner depends on contention, another axis to sweep.
+
+The bounds on CPE, once more.
+
+The foundational numbers from the book: CS APP third edition, section 5.7.2, printed page 561, gives the bounds for its reference machine, a Haswell core. For integer addition the latency bound is 1.00 cycle per element and the throughput bound 0.50. For floating-point addition, the latency bound is 3.00 and the throughput bound 1.00.
+
+A worked illustration, not from the book, using those reference numbers. Sum one million doubles with one accumulator. Each add needs the previous sum, so the loop runs at the latency bound: at least 3 cycles per element, 3 million cycles, which at 3 gigahertz is one millisecond. Split the sum into several independent accumulators and the chains overlap; the bound moves toward the throughput bound of 1.00. The integer sum of this class is already near its latency bound of 1, and the throughput bound of 0.5, two loads per cycle, needs at least two chains. List L01 question 7 contrasts exactly these two values, about 1 against about 0.5.
+
+The common confusion: thinking a bound is a prediction. A bound says the loop cannot go faster than this; other limits, such as memory bandwidth once the array leaves the caches, can keep it slower. That is the main-memory plateau of worked example 7.
+
+Why floating-point is different. Splitting a floating-point sum into several accumulators changes the order of the additions, and floating-point addition is not associative, so the result can change in its last bits. The JIT will not do it for you; you have to write it, and decide that the change is acceptable. Class 02 explains why the order matters, class 04 measures the gain.
+
+Proposition 4, the Error column, once more.
+
+The foundational example from the list: question 6 of list L01, worked example 6 in part eight, shows that with 15 samples the Error is 1.069 times the standard deviation. Here is a smaller case, an illustration, not from the book: the five timings of part zero, with a standard deviation of about 0.158 milliseconds. With n equals 5 there are 4 degrees of freedom, and the 0.9995 quantile of Student's t is about 8.61. The standard error is 0.158 divided by the square root of 5, about 0.0707. The Error is 8.61 times 0.0707, about 0.609 milliseconds. So the 99.9 per cent interval for the mean is 10.2 plus or minus 0.61 milliseconds: from about 9.59 to about 10.81. Five samples with a coefficient of variation of only 1.55 per cent still leave the mean uncertain by six per cent either way.
+
+For comparison, the multiplier of the standard deviation, t divided by the square root of n, is about 3.85 for n equals 5, 1.069 for n equals 15, and about 0.339 for n equals 100. This is why BenchmarkDotNet runs many iterations, and why it raises the count when the noise is high.
+
+Why the assumptions. Independence is needed because the derivation adds variances; correlated samples, such as a drifting clock, make the true uncertainty larger than the formula says. Identical distribution is needed because the interval is for the mean of one distribution; a mixture of tiers has no single mean worth estimating. Approximate normality is the weakest of the three: averages of many samples are close to normal even when individual timings are skewed, which is the central limit theorem. With very few samples and a long tail, it fails, and the median is safer.
+
+A common confusion: reading Error as "the next run will be within Error". No. Error is about the mean, not about one run. One iteration scatters by about one standard deviation; the mean is known to within Error.
+
+Proposition 5, the same-run ratio, once more.
+
+A worked illustration, not from the book. Method A truly costs 100 units and method B 80, so the true ratio is 0.8. On Monday the laptop runs both at the same clock: the run factor c is 1.0, and the ratio is 80 divided by 100, which is 0.8. Now compare A from Monday with B measured on Tuesday, when the laptop ran on battery and every timing was 10 per cent longer, a run factor of 1.1. B on Tuesday reads 88, and the ratio of the two Means is 0.88. The cross-run comparison reports a speedup of about 1.14 instead of 1.25: half the real gain lost to the battery, without any error in either measurement.
+
+Why the assumption "multiplicative run factor". The proof works because the drift multiplies both methods by the same c. If the noise adds instead, a fixed number of microseconds of interference per call, the ratio does not cancel it exactly; but a same-run comparison still sees the same interference on both sides, so it is still the better comparison. The positive covariance in step three is the general statement.
+
+Where it is used later. Every lab from class 02 on puts the baseline in the same class, in the same run, for this reason.
+
+Mean against median, once more.
+
+A worked illustration, not from the book. Ten iterations: nine take 10 milliseconds, one takes 30 because a garbage collection landed inside it. The mean is 12 milliseconds, the median 10. The mean says the code is 20 per cent slower than it usually is. Which number is right depends on the question. If the question is "how long does this code take", the median is closer. If the question is "how much time does this code cost over a day, including the collections it causes", the mean is the honest one, and the collection is part of the cost. Class 08 and class 09 return to this: the allocation causes the collection, so it belongs in the cost.
+
+Think-aloud checks for part four.
+
+First question. Amdahl's law with alpha equal to 0.5. What is the best possible speedup, and what k gets you to 1.8? Pause here and answer before you go on.
+
+The answer. The ceiling is one divided by 0.5, which is 2. For 1.8: one over S is about 0.556, minus 0.5 leaves about 0.056, and k is 0.5 divided by 0.056, which is 9. Reasoning: 1.8 is 90 per cent of the ceiling, and getting close to a ceiling always costs a large k.
+
+Second question. A profile of the new program says the optimised part is 10 per cent of the time and was made ten times faster. What was its share of the old time, and what is the speedup? Pause.
+
+The answer. Set the new time to one. The part took 0.1 times 10, which is 1, before; the rest took 0.9. The old time was 1.9, so the speedup is 1.9, and the old share was 1 divided by 1.9, about 53 per cent. A part that now looks small was more than half of the old run.
+
+Third question. Two versions: 30 plus 2 n cycles and 120 plus 0.5 n cycles. From what n is the second faster? Pause.
+
+The answer. n star is the overhead difference, 90, divided by the slope difference, 1.5, which is 60. At n equal to 60 the two are equal, 150 cycles each, so the second version is strictly faster from n equals 61. The equality case is why the proposition uses a strict inequality.

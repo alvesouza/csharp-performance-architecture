@@ -1,0 +1,201 @@
+Class 13, The operating system, I O, and async, part 2 of 5: the I O mechanisms and the async machinery. A narrated script for listening, one track of the full class narration.
+
+Two abbreviations come up all the time. I O means input and output. IOCP means I O completion ports, the Windows completion mechanism. Other names, such as epoll, kqueue and io uring, are explained when they first appear.
+
+Part four. The mechanisms: readiness, completion, buffers, and the anatomy of an await.
+
+This part covers how epoll works, how IOCP and io uring work, who owns the buffer, what dot net uses on each operating system, and the anatomy of an await on a socket receive.
+
+Readiness: how epoll works. Five steps in a cycle.
+
+Step one: epoll ctl registers interest in a socket s. Step two: epoll wait sleeps until some descriptor is ready. Step three: the kernel returns a list of ready descriptors. Step four: a non-blocking receive on s copies the bytes. Step five: if the receive returns EAGAIN, go back and wait again.
+
+Three remarks. One thread can watch thousands of sockets, and the copy happens in step four, into a buffer chosen at that moment. On Linux, the dot net socket engine runs dedicated threads in epoll wait and dispatches readiness to continuations. And regular files are always "ready", so readiness does not help for disk files: dot net performs async file I O on Linux largely as blocking calls on pool threads. The source is the rules file, section I O models.
+
+Completion: how IOCP and io uring work. Five steps.
+
+Step one: issue an overlapped receive, WSARecv, on socket s with buffer buf. Step two: the kernel and the network card fill the buffer, by DMA and copy. Step three: a completion packet is queued to the completion port. Step four: a thread waiting in get-queued-completion-status wakes. Step five: the data is already in the buffer, so run the continuation.
+
+Three remarks. The buffer is handed over in step one and belongs to the operating system until step three. Io uring has the same shape, with two rings shared by user and kernel, a submission queue and a completion queue, which allows many operations per system call. And dot net sockets use IOCP on Windows; a file stream opened with the asynchronous file option uses overlapped file I O there.
+
+Consequence: who owns the buffer, and for how long.
+
+The proposition: under completion I O, the device may write into the buffer at any time between submission and completion, so the buffer's address must not change during that interval.
+
+Four consequences. The dot net garbage collector compacts and moves objects, as class 09 explained, so a byte array passed to an overlapped call is pinned for the duration of the operation. Many long-lived pinned buffers fragment the heap; the pinned object heap, reached by allocating an array with the pinned flag set, as in class 09, and pooled buffers keep them out of the way. Under readiness I O the copy happens in a short synchronous call, so the buffer is pinned only for that call. And in both models: never touch a buffer you passed to an operation that is still in flight.
+
+What dot net uses on each operating system. For sockets, meaning the socket and network stream types, and for files, meaning the file stream and random-access types.
+
+On Windows: sockets use IOCP, which is completion; files use overlapped I O when opened with the asynchronous file option.
+
+On Linux: sockets use the epoll-based socket engine, which is readiness; files use blocking calls on pool threads.
+
+On macOS: sockets use kqueue, which is readiness; files use blocking calls on pool threads.
+
+Three remarks. The API hides which model, not the cost: a file benchmark on Linux measures pool threads doing blocking reads, and on Windows, overlapped I O. Lab reports must state the operating system for this reason. And async does not make one operation faster; it lets few threads serve many concurrent operations.
+
+The anatomy of an await on a socket receive. Six steps.
+
+Step one: a pool thread calls receive-async. Step two: the operating system starts the receive; no data yet. Step three: the method returns an incomplete task, and the thread goes back to the pool. Step four: data arrives; the network card raises an interrupt; the operating system completes the I O. Step five: the IOCP or epoll thread sees the event. Step six: the continuation is queued, and a pool thread runs the rest of the method.
+
+Between steps three and six, no thread is blocked on this operation. That is the scalability win of async.
+
+If data is already buffered at step two, the operation completes synchronously and steps three to six disappear. That is the case ValueTask optimizes.
+
+Checklist for part four. You should be able to walk epoll's five steps and IOCP's five steps, and say where the copy happens in each. You should be able to explain why completion I O pins the buffer and how the pinned object heap helps. You should be able to say what dot net uses for sockets and files on Windows, Linux and macOS. You should be able to trace the six steps of an await and say where no thread is blocked.
+
+Part five. The async machinery.
+
+This part covers the async state machine, proposition 3 on when an async method allocates, the awaiter's fast and slow paths, contexts, ValueTask and its four rules, pooling, thread-pool starvation, Pipelines, backpressure, async streams, files, and runtime async in dot net 11.
+
+The async state machine, part one: the source.
+
+The deck's routine is count-bytes-async. Its inputs are a stream and a memory buffer of bytes, and it returns a Task of int. The order of operations: set total to zero. Then loop: await a read-async on the stream into the buffer, and call the result n. If n is greater than zero, add n to total and loop again; each await is a possible suspension. When n is zero, return total.
+
+Three remarks. The compiler rewrites this method into a state machine struct implementing the async-state-machine interface, plus a stub that creates it and calls its move-next method once. Locals that live across an await, meaning the stream, the buffer and total, become fields; n does too, because it is used after the await. And a builder, the async task method builder of int, creates the returned Task of int and completes it.
+
+The sources: the rules file; Richter, fourth edition, chapter 28; Watson, second edition, chapter 4.
+
+The async state machine, part two: the generated shape, simplified.
+
+The struct holds a state number, the builder, the stream, the buffer, total, n, and an awaiter for a ValueTask of int. Its move-next method runs in this order. If the state is zero, the method is coming back after a suspension: jump to the resume point. Otherwise set total to zero. At the loop point, call read-async on the stream and get its awaiter. If the awaiter is not completed, the method must suspend: set the state to zero, call the builder's await-unsafe-on-completed with the awaiter and the state machine itself, which boxes the state machine once, and return. The thread goes back to the caller or to the pool. At the resume point, get the result from the awaiter into n. If n is greater than zero, add it to total and jump back to the loop point. Otherwise, call the builder's set-result with total.
+
+This is simplified, with no exception handling. Inspect the real output with a decompiler, such as ILSpy or SharpLab.
+
+Proposition three. When an async method allocates.
+
+For an async method returning Task of T or ValueTask of T, three statements.
+
+One. If every await finds is-completed true, the state machine stays a struct on the caller's stack: no state-machine allocation.
+
+Two. Then the result must still be returned. ValueTask of T carries it inline, at 0 bytes. Task of T needs a completed task object, unless the runtime has a cached one for that value.
+
+Three. At the first incomplete await, the builder boxes the state machine, with its fields and the captured execution-context reference, and creates the task it will complete. Later suspensions of the same call reuse the box.
+
+The check against the motivation table, observed on the i7-9750H under dot net 10.0.1. Statements one and two with ValueTask: 0.0 bytes. Task of int with the cached value 5: 0.0 bytes. Uncached: 72.0 bytes, which is one task. Suspending: 191.9 bytes, which is the box, the task and the scheduling.
+
+The rules file words statement three slightly differently: it says the state machine is boxed "together with its builder and captured execution context". The deck's wording, with the box holding the fields and the execution-context reference and the builder creating the task, is the one to follow.
+
+The awaiter protocol: fast path and slow path.
+
+Get the awaiter from the expression. Ask: is it completed? If yes, take the fast path: call get-result now, and continue on the same thread. If no, take the slow path: call on-completed with the continuation, return, and resume later on another thread.
+
+Three remarks. The fast path is an ordinary function call: no allocation, no queueing, no thread switch. The slow path pays: box the state machine, register a callback, later queue a work item, and later run it on a pool thread with cold caches. Buffered readers, caches, and sockets whose data has already arrived make the fast path common; that is what ValueTask is designed around.
+
+Contexts: where the continuation runs.
+
+The I O completes on an I O thread. From there, two branches. With a captured UI context, the continuation is posted to the UI thread. With no context, or with configure-await false, it runs on any pool thread.
+
+Four points. Await captures the current synchronization context, or a non-default task scheduler, and posts the continuation back to it. Configure-await false skips the capture: resume on any pool thread, with no post. Use it in library code, because callers may be UI apps. ASP dot net Core has no synchronization context, so there it changes nothing. And the execution context flows either way.
+
+The pitfall: blocking on a task, by reading its result, from a UI thread whose context the continuation needs, is the classic deadlock: each waits for the other.
+
+ValueTask of T: one struct, three representations.
+
+The struct holds an object field, which may be null, a result of type T, and a short token. Three cases.
+
+If the object field is null, the result is inline: synchronous, 0 bytes.
+
+If the object field is a Task of T, the ValueTask behaves like the task.
+
+If the object field is a value-task source of T, the source is reusable, and the token checks that it is still the right operation.
+
+The synchronous case costs nothing. The Task case costs what a Task costs. The source case lets one object back many operations. The manual-reset value-task source core of T implements the source; each reset increments a version, and the token in the struct must match it. The source is the rules file, section on ValueTask.
+
+The four ValueTask rules, and the bug each prevents. The common reason: the source behind the ValueTask may be reused.
+
+Rule one: await it once. After the first await, the source may be reset and serving the next operation; a second await reads someone else's result, throws, or hangs.
+
+Rule two: never await it concurrently. A source supports one continuation at a time.
+
+Rule three: no reading the result, or calling get-result, before completion. A source need not support blocking, and blocking is sync-over-async anyway.
+
+Rule four: need any of the above? Call as-task once. That converts it to a Task, which has none of these restrictions.
+
+When to use it: return ValueTask of T when synchronous completion is common, as with buffered readers and caches. For methods that nearly always suspend, it adds restrictions and saves nothing: return Task of T.
+
+ValueTask of T in code: no allocation on the synchronous path.
+
+Two routines. The public one is read-byte-async, which takes an optional cancellation token and returns a ValueTask of byte. Its order of operations: if the position is below the buffered length, return a new ValueTask wrapping the byte at the current position, and advance the position. That is the common case, with no allocation. Otherwise, return the result of the refill routine; that is the rare case, going to the operating system.
+
+The private refill routine is async and returns a ValueTask of byte. Its order of operations: await a read-async from the underlying stream into the buffer and store the count as the new length. If the length is zero, throw an end-of-stream exception. Set the position to 1 and return the byte at position 0.
+
+The public method is not async: it has no state machine at all. Only the rare refill path builds one. Verify with the memory diagnoser: 0 bytes per operation when the buffer is full.
+
+The rules file shows a variant of this pattern: a read-async that copies from an internal buffered memory on the fast path, and a fill routine marked with the pooling builder and using configure-await false. The idea is the same.
+
+Pooling the asynchronous path too.
+
+The deck's routine is receive-message-async, marked with the async-method-builder attribute naming the pooling async ValueTask method builder. It takes a memory buffer and a cancellation token. Its order of operations: await a socket receive into the buffer, with no flags, and get n; then decode the first n bytes of the buffer and return the result.
+
+Three remarks. The pooling builder, available since dot net 6, reuses state-machine boxes from a pool instead of allocating one per suspension. The base class library does the same internally through the value-task source interface: the socket's receive-async that takes a memory of bytes returns a ValueTask backed by a reusable object. And pooling costs bookkeeping and only pays off on hot, frequently suspending methods: benchmark with the memory diagnoser before and after.
+
+Thread-pool starvation: the mechanism.
+
+Picture four pool threads, all blocked reading a task's result. Next to them, the work queue grows: the continuations that would unblock them wait there.
+
+Three points. Sync-over-async, meaning reading result, calling wait, or calling get-awaiter then get-result, blocks a pool thread until an I O completes. The completion's continuation needs a pool thread too. And the pool injects threads gradually, so under load the queue grows faster than threads arrive: latency explodes, and the CPU stays low.
+
+The deck contrasts two minimal API handlers for a user lookup by id. The bad one calls the database's get-user-async and reads its result, which blocks. The good one is an async lambda that awaits get-user-async.
+
+Why the pool cannot rescue itself. A cycle of four steps.
+
+A request blocks a pool thread on a result. The I O completes and the continuation is queued. There is no free thread, so the continuation waits. The pool adds a thread slowly, by hill climbing. The new thread takes a new request, and blocks too. And the cycle repeats.
+
+Three points. New threads are taken by whatever is at the head of the queues, often new requests, which block in turn. Throughput becomes "as fast as threads are injected", and with a cap, such as set-max-threads or a container's CPU quota, the service can stall completely. More threads, through set-min-threads, hide the symptom at a memory cost; only removing the blocking fixes it.
+
+The sources: the rules file, section Thread pool and starvation, and list L13 question 9.
+
+System IO Pipelines: buffers managed for you.
+
+The flow: a socket or stream feeds a pipe writer, which fills pooled segments. The segments form a chain. A pipe reader hands them out as a read-only sequence of bytes. And the reader calls advance-to with consumed and examined positions, which frees segments and provides backpressure back to the writer.
+
+Three remarks. Pipelines solve the classic stream-parsing chores: growing buffers, messages split across reads, copying leftovers, and backpressure. Buffers come from a pool, and data arrives as a read-only sequence of bytes, possibly several segments, that you parse in place. Kestrel, the ASP dot net Core server, is built on it, and pipe-reader create adapts any stream.
+
+Advance-to, with consumed and examined, precisely.
+
+Picture the buffer in three zones. First, complete messages. Then a partial message. Then the region not yet arrived. The consumed mark sits at the end of the complete messages. The examined mark sits at the end of the partial message.
+
+Bytes before consumed are released to the pool; you will never see them again. Bytes up to examined have been looked at: the next read-async does not return until more data arrives, so there is no busy loop on an incomplete message. The partial message, between the two marks, is kept for the next read.
+
+Three ways to get it wrong. Examined too early: the reader wakes up on the same bytes and spins. Consumed too late: memory grows. Consumed too far: the partial message is lost, as worked example 7 shows.
+
+Backpressure: the writer waits for the reader.
+
+Pipe options take a pause-writer threshold P and a resume-writer threshold R. When unread data reaches P, the writer's flush-async does not complete until the reader brings it below R.
+
+Picture a graph of unread bytes over time. It climbs to the pause line, the writer pauses, it falls to the resume line, the writer resumes, it climbs again, and so on.
+
+Three remarks. A slow consumer slows the producer instead of growing memory without bound. The gap between P and R, with P greater than R, is hysteresis: it avoids waking the writer for every few bytes. And the key idea: backpressure is a bounded queue between two stages, the same idea as a bounded channel.
+
+Streaming results: async enumerables.
+
+The deck's routine is read-records-async. It takes a path and a cancellation token marked for enumerator cancellation, and returns an async enumerable of log records. Its order of operations: open a stream reader on the path, with a using declaration. Loop: await read-line-async with the token; if the line is null, stop. If the line parses as a log record, yield that record, one record at a time.
+
+The consumer awaits a for-each over read-records-async on the app log file, with cancellation, and aggregates each record.
+
+Two remarks. Memory stays proportional to one record, not to the file, and the consumer starts before the producer finishes. And the enumerator is itself an async state machine: the per-item cost is small but not zero. For bulk throughput, process in batches or with Pipelines; a channel reader's read-all-async gives the same shape between stages.
+
+Files: the page cache and random access. Five points.
+
+Reads and writes normally go through the operating system's page cache: a second read of the same file is a memory copy, not a disk access. Benchmarks must say whether the cache was warm.
+
+The file stream adds its own user-space buffer, set by its buffer size. A large buffer size, or your own large reads, cut system calls, by proposition 2.
+
+Random-access read and read-async, with a handle, a buffer and a file offset, available since dot net 6, are offset-based. There is no shared file position, so they are safe for parallel reads of one file.
+
+File open-handle with the asynchronous file option gives overlapped I O on Windows. On Linux, file async work runs on pool threads.
+
+Memory-mapped files map the page cache into your address space, as in class 08: no copy, but page faults on first touch.
+
+The key idea: for files, the biggest wins are usually fewer, larger reads and parsing bytes in place, not async for its own sake.
+
+Runtime async in dot net 11: the mechanism is moving.
+
+In dot net 11, the runtime itself can implement async methods, instead of the compiler-generated state machine shown above, aiming to cut the allocation and overhead of suspended calls. The sources are Toub, Performance Improvements in dot net 11, section Runtime Async, and the Book of the Runtime document on runtime async code generation.
+
+This course targets dot net 10. Treat details and defaults as subject to change. The measurements in this deck are for dot net 10.0.1.
+
+The pitfall: an allocation count for an async method is a property of the runtime version. Every lab result states the runtime version, and a new runtime means re-measuring.
+
+Checklist for part five. You should be able to describe the state machine's fields and its move-next steps. You should be able to state the three parts of proposition 3 and match them to 0.0, 0.0, 72.0 and 191.9 bytes. You should be able to describe the fast and slow paths of an await. You should be able to say where a continuation runs with and without configure-await false. You should be able to name ValueTask's three representations and its four rules with the bug each prevents. You should be able to explain starvation as a cycle, and why more threads only hide it. You should be able to explain consumed and examined, the three ways to misuse them, and the pause and resume thresholds. You should be able to say what random access, the page cache and memory-mapped files give you, and why runtime results depend on the runtime version.

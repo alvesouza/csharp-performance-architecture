@@ -1,0 +1,215 @@
+Class 05, Branch Prediction and Control Flow. Part 5 of 5: the support parts for review.
+
+Support part one. Pitfall review.
+
+Each pitfall is said as the error, then the correction.
+
+The error is concluding that branches are slow, or fast, from a benchmark without looking at the code shape. The correction is to print the listing of every variant and confirm whether it has a data-dependent conditional jump or a c-mov.
+
+The error is assuming a ternary becomes a c-mov. The correction is to read the listing: in the dot NET 10 loop on the i7-9750H, the ternary kept a jump-if-less and ran as slowly as Branchy on random data.
+
+The error is assuming Math dot Clamp is branch-free. The correction is to read its inlined listing: one data-dependent jump-if-less, for x below lo, and one c-mov.
+
+The error is reading the Tier0 listing. The correction is to read the optimised code: full optimisation with tiering off, or the Tier1 listing after warm-up, or the disassembly diagnoser.
+
+The error is making a predictable branch branch-free. The correction is to compare the miss rate with p star: below it, the branch-free version pays T C every time to save almost nothing, as BranchFree did on sorted data, 1.67 times slower than Branchy on the i7-9750H.
+
+The error is lengthening a loop-carried chain with a select, as in a running maximum. The correction is to keep the branch, which is predicted because the maximum changes only about 14 times in two to the twentieth random elements.
+
+The error is computing an expensive or faulting side unconditionally to enable a c-mov. The correction is to keep a branch when one side is expensive or may fault.
+
+The error is using a mask trick outside its domain. The correction is to state the domain and test its boundary: 127 minus x, shifted right by 31, is correct for bytes and wrong for ints at or below minus 2,147,483,521.
+
+The error is testing only on sorted or constant data. The correction is to test on random data too, since real inputs often are.
+
+The error is sorting the data to save mispredictions and not counting the sort. The correction is to include the order n log n sort in the cost, and sort only when the pass is repeated or the order is needed anyway.
+
+The error is benchmarking a small array that the predictor memorizes. The correction is to use large inputs, two to the twentieth elements, and fresh seeds.
+
+The error is using exceptions for expected failures in hot paths. The correction is the Try pattern, TryParse, TryGetValue, TryAdd: on the i7-9750H, Parse with catch was 15.85 times slower than TryParse at 10 per cent invalid inputs.
+
+The error is reading hardware counters on a virtual machine that does not virtualize the P M U, or without elevation. The correction is an elevated shell on bare hardware, or, failing that, saying in the report that the mispredictions were inferred, not counted.
+
+The error is quoting a bare nanosecond number from one run on a shared machine. The correction is to report ratios inside one run, with the CPU model.
+
+The error is converting a penalty from nanoseconds with a guessed clock and treating it as exact. The correction is to count cycles, or to give the range for the possible clocks, as the deck did: 17 to 29 cycles for 1.5 to 2.6 gigahertz.
+
+Support part two. Spoken formula sheet.
+
+How to use this part: after each formula number, pause, say the formula yourself, then hear the answer.
+
+Formula one, the expected time of a predicted branch. Pause. T average of p equals T OK plus p times T M P.
+
+Formula two, its derivation. Pause. One minus p, times T OK, plus p times the quantity T OK plus T M P; the p times T OK terms cancel.
+
+Formula three, the loop total. Pause. n times T OK, plus n times p times T M P. The extra cycles alone are n times p times P.
+
+Formula four, the penalty from two timings. Pause. T M P equals two times the quantity T random minus T OK, valid when the random miss rate is one half.
+
+Formula five, the lab form of the penalty. Pause. The penalty is approximately the time on random data minus the time on sorted data, divided by the number of extra mispredictions, in cycles.
+
+Formula six, the two-bit counter on a loop. Pause. A loop branch taken L minus one times then not taken mispredicts once per pass, a miss rate of one over L. The one-bit predictor mispredicts twice per pass.
+
+Formula seven, Fog's rule. Pause. With n bits of history, a pattern of period at most n plus one is predicted perfectly after at most three periods; a period above n plus one and at most two to the n is predicted perfectly if and only if all its n-bit windows are distinct.
+
+Formula eight, the size of an m comma n predictor. Pause. Two to the m, times n, times the number of entries selected by the address.
+
+Formula nine, the random-data bound. Pause. The miss probability equals pi times one minus q, plus one minus pi, times q, which is at least the minimum of q and one minus q.
+
+Formula ten, the break-even miss rate. Pause. p star equals T C minus T OK, divided by P. Branch-free wins when p is above p star.
+
+Formula eleven, the break-even numbers. Pause. With P equal to 17: one extra cycle gives one seventeenth, about 5.9 per cent; two give about 11.8 per cent.
+
+Formula twelve, stalls and speedup. Pause. Stall cycles per instruction equal the branch frequency times the sum of each case's probability times its penalty; C P I equals one plus the stalls; the speedup is the ratio of the C P I values. For the buffer example, 1.30 over 1.099, about 1.18.
+
+Formula thirteen, the taken fraction. Pause. 0.725 times the sum of the unconditional share and the conditional-taken share, plus 0.098 times 0.91, plus 0.177, which is that product plus 0.26618.
+
+Formula fourteen, the misses per branch the counters report for the branchy loop. Pause. 0.5 over 2, which is 0.25 of all branches, because the loop back-edge is almost always predicted; about 0.5 mispredictions per element.
+
+Formula fifteen, the profiling cross-check. Pause. The time on random data minus the time on sorted data is approximately the extra misses times P, divided by the clock.
+
+Support part three. Implementation routines.
+
+Each routine is described as an order of operations, with its one trap. None is read as code.
+
+Routine one, the branchy sum. Take a byte array; set a long sum to zero; for each byte, if it is at least 128, add it to sum; return sum. The trap: its speed depends on the data, so always time it on both random and sorted input.
+
+Routine two, the mask sum. For each byte, compute 127 minus the byte, shift it right arithmetically by 31 to get a mask of minus one or zero, bitwise-and the byte with the mask, and add the result to sum. The trap: the identity holds only where 127 minus the value cannot overflow; for ints it fails at or below minus 2,147,483,521.
+
+Routine three, the ternary sum. For each byte, add the byte if it is at least 128, otherwise zero. The trap: on dot NET 10 inside the loop it stayed a branch, so it is not a branch-free routine unless the listing says so.
+
+Routine four, the lookup table. Replace a switch over a small dense range by a read-only span of bytes, index it with the value bitwise-and 7, and return the entry. The trap: the mask must prove the index is in range, or the JIT keeps a bounds check.
+
+Routine five, the benchmark with a correctness gate. Allocate two to the twentieth bytes; fill them from a seeded random generator; sort them when the Sorted parameter is true; compute the baseline result and throw unless every variant agrees; then mark the branchy method as the baseline and time all variants. The trap: a small or repeated array is learnable, and the predictor will memorize it.
+
+Routine six, reading a listing. Set the JitDisasm environment variable to the method names, with tiering off or after warm-up, or use the disassembly diagnoser; in the loop body, look for a conditional jump whose condition depends on loaded data. The trap: reading Tier0, which is unoptimised and replaced.
+
+Routine seven, inferring the penalty. Time the branchy loop on random and on sorted data in the same run; subtract; divide by the expected extra mispredictions, which is half the number of elements; convert to cycles with the clock range you can defend. The trap: the clock is not known under turbo, so give a range, or count cycles with the counters.
+
+Routine eight, counting mispredictions. On Windows, add the hardware-counters attribute with branch mispredictions and branch instructions, install the BenchmarkDotNet Windows diagnostics package, and run elevated. On Linux, run perf stat with the branches and branch-misses events around the benchmark. The trap: the ratio includes the predicted loop back-edge, so it is about a quarter, not a half, for the branchy loop.
+
+Routine nine, the Try pattern. For each input, call TryParse; on success add the value; otherwise count an error. Keep any remaining throw in a separate helper method marked DoesNotReturn. The trap: a try around Parse looks harmless and is free until the failures become common.
+
+Routine ten, the branch-free merge. Load both candidates; compute take1 as one if the first is smaller, else zero; store the selected value; add take1 to the first index and one minus take1 to the second. The trap: the indices now carry a longer dependency chain, so the gain is limited, from 15.0 to 12.0 cycles per element in CS APP.
+
+Support part four. Reading route and exercises.
+
+Addresses only; the exercise statements are in the sources.
+
+Start with CS APP third edition, section 3.6, Control: 3.6.5 on conditional control, 3.6.6 on conditional moves, including the aside with the T OK and T M P notation, and 3.6.8 on switch. Then section 5.11, and in particular 5.11.2, on branch prediction and misprediction penalties.
+
+Then Fog's microarchitecture manual, section 3, Branch prediction: section 3.1 for the mechanisms, two-level predictors and the rule for patterns; section 3.8 for the Haswell to Lake cores, the family of the i7-9750H; and section 3.13 for AMD Zen.
+
+Then Hennessy and Patterson sixth edition, chapter 3: section 3.3 for dynamic branch prediction and correlating predictors, and section 3.9 for the branch target buffer. Appendix C, section C.2, covers the two-bit counter.
+
+Then Stallings, Computer Organization and Architecture, eighth edition, chapter 14, Instruction-Level Parallelism and Superscalar Processors, and chapter 12 for Table 12.5.
+
+For dot NET: Watson, Writing High-Performance dot NET Code, second edition, chapter 5, General Coding and Class Design; and Richter, CLR via C sharp, fourth edition, chapter 20, Exceptions and State Management.
+
+The rules file adds two further references not in the deck's list: Bakhvalov, Performance Analysis and Tuning on Modern CPUs, second edition, 2024, chapter 10, Optimizing Branch Prediction; and Akinshin, Pro dot NET Benchmarking, 2019, chapter 7, CPU-Bound Benchmarks, the section on branch prediction.
+
+Exercises, by address.
+
+CS APP third edition, Practice Problem 3.19, printed page 252, answer on printed pages 368 to 369. List L05, question 1.
+
+CS APP third edition, Practice Problem 5.9, printed page 589, answer on printed pages 612 to 613. List L05, question 3.
+
+Hennessy and Patterson sixth edition, Exercise 3.18, printed page 278, PDF page 310, no answer in the book. List L05, question 4.
+
+Hennessy and Patterson sixth edition, the example on printed page 184, PDF page 216, answer in the book.
+
+Stallings eighth edition, Problem 12.16 with Table 12.5, printed page 479, PDF page 502, no answer given. List L05, question 5.
+
+List L05, the original questions 6, 7, 8, 9 and 10, in the file lista-L05-branch-prediction in Listas, with their checker in Listas, check, L05.
+
+The lab: Labs, lab-05-branch-prediction.
+
+Support part five. Self-test.
+
+Ten questions. After each one, pause and answer aloud, then hear the answer.
+
+Question one. Using Fog's penalty for the Lake cores, what is the extra cost per element of the branchy loop on random bytes? Pause here and answer before you go on. One half times 15 to 20 cycles, that is 7.5 to 10 cycles per element.
+
+Question two. A loop takes 25 cycles on predictable data and 45 on random data. What is the penalty, and what does a mispredicted execution cost? Pause here and answer before you go on. Two times 45 minus 25, which is 40 cycles; and 25 plus 40, which is 65 cycles.
+
+Question three. Why does a two-bit counter mispredict a loop exit once per pass, and a one-bit predictor twice? Pause here and answer before you go on. The two-bit counter only drops from state 3 to state 2 at the exit, which still predicts taken for the next pass; the one-bit predictor flips to not taken at the exit and is wrong again at the next pass's first iteration.
+
+Question four. Why can no predictor beat a fifty-fifty random branch? Pause here and answer before you go on. The prediction depends only on the past, which is independent of the next outcome, so the miss probability is a weighted average of q and one minus q, never below the smaller, which is one half.
+
+Question five. A two-level predictor with 2 bits of history sees zero zero one one repeated. Is it predicted perfectly? Pause here and answer before you go on. Yes: the period 4 is above n plus one, but at most two to the n, and the four windows zero zero, zero one, one one, one zero are all distinct.
+
+Question six. Give p star for T C minus T OK equal to 2 and P equal to 17, and say when a c-mov makes a loop slower. Pause here and answer before you go on. Two seventeenths, about 11.8 per cent. A c-mov is slower when the miss rate is below p star, or when the select lengthens a loop-carried chain.
+
+Question seven. How do you verify that the ternary b at least 128, then b, else zero, was if-converted? Pause here and answer before you go on. Print the optimised listing, with JitDisasm or the disassembly diagnoser, and look in the loop body for a conditional jump that depends on the loaded byte. On dot NET 10 there was one: a jump-if-less.
+
+Question eight. A switch with 50 dense cases runs on random input. What branch does it compile to? Pause here and answer before you go on. A jump table, ending in an indirect jump through a register, whose target is predicted by the branch target buffer and the indirect predictor from history; on random input the target is random, so it mispredicts often. A lookup table, where possible, removes the branch.
+
+Question nine. What do BenchmarkDotNet's Error and Ratio columns mean, and what does the HardwareCounters attribute need? Pause here and answer before you go on. Error is half of the 99.9 per cent confidence interval; Ratio is the mean of the ratio distribution, current over baseline. HardwareCounters needs the Windows diagnostics package, an elevated shell, and hardware that exposes the P M U.
+
+Question ten. On the i7-9750H under dot NET 10, what were the random and sorted times for Branchy, and what penalty do they imply? Pause here and answer before you go on. 7.205 and 1.325 milliseconds, a ratio of 5.4; the difference divided by two to the twentieth times 0.5 gives about 11.2 nanoseconds per misprediction, 17 to 29 cycles for a clock between 1.5 and 2.6 gigahertz.
+
+Support part six. Glossary.
+
+Branch: an instruction that may change the next fetch address.
+
+Taken: the branch goes to its target; not taken means it falls through to the next instruction.
+
+Control dependency: whether an instruction executes depends on a branch outcome.
+
+Prediction: the front end's choice of the next fetch address before the branch executes.
+
+Speculation: executing instructions on the predicted path before the branch is resolved, without committing them.
+
+Resolution: the moment the branch executes and its real outcome is compared with the prediction.
+
+Misprediction penalty, T M P or P: the extra cycles a wrong guess costs, about a pipeline length, 15 to 20 cycles on the Lake cores according to Fog.
+
+Miss rate, p: the probability that a given branch is mispredicted, a property of the predictor and the data together.
+
+Static prediction: a fixed rule per branch with no history, such as backward taken, forward not taken.
+
+Two-bit saturating counter: a four-state per-branch predictor that changes its prediction only after two deviations from a strong state.
+
+Two-level adaptive predictor: a predictor in which the last n outcomes of a branch select one of two to the n counters.
+
+Global history: the outcomes of the last m branches executed, used to capture correlation between branches.
+
+gshare: a predictor that indexes its counter table with the branch address exclusive-or the global history.
+
+Tournament predictor: a local and a global predictor with a selector that learns which to trust per branch.
+
+TAGE-style predictor: several tagged tables indexed by histories of different lengths, where the longest match wins.
+
+Branch target buffer: a cache that maps a branch address to its predicted target, read before decoding.
+
+Return stack buffer: a small stack that predicts the target of a ret from the matching call; 16 entries on Haswell to Skylake.
+
+Guarded devirtualization: the JIT's guess of a common call target, as a type check followed by a direct call.
+
+Conditional move, c-mov: an instruction that selects between two values on a flag, with no prediction and a constant cost.
+
+Set-c-c: an instruction that writes a zero or a one from a flag.
+
+If-conversion: the compiler's rewriting of a branch into a conditional move or a set-c-c.
+
+Break-even miss rate, p star: T C minus T OK over P, the miss rate above which branch-free code wins.
+
+Jump table: the compiled form of a dense switch, ending in an indirect jump.
+
+Throw helper: a separate method, marked DoesNotReturn, that holds a throw so the hot method stays small and the cold path is laid out of line.
+
+Dynamic PGO: the runtime's profile-guided recompilation at Tier1, which changes block layout and devirtualization.
+
+P M U: the performance-monitoring unit, the hardware that counts events such as mispredicted branches.
+
+Support part seven. The whole topic in five lines.
+
+One. A pipelined core guesses every branch and pays about a pipeline length, 15 to 20 cycles on Lake cores, for each wrong guess.
+
+Two. The expected cost is T OK plus p times the penalty, so twice the gap between random and sorted timings is the penalty.
+
+Three. Predictors learn patterns, from two-bit counters to long global histories, but no predictor beats randomness.
+
+Four. Branch-free code costs a constant and wins only above p star, and the dot NET 10 JIT decides per listing, not per source idiom.
+
+Five. On the i7-9750H, Branchy ran 5.4 times slower on random than on sorted bytes, BranchFree was flat but 1.67 times slower than a predicted branch: change the code or change the data, and measure ratios on a named CPU.

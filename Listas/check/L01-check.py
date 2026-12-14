@@ -26,10 +26,18 @@ close(0.5 + 10 * 0.5, 5.5); close(5 / 5.5, 0.909); close(amdahl(10 / 11, 10), 5.
 # Q5 H&P 1.14
 close(1 / 0.9, 1.111); tn = 0.7 + 0.2 / 2 + 0.1 * 1.5; close(tn, 0.95); close(1 / tn, 1.053)
 close(0.1 / tn, 0.105); close(0.15 / tn, 0.158)
-# Q6
-assert 200 / (200 + 1.5 * 13201) < 0.01 <= 200 / (200 + 1.5 * 13200)
-close(1.5 / 4.0, 0.375); close((200 + 1.5e6) / 4.0e9 * 1e6, 375.05)
-close(amdahl(0.3, float('inf')), 1.4286, 1e-4); close(amdahl(0.3, 3), 1.25)
+# Q6 Akinshin ch 4, "Lie with Small Samples": five runs per method, same benchmark
+from statistics import mean, stdev, median
+from scipy.stats import ttest_ind, mannwhitneyu
+A, B = [58, 62, 57, 60, 66], [61, 67, 70, 77, 73]
+assert all(a < b for a, b in zip(A, B))
+close(mean(A), 60.6); close(mean(B), 69.6); close(stdev(A), 3.58); close(stdev(B), 6.07)
+assert median(A) == 60 and median(B) == 70
+close(mean(B) / mean(A) - 1, 0.149, 1e-3)        # "about 13 % faster" = 1 - 60.6/69.6
+close(1 - mean(A) / mean(B), 0.129, 1e-3)
+w = ttest_ind(A, B, equal_var=False); close(w.statistic, -2.86); close(w.pvalue, 0.027, 1e-3)
+u = mannwhitneyu(A, B, alternative="two-sided"); assert u.statistic == 2; close(u.pvalue, 0.032, 1e-3)
+close(0.5 ** 5, 0.03125, 1e-9); close(1 - (1 - 0.5 ** 5) ** 22, 0.503, 1e-3)
 # Q7 BDN table
 rows = {"ArrayLoop": (352.1, 3.3, 3.1), "SpanLoop": (349.0, 22.9, 21.4), "Unrolled4": (181.4, 1.8, 1.7)}
 tq = student_t.ppf(0.9995, 14); close(tq, 4.1405, 1e-3)

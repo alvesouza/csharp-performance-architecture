@@ -1,0 +1,139 @@
+Class 09, Garbage collector internals and tuning, part 3 of 5: the six worked examples. A narrated script for listening, one track of the full class narration.
+
+A word on vocabulary before we start. The garbage collector is called the G C, and one run of it is a collection, or simply a G C. Generation 0, 1 and 2 are said as gen zero, gen one and gen two. The small object heap is the S O H, the large object heap is the L O H, and the pinned object heap is the P O H. The method table pointer at the start of every object is the M T pointer. DATAS stands for Dynamic Adaptation To Application Sizes. The book Pro dot NET Memory Management, second edition, by Kokosa and co-authors, is simply called Kokosa.
+
+Part four. Worked examples.
+
+Six worked examples, all from list L09. For each you hear the source, the data, the method, the steps, the answer and the interpretation.
+
+Worked example 1. Question 4 of list L09: generational arithmetic.
+
+Source: list L09, question 4, an original exercise whose numbers are checked by the list's check script.
+
+The data. A service allocates 300 megabytes per second. A gen zero collection runs each time 30 megabytes have been allocated since the previous one, and 2 per cent of those bytes survive and are promoted to gen one. A gen one collection runs each time 12 megabytes have been promoted into gen one since the previous gen one collection, and 25 per cent of gen one survives into gen two. A gen two collection runs each time 600 megabytes have been promoted into gen two.
+
+The questions. Part a: gen zero collections per second, the promotion rate into gen one, and the gen one period. Part b: the promotion rate into gen two, and the gen two period. Part c: a change keeps request objects alive across an await, and gen zero survival becomes 5 per cent; redo a and b. Part d: the megabytes per second copied by gen zero and gen one collections in each case, and which assumption broke.
+
+The method: the rate equations of the corollary. Collections per second equal the allocation rate divided by the budget; promoted bytes per second equal the survival rate times the allocation rate.
+
+Part a. The allocation rate a is 300 megabytes per second, and the gen zero budget is 30 megabytes. 300 divided by 30 is 10 gen zero collections per second. 0.02 times 300 is 6 megabytes per second into gen one. 12 divided by 6 is 2 seconds per gen one collection.
+
+Part b. Each gen one collection promotes 0.25 times 12, which is 3 megabytes, every 2 seconds. That is 1.5 megabytes per second into gen two. 600 divided by 1.5 is 400 seconds per gen two collection.
+
+Part c, with survival of 5 per cent. Gen zero still runs 10 times per second, because that depends only on allocation. Into gen one: 15 megabytes per second, so the gen one period is 12 divided by 15, which is 0.8 seconds. Into gen two: 0.25 times 15, which is 3.75 megabytes per second, so the gen two period is 600 divided by 3.75, which is 160 seconds.
+
+Part d. Copied by the compacting gen zero and gen one collections: 6 plus 1.5, which is 7.5 megabytes per second before; 15 plus 3.75, which is 18.75 megabytes per second after.
+
+The answer, as a comparison of survival 2 per cent against survival 5 per cent. Gen zero collections per second: 10 and 10. Into gen one: 6 and 15 megabytes per second. Gen one period: 2 seconds and 0.8 seconds. Into gen two: 1.5 and 3.75 megabytes per second. Gen two period: 400 seconds and 160 seconds. Copied by gen zero and gen one: 7.5 and 18.75 megabytes per second.
+
+The interpretation. A 3-point change in survival made full collections 2.5 times more frequent and copying 2.5 times larger, with the same allocation rate. The broken assumption is "most objects die young": objects kept across an await live just long enough to be promoted, which is the start of a mid-life crisis. The lesson for measurement: allocation rate alone does not predict G C cost; you need survival, or promoted bytes.
+
+Worked example 2. Question 5 of list L09: the card table.
+
+Source: list L09, question 5, original and checked by the list's script.
+
+The data. A long-lived cache holds a gen two array of two to the 20 object references, which is 8 mebibytes of slots. The model: one card covers 256 bytes; the barrier marks the card of the written slot when the stored reference points into gen zero or gen one; each gen zero collection scans every slot under a marked card, then clears the cards.
+
+The questions. Part a: how many cards cover the array? Part b: 10,000 fresh objects are stored into 10,000 consecutive slots between two gen zero collections; how many dirty cards, and how many bytes scanned? Part c: the same into uniformly random slots, and then with 100,000 random stores. Part d: which stores run the barrier but mark nothing: storing null into a slot, storing another slot's gen two object into a slot, or storing a new entry into a slot?
+
+The method: count cards, and for random stores use the occupancy formula. The expected number of distinct cards hit equals C times the quantity one minus, one minus one over C, to the power k, where C is the number of cards and k the number of stores.
+
+Part a. C equals two to the 20 times 8, divided by 256, which is 32,768 cards.
+
+Part b. 10,000 times 8 is 80,000 bytes, starting on a card boundary. The ceiling of 80,000 over 256 is 313 cards. The scan is 313 times 256 bytes, which is 78.25 kibibytes.
+
+Part c. Each store hits a uniformly random card, so a given card stays clean with probability one minus one over C, to the power k. The expected number of dirty cards is 32,768 times the quantity one minus, one minus one over 32,768, to the power 10,000, which is approximately 8,618 cards, and that means about 2.10 mebibytes scanned: 27.5 times more than in part b. With 100,000 random stores, 95.3 per cent of the cards are dirty, and each gen zero collection scans almost all 8 mebibytes.
+
+Part d. Null, and a gen two object, are not in the ephemeral range, so the barrier runs but marks no card. Only the new entry, which is in gen zero, marks a card.
+
+The interpretation. The card table turns "scan gen two" into "scan what was written recently", but where you write matters: scattered stores dirty 27.5 times more cards than clustered ones.
+
+With the real barrier's byte granularity, 8 cards or 2,048 bytes per byte, the clustered case touches the ceiling of 80,000 over 2048, which is 40 card bytes, about 80 kibibytes: the same order. Random stores are hurt even more.
+
+The gen two cache has become part of every gen zero collection's root set. Young collections get slower as the cache gets busier, not as it gets bigger.
+
+The fixes, which are part e of the question. Keep the payload in value types: no references, no barrier, nothing to scan. Batch updates into a new segment and swap one reference. Or reuse entries so the stored objects are already old.
+
+The key idea: a reference-rich, mutation-heavy gen two structure costs on every young collection. Layout, from class 07, is a G C optimisation.
+
+Worked example 3. Question 6 of list L09: temporary buffers in the large object heap.
+
+Source: list L09, question 6, original. An upload service allocates a temporary byte array of 256 times 1024 bytes per request, at 400 requests per second. A gen two collection is triggered whenever 200 megabytes have been allocated in the large object heap. The service holds a 1.5-gigabyte reference-rich cache in gen two.
+
+The steps.
+
+One. The large object heap allocation rate: 400 times 256 kilobytes, which is 100 megabytes per second. One gen two collection every 200 divided by 100, which is 2 seconds: 30 per minute.
+
+Two. Each one is a full collection: it marks the 1.5-gigabyte cache although the trigger was dead buffers. Background G C moves the marking off your threads, but the CPU work and the short pauses remain, 30 times a minute.
+
+Three. After hours, the large object heap is large with few live buffers. Because the large object heap is swept, not compacted, it has free-list holes, and a request that fits no hole extends the heap. That is external fragmentation, as in question 3 of list L09.
+
+The fixes. Fix one: reuse buffers, with the shared byte ArrayPool or one buffer per connection; no large object heap allocation, and the gen two trigger disappears. Fix two: process in chunks below 85,000 bytes, for example four chunks of 64 kibibytes; these are gen zero objects that die young in cheap gen zero collections, which also removes the trigger. Fix three: stream into a pipe instead of materialising the body, which is class 13.
+
+For long-lived buffers that must stay pinned for I O, allocate them once on the pinned object heap. If the large object heap is already fragmented, set the large object heap compaction mode to compact once, at a quiet moment.
+
+The answer: 100 megabytes per second, 30 gen two collections per minute; expensive because of full marking; fragmented because sweep only; and fixes one and two remove the trigger. The benchmark in part five measures fix one on this machine.
+
+Worked example 4. Question 7 of list L09: what a finalizer costs.
+
+The code, described. A sealed finalizable class that implements IDisposable. It has a static counter. Its Dispose method calls G C dot SuppressFinalize on itself. Its finalizer atomically increments the counter. A factory method, marked no-inlining, creates one instance, calls Dispose on it if asked to, and returns a long weak reference to it, a weak reference that tracks resurrection.
+
+The experiment, in a release build: call the factory without dispose; run a full collection and wait for pending finalizers; then run a second full collection.
+
+The questions. Part a: the counter and whether the weak reference is alive after each collection. Part b: the same when the factory disposes. Part c: per-request finalizable objects holding 50-object graphs; what extra work do they cause?
+
+The steps. One: at allocation, the object is registered in the finalization queue. Two: at the first collection it is unreachable, so it moves to the f-reachable queue, which is a root: it survives and is promoted. The finalizer thread runs, and the counter becomes 1. The long weak reference is still alive, because the memory has not been reclaimed. Three: at the second collection it is no longer registered and unreachable, so it is reclaimed, and the weak reference reports not alive. Four: with dispose, SuppressFinalize removed the registration, so the first collection frees it, and the counter stays 0.
+
+Observed by GcFacts on this machine. Without dispose: after the first collection, the counter is 1 and the object is alive; after the second, it is dead. With dispose: after the first collection, the counter is 0 and the object is dead. And 10,000 undisposed objects, followed by a full collection and a wait, produced 10,000 finalizer calls.
+
+The interpretation for part c. Per object you pay the registration; one extra survival of the object and its 50-object graph, which are marked, promoted and copied; a call on the single finalizer thread; and a later collection to free it. Use SafeHandle plus IDisposable plus using.
+
+Worked example 5. Question 8 of list L09: object graph against struct array.
+
+Source: list L09, question 8, original and measured with GcFacts. The code is motivation two's: a linked list of a million class nodes against one array of a million struct nodes.
+
+The questions. Part a: on 64-bit dot net, the bytes allocated by each, and a derivation of the size of one class node. Part b: the generation of the array right after allocation, and why. Part c: the objects the mark phase must visit for each, and what happens to the array's contents. Part d: which loop executes write barriers. Part e: predict the order of magnitude of the full-collection time ratio.
+
+The method: the object layout, header 8 plus method table 8 plus fields, rounded to 8, with arrays adding an 8-byte length; and proposition two.
+
+Part a. The class node is 8 plus 8, plus 8 for Next, plus 4 for Weight, plus 4 of padding: 32 bytes, so 32,000,000 bytes for the list. The struct node is 8 bytes, so the array is 24 plus 8 times a million: 8,000,024 bytes. Observed: 32,000,000 bytes, and exactly 8,000,024 bytes.
+
+Part b. 8 megabytes is at least 85,000 bytes, so the array is on the large object heap, reported as generation 2. Observed: 2.
+
+Part c. The list: a million objects, each reached through a reference, plus a million references to relocate if it is compacted. The array: one object. The struct node holds no references, so the G C never looks inside.
+
+Part d. Only the list loop. Setting Next to the current head stores a reference into a heap object, which is a call to the assign-ref helper per node. Writing a struct element copies 8 bytes of plain data.
+
+Part e. By proposition two, mark and relocate are per object and per reference, so expect far more than the four-times byte ratio.
+
+The answer. The slide charts the time of one full blocking compacting collection over seven runs of GcFacts, four in L09 and three for this deck, in release, Workstation, dot net 10.0.1, on the i7-9750H, timed with a stopwatch around a forced, blocking, compacting G C dot Collect of generation 2. With the list live, the seven runs were 199.25, 131.11, 141.08, 162.43, 122.70, 127.83 and 115.04 milliseconds. With the array live, they were 0.61, 0.73, 0.64, 0.84, 0.82, 0.84 and 0.66 milliseconds; on the chart those bars are too thin to see.
+
+The interpretation. A ratio above 130 times with four times the bytes: the G C pays per live object and per reference. The range of 115 to 199 milliseconds across runs means you report a spread, never one run. And the design rule: large, long-lived data that the G C must keep becomes arrays of reference-free structs with index links, as in class 07.
+
+Worked example 6. Question 9 of list L09: diagnosing motivation one.
+
+The counters, per minute: allocation 250 megabytes per second; gen zero, one and two counts of 480, 120 and 12; 9 megabytes promoted into gen two per gen one collection; a heap of 1.20 to 1.29 gigabytes; 18 per cent of time in G C.
+
+The steps.
+
+One. Megabytes per gen zero collection: 250 times 60, divided by 480, is 31.25 megabytes. Gen one over gen zero is 120 over 480, 25 per cent. Gen two over gen one is 12 over 120, 10 per cent. A gen two collection every 60 over 12, which is 5 seconds.
+
+Two. Into gen two: 120 times 9, over 60, is 18 megabytes per second. Between two gen two collections: 18 times 5, which is 90 megabytes.
+
+Three. The heap's saw-tooth amplitude: 1.29 minus 1.20 is 0.09 gigabytes, which is 90 megabytes. They match.
+
+The interpretation. Gen two grows by exactly what gen one promotes, and each gen two collection frees about the same amount: objects reach gen two and die there. This is a mid-life crisis: the session objects outlive gen zero and gen one because of the 90-second expiry. The heap size is not the problem; the 18 per cent is. Server G C would not fix the cause, and calling G C dot Collect between requests would make it worse, as the pitfalls explain.
+
+The mid-life crisis and its remedies.
+
+The slide sketches objects crossing gen zero, gen one and gen two before dying. Mid-life objects are paid three times: copied into gen one, copied into gen two, and freed by an expensive full collection. Kokosa chapter 10, rule 18, "Avoid Mid-Life Crisis".
+
+Remedy one: make them immortal, with preallocated value-type slots. The evidence that it worked: promoted bytes per gen one collection near zero, and the gen two count drops.
+
+Remedy two: make them die young; do not cache derived per-request objects. The evidence: gen one promotion falls.
+
+Remedy three: reuse entries on refresh instead of reallocating. The evidence: the allocation rate and the gen two count fall.
+
+Report per cent time in G C and gen two pause percentiles before and after each change.
+
+Checklist for part four. You should be able to run the rate equations through two generations and see how survival multiplies full collections. You should be able to count cards and apply the occupancy formula. You should be able to explain why large temporary buffers cause full collections and fragmentation, and name the fixes. You should be able to trace a finalizable object through two collections. You should be able to explain the 130-times gap. You should be able to diagnose a mid-life crisis from counters and name the three remedies with their evidence.

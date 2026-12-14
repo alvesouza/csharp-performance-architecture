@@ -1,11 +1,14 @@
 \documentclass[aspectratio=169,11pt]{beamer}
 \input{../_preamble.tex}
-\title{Class 14 --- Whole-Program Performance: Linking, Startup, AOT and Profiling (Capstone)}
+\title[Class 14 --- Whole-Program Performance]{Class 14 --- Whole-Program Performance:\\Linking, Startup, AOT and Profiling (Capstone)}
 \subtitle{High-Performance C\# through Computer Architecture}
 \author{Self-study course}
 \date{}
-\lstset{language=[Sharp]C,morekeywords={var,async,await,ref,readonly,stackalloc,nint,nuint,unmanaged,record,init,scoped,when,is,not,partial}}
+\lstset{language=[Sharp]C,morekeywords={var,async,await,ref,readonly,stackalloc,nint,nuint,unmanaged,record,init,scoped,when,is,not,partial,static,using}}
 \newcommand{\cs}[1]{\texttt{#1}}
+\newcommand{\src}[1]{{\par\footnotesize\color{gray}Source: #1\par}}
+\newcommand{\obs}{{\footnotesize\color{ok}\textbf{[observed]}}}
+\newcommand{\lbl}{{\footnotesize\color{warn}\textbf{[documented, not measured here]}}}
 \usepackage{array}
 \newcolumntype{L}[1]{>{\raggedright\arraybackslash}p{#1}}
 
@@ -13,83 +16,524 @@
 
 \frame{\titlepage}
 
-% ---------------------------------------------------------------
+% =================================================================== OPENING
+\begin{frame}{Agenda}
+\begin{columns}[T]
+\begin{column}{0.48\textwidth}\raggedright
+\begin{enumerate}\small
+  \item Motivation: startup, the wrong hotspot, guessing
+  \item Formal setup: object files, symbols, relocation; assemblies, stubs, tiers, ReadyToRun, Native AOT; profiler vocabulary
+  \item Mechanism: linker rules, lazy binding, startup decomposition, tiering and PGO, trimming, the AOT/JIT break-even; Amdahl; sampling statistics
+\end{enumerate}
+\end{column}
+\begin{column}{0.48\textwidth}\raggedright
+\begin{enumerate}\small\setcounter{enumi}{3}
+  \item Worked examples: CS:APP 1.1--1.2, 7.1, 7.4--7.5, 7.10; list L14 Q8--Q11
+  \item The capstone: a JSON log aggregator
+  \item Empirical side: BenchmarkDotNet, \cs{dotnet-counters}, \cs{dotnet-trace}, PerfView, \cs{perf}, startup methodology
+  \item Pitfalls, in-class exercises, lab, readings
+\end{enumerate}
+\end{column}
+\end{columns}
+\end{frame}
+
 \begin{frame}{Where this sits}
 \begin{itemize}
   \item \textbf{Previous:} Class 13 --- the OS, I/O and async.
-  \item \textbf{This class:} the last one. From micro-kernels to whole programs: how code gets loaded and compiled (JIT, ReadyToRun, Native AOT), how sampling profilers see a program, and a method for the capstone.
+  \item \textbf{This class:} the last one. From kernels of code to whole programs: how code gets linked, loaded and compiled (JIT, ReadyToRun, Native AOT), how sampling profilers see a program, and a method for the capstone.
   \item \textbf{After this:} the capstone lab applies Classes 04--13 to one realistic tool.
 \end{itemize}
 \medskip
 \textbf{Model-course mapping}
-\begin{itemize}
+\begin{itemize}\small
   \item CMU 15-213 L7 \emph{Linking} (CS:APP ch.~7).
-  \item MIT 6.172 L10 \emph{Measurement and Timing}; L19--22 whole-program tuning (\emph{Leiserchess}, \emph{Tuning a TSP Algorithm}, \emph{Graph Optimization}).
-  \item CS:APP 5.14 \emph{Identifying and Eliminating Performance Bottlenecks} (profilers, Amdahl).
+  \item MIT 6.172 L19--22 whole-program tuning (\emph{Leiserchess}, \emph{Tuning a TSP Algorithm}, \emph{Graph Optimization}).
+  \item CS:APP \S5.14 \emph{Identifying and Eliminating Performance Bottlenecks} (profilers, Amdahl).
 \end{itemize}
 \end{frame}
 
-% ---------------------------------------------------------------
 \begin{frame}{Learning goals}
 By the end of this class you can:
-\begin{enumerate}
-  \item Describe what happens between \cs{dotnet run} and the first line of \cs{Main}, for JIT, ReadyToRun and Native AOT.
-  \item Choose a deployment mode by startup, steady-state speed, size and compatibility.
-  \item Make a program Native-AOT and trimming compatible (source generators, no runtime code generation).
-  \item Explain how a sampling profiler works and read a flame graph.
-  \item Use \cs{dotnet-counters}, \cs{dotnet-trace}, PerfView and Linux \cs{perf} in the right order.
-  \item Run the profile $\to$ hypothesize $\to$ change $\to$ re-measure loop and document it.
+\begin{enumerate}\small
+  \item Explain symbol resolution, relocation, static vs dynamic linking and lazy binding, and map each onto .NET (method stubs, ReadyToRun fix-ups, Native AOT).
+  \item Decompose startup time and say which terms JIT, ReadyToRun and Native AOT remove.
+  \item Make a program trim- and AOT-compatible (source generators, zero IL2xxx/IL3xxx warnings).
+  \item Decide AOT vs JIT with a break-even argument, not a slogan.
+  \item Use Amdahl's law and the statistics of sampling to choose what to fix and how long to profile.
+  \item Use \cs{dotnet-counters}, \cs{dotnet-trace}, PerfView, \cs{perf} and BenchmarkDotNet in the right order.
+  \item Run and document the loop: profile $\to$ hypothesis $\to$ one change $\to$ re-measure.
 \end{enumerate}
 \end{frame}
 
-% ---------------------------------------------------------------
-\begin{frame}{From C\# to running machine code: three paths}
-\centering
-\begin{tikzpicture}[font=\scriptsize,b/.style={draw,rounded corners,minimum height=0.65cm,align=center,fill=accent!12}]
-  \node[b] (cs) at (0,1.5) {C\# source};
-  \node[b] (il) at (3.0,1.5) {IL assembly\\(\cs{.dll})};
-  \draw[-{Stealth}] (cs) -- node[above] {Roslyn} (il);
-  \node[b,fill=ok!15,anchor=west] (jit) at (5.2,2.7) {JIT at run time: tier0 $\to$ tier1 + PGO};
-  \node[b,fill=ok!25,anchor=west] (r2r) at (5.2,1.5) {ReadyToRun: precompiled code in the \cs{.dll},\\JIT re-compiles hot methods};
-  \node[b,fill=warn!15,anchor=west] (aot) at (5.2,0.3) {Native AOT: ILC compiles everything at publish,\\links runtime $\to$ one native executable};
-  \draw[-{Stealth}] (il.east) -- (jit.west);
-  \draw[-{Stealth}] (il.east) -- (r2r.west);
-  \draw[-{Stealth}] (il.east) -- (aot.west);
-\end{tikzpicture}
-
-\medskip
-\begin{itemize}\small
-  \item \textbf{Linking} (CS:APP ch.~7): resolve symbols, relocate code. Native programs do it at build time (static) or load time (dynamic).
-  \item .NET \textbf{JIT} programs link late: assemblies, types and methods are loaded and compiled on first use --- that work \emph{is} startup time.
-  \item Native AOT moves it all to publish time: no JIT at run time, so nothing to warm up --- and nothing to re-optimize later.
+% =================================================================== MOTIVATION
+\begin{frame}{Motivation 1: a tool that mostly starts}
+\begin{columns}[T]
+\begin{column}{0.52\textwidth}\small
+A build system starts a command-line tool 5{,}000 times a day; each run does about 50 ms of work.
+\begin{itemize}
+  \item Observed warm start of a small program on this course's machine \obs: JIT $\approx 260$ ms, Native AOT $\approx 60$ ms (list L14 Q11, rounded).
+  \item Startup share of each run: JIT $260/310 = 83.9\,\%$; AOT $60/110 = 54.5\,\%$.
+  \item Saved per day: $5000 \times 200$ ms $= 1000$ s $\approx 16.7$ min.
 \end{itemize}
+\end{column}
+\begin{column}{0.45\textwidth}
+\centering
+\begin{tikzpicture}[font=\scriptsize,x=0.016cm,y=0.6cm]
+  \draw[fill=gray!25] (0,1) rectangle (260,1.5); \draw[fill=accent!30] (260,1) rectangle (310,1.5);
+  \node[anchor=east] at (0,1.25) {JIT};
+  \draw[fill=gray!25] (0,0) rectangle (60,0.5); \draw[fill=accent!30] (60,0) rectangle (110,0.5);
+  \node[anchor=east] at (0,0.25) {AOT};
+  \draw[-{Stealth}] (0,-0.4) -- (330,-0.4) node[below left] {ms};
+  \draw[fill=gray!25] (0,-1.4) rectangle (20,-1.1); \node[anchor=west] at (22,-1.25) {startup};
+  \draw[fill=accent!30] (150,-1.4) rectangle (170,-1.1); \node[anchor=west] at (172,-1.25) {work};
+\end{tikzpicture}
+\end{column}
+\end{columns}
+\keyidea{For short-lived processes, startup \emph{is} the performance. No amount of loop tuning fixes 84\,\% spent before \cs{Main} does useful work.}
 \end{frame}
 
-% ---------------------------------------------------------------
-\begin{frame}{Tiered compilation and Dynamic PGO (recap of Class 03)}
+\begin{frame}{Motivation 2: the 3$\times$ that became 5\,\%}
+\begin{columns}[T]
+\begin{column}{0.55\textwidth}\small
+\begin{itemize}
+  \item A developer makes a parsing method $3\times$ faster in a micro-benchmark. End to end, the tool gets 5\,\% faster.
+  \item Amdahl's law (below): $S = 1/((1-\alpha) + \alpha/k)$. With $k = 3$ and $S = 1.05$, the method was only $\alpha \approx 7\,\%$ of the run.
+  \item Or the micro-benchmark measured something the real run does not do (warm caches, no GC pressure, tier-1 code).
+\end{itemize}
+\end{column}
+\begin{column}{0.42\textwidth}
+\keyidea{A micro-benchmark answers ``how much faster is B than A?''. Only a whole-program profile answers ``does it matter?''.}
+\end{column}
+\end{columns}
+\medskip
+\small Solving for $\alpha$: $1/S = 1 - \alpha + \alpha/3 \Rightarrow \alpha = (1 - 1/S)\cdot 3/2 = (1 - 1/1.05)\cdot 1.5 \approx 0.071$.
+\end{frame}
+
+\begin{frame}{Motivation 3: you cannot guess where the time goes}
+\begin{columns}[T]
+\begin{column}{0.48\textwidth}\small
+A log aggregator, 2{,}000 CPU samples. Before reading the profile, most people bet on \cs{Dictionary} lookups. The profile says:
+\begin{itemize}
+  \item parsing (incl.\ \cs{string.Split} and the GC it triggers): 60\,\%;
+  \item aggregation (incl.\ \cs{Dictionary}): 24\,\%;
+  \item reading lines: 15\,\%.
+\end{itemize}
+\end{column}
+\begin{column}{0.48\textwidth}
+\centering
+\begin{tikzpicture}[font=\scriptsize,x=0.0032cm,y=0.45cm]
+  \draw[fill=gray!20] (0,0) rectangle (2000,1); \node at (1000,0.5) {Main 2000};
+  \draw[fill=warn!25] (0,1) rectangle (1200,2); \node at (600,1.5) {ParseLine 1200};
+  \draw[fill=ok!20] (1200,1) rectangle (1680,2); \node at (1440,1.5) {Aggr.\ 480};
+  \draw[fill=accent!15] (1680,1) rectangle (1980,2); \node at (1830,1.5) {Read 300};
+\end{tikzpicture}
+\par\footnotesize inclusive samples, to scale
+\end{column}
+\end{columns}
+\src{list L14, Q8 (worked example 5).}
+\keyidea{Profile first. The guess is wrong often enough that skipping the profile is the most expensive shortcut in performance work.}
+\end{frame}
+
+\begin{frame}{The road map: the life of a program}
+\centering
+\begin{tikzpicture}[font=\scriptsize,b/.style={draw,rounded corners,minimum height=0.7cm,align=center,text width=1.9cm}]
+  \node[b,fill=accent!12] (s) at (0,0) {C\# source};
+  \node[b,fill=accent!20] (c) at (2.4,0) {compile\\(Roslyn $\to$ IL)};
+  \node[b,fill=ok!15] (l) at (4.8,0) {link / publish\\(ILC, linker)};
+  \node[b,fill=ok!25] (d) at (7.2,0) {load\\(OS loader, runtime)};
+  \node[b,fill=warn!12] (j) at (9.6,0) {JIT / tier-up\\or none (AOT)};
+  \node[b,fill=warn!25] (r) at (12.0,0) {steady state};
+  \foreach \a/\b in {s/c,c/l,l/d,d/j,j/r} \draw[-{Stealth}] (\a) -- (\b);
+  \draw[decorate,decoration={brace,amplitude=4pt}] (3.8,0.6) -- (10.6,0.6) node[midway,above=4pt] {this class: where startup time comes from};
+  \draw[decorate,decoration={brace,mirror,amplitude=4pt}] (8.6,-0.6) -- (13.0,-0.6) node[midway,below=4pt] {profilers: where run time goes};
+\end{tikzpicture}
+\end{frame}
+
+% =================================================================== FORMAL SETUP: LINKING
+\begin{frame}{Setup 1: three kinds of object file}
+\begin{block}{Definitions (CS:APP 3e \S7.3)}
+\small
+\begin{itemize}
+  \item \textbf{Relocatable object file} (\cs{.o}, \cs{.obj}): code and data that can be combined with others at link time.
+  \item \textbf{Executable object file}: code and data that can be copied into memory and run directly.
+  \item \textbf{Shared object file} (\cs{.so}, \cs{.dll}): a relocatable file that can be loaded and linked dynamically, at load time or run time.
+\end{itemize}
+\end{block}
+\small The \textbf{linker} combines relocatable files into an executable in two steps: \textbf{symbol resolution} (each reference to exactly one definition) and \textbf{relocation} (assign addresses, patch every reference).
+\src{CS:APP 3e \S7.2--7.3.}
+\end{frame}
+
+\begin{frame}{Setup 2: symbols}
+\begin{block}{Definitions (CS:APP 3e \S7.5)}
+\small
+\begin{itemize}
+  \item \textbf{Global} symbols are defined by a module and can be referenced by others: non-\cs{static} functions and global variables.
+  \item \textbf{External} symbols are referenced by a module but defined elsewhere.
+  \item \textbf{Local} symbols are \cs{static} functions and variables: visible only inside their module.
+  \item Automatic (stack) variables get \emph{no} linker symbol at all.
+  \item Functions and initialized globals are \textbf{strong}; uninitialized globals are \textbf{weak} (\S7.6.1).
+\end{itemize}
+\end{block}
+\small\textbf{.NET analogue.} \cs{public}/\cs{internal} members are metadata rows other code binds to by token; locals exist only as JIT stack slots and GC-info entries (Class 09). C\# has no weak symbols.
+\end{frame}
+
+\begin{frame}{Setup 3: relocation}
+\begin{block}{Definitions (CS:APP 3e \S7.7)}
+\small
+\begin{itemize}
+  \item The assembler does not know final addresses. For each reference to an unknown location it emits a \textbf{relocation entry}: \cs{offset} (where the reference is), \cs{symbol}, \cs{type}, \cs{addend}.
+  \item \cs{R\_X86\_64\_PC32}: a 32-bit address relative to the program counter (calls, jumps, RIP-relative loads).
+  \item \cs{R\_X86\_64\_32}: a 32-bit absolute address.
+  \item After merging sections, the linker knows every run-time address and patches each reference.
+\end{itemize}
+\end{block}
+\small Worked example 4 runs the algorithm by hand on a \cs{call}.
+\end{frame}
+
+\begin{frame}{Setup 4: static linking, dynamic linking, loading}
 \begin{columns}[T]
 \begin{column}{0.5\textwidth}
 \centering
-\begin{tikzpicture}[font=\scriptsize,b/.style={draw,rounded corners,minimum width=2.6cm,minimum height=0.6cm,align=center}]
-  \node[b,fill=accent!10] (t0) at (0,2.2) {tier0: quick, unoptimized,\\instrumented};
-  \node[b,fill=gray!10] (cnt) at (0,1.0) {call counts / loop OSR};
-  \node[b,fill=ok!20] (t1) at (0,-0.2) {tier1: optimized with\\observed types and branches};
-  \draw[-{Stealth}] (t0) -- (cnt); \draw[-{Stealth}] (cnt) -- node[right] {hot} (t1);
+\begin{tikzpicture}[font=\scriptsize,b/.style={draw,rounded corners,minimum height=0.55cm,align=center,text width=2.3cm}]
+  \node[b,fill=accent!12] (m) at (0,2.2) {\cs{main.o}};
+  \node[b,fill=accent!12] (a) at (2.8,2.2) {\cs{libx.a} members};
+  \node[b,fill=ok!20] (e) at (1.4,1.0) {executable (static)};
+  \node[b,fill=warn!15] (so) at (1.4,-0.2) {\cs{libc.so}: loaded and bound at load / run time};
+  \draw[-{Stealth}] (m) -- (e); \draw[-{Stealth}] (a) -- (e); \draw[-{Stealth},dashed] (so) -- (e);
 \end{tikzpicture}
 \end{column}
 \begin{column}{0.47\textwidth}\small
 \begin{itemize}
-  \item Startup is fast because most methods never leave tier0.
-  \item Hot methods are recompiled with profile data: guarded devirtualization, inlining, hot/cold block layout.
-  \item Steady state can therefore beat static compilation that has no profile.
-  \item Benchmarks must run past warm-up; BenchmarkDotNet does this for you.
+  \item \textbf{Static}: library code is copied into the executable; unreferenced members are left out (\S7.6.2).
+  \item \textbf{Dynamic}: the executable records which shared libraries it needs; the dynamic linker maps and binds them at load time or later (\S7.10).
+  \item \textbf{Loading} (\S7.9): the loader maps the segments into memory and jumps to the entry point.
 \end{itemize}
 \end{column}
 \end{columns}
-\keyidea{JIT: slower start, adaptive peak. AOT: instant start, static peak. Which one wins depends on how long the process lives and what it does --- measure both.}
+\keyidea{Every one of these steps costs time at build, load or run time. Which steps run at which moment is exactly what distinguishes JIT, ReadyToRun and Native AOT.}
 \end{frame}
 
-% ---------------------------------------------------------------
+% =================================================================== FORMAL SETUP: .NET
+\begin{frame}{Setup 5: what a .NET assembly is}
+\begin{itemize}\small
+  \item An \textbf{assembly} (\cs{.dll}/\cs{.exe}) holds \textbf{IL} (a stack-machine bytecode) and \textbf{metadata} tables (types, methods, fields, references to other assemblies); Richter 4e ch.~1--2.
+  \item References are \emph{by name and token}, not by address: there is nothing to relocate at build time.
+  \item At run time the CLR loads assemblies on first use, builds type layouts (method tables), and compiles methods on their first call.
+  \item A framework-dependent app ships its IL plus a small native \textbf{apphost}; the shared runtime is installed separately.
+\end{itemize}
+\keyidea{A JIT-based .NET program ``links'' late: symbol resolution and code generation happen at run time, method by method. That work is a large part of its startup.}
+\src{\texttt{rules/14\_aot-profiling-capstone.md}, ``The .NET analogue''.}
+\end{frame}
+
+\begin{frame}{Setup 6: method entry points and stubs}
+\begin{block}{Definition}
+\small Every method starts with an entry point that is a small \textbf{stub} (``precode''). The first call through it invokes the JIT; the JIT compiles the method and \textbf{back-patches} the entry point so later calls jump straight to the compiled code.
+\end{block}
+\begin{itemize}\small
+  \item This is \emph{lazy binding for code generation}: you pay only for methods actually called.
+  \item With tiered compilation the entry point is patched again when a better version exists (next slides).
+  \item Startup cost per method touched: type loading + JIT time. A program that touches 5{,}000 methods before its first output pays 5{,}000 JIT compilations.
+\end{itemize}
+\src{\texttt{rules/14\_aot-profiling-capstone.md}; Watson 2e ch.~3 ``JIT Compilation''.}
+\end{frame}
+
+\begin{frame}{Setup 7: tiers, OSR and Dynamic PGO}
+\begin{block}{Definitions}
+\small
+\begin{itemize}
+  \item \textbf{Tier 0}: fast compilation, minimal optimization.
+  \item \textbf{Tier 1}: full optimization, for methods called often enough.
+  \item \textbf{OSR} (on-stack replacement): a long-running loop in tier-0 code moves to optimized code without waiting for the next call.
+  \item \textbf{Dynamic PGO} (default since .NET 8): hot tier-0 code is first re-jitted with \emph{instrumentation} that records types at virtual/interface call sites, branch frequencies and more; tier 1 then uses that profile.
+\end{itemize}
+\end{block}
+\small Experiment knobs: \cs{DOTNET\_TieredPGO=0}, \cs{DOTNET\_TieredCompilation=0}, \cs{DOTNET\_TC\_QuickJitForLoops}, \cs{DOTNET\_ReadyToRun=0}.
+\src{\texttt{rules/14\_aot-profiling-capstone.md}, ``Tiered compilation and Dynamic PGO''; Class 03.}
+\end{frame}
+
+\begin{frame}{Setup 8: ReadyToRun}
+\begin{block}{Definition (BOTR \cs{readytorun-overview.md})}
+\small \textbf{ReadyToRun} (R2R) stores precompiled native code \emph{inside} the IL assembly. The code reaches other methods and types through \textbf{indirection cells} that the runtime fixes up at load or first use, so the native code stays valid when a dependency is serviced (version resilience).
+\end{block}
+\begin{itemize}\small
+  \item Startup improves: most methods need no JIT on first call.
+  \item Hot methods are still re-jitted at tier 1 with Dynamic PGO, so steady state stays JIT quality.
+  \item Files are larger (IL and native code); the JIT is still present.
+  \item Switch: \cs{dotnet publish -p:PublishReadyToRun=true}.
+\end{itemize}
+\src{\texttt{rules/14\_aot-profiling-capstone.md}, ``ReadyToRun''.}
+\end{frame}
+
+\begin{frame}{Setup 9: Native AOT and trimming}
+\begin{block}{Definitions (MS Learn, \emph{Native AOT deployment})}
+\small
+\begin{itemize}
+  \item \textbf{Native AOT}: the whole program plus the runtime is compiled ahead of time and \emph{statically linked} into one native executable. No JIT at run time.
+  \item \textbf{Trimming}: before compiling, unreachable code is removed by a whole-program reachability analysis.
+\end{itemize}
+\end{block}
+\begin{itemize}\small
+  \item Benefits: fast startup, smaller working set, single file, no runtime install.
+  \item Limits: no runtime code generation (\cs{Reflection.Emit}, loading assemblies at run time); reflection only on what the trimmer sees or is told; no Dynamic PGO; one build per OS/architecture; a native toolchain on the build machine.
+\end{itemize}
+\src{\texttt{rules/14\_aot-profiling-capstone.md}, ``Native AOT''.}
+\end{frame}
+
+\begin{frame}{Setup 10: profiler vocabulary}
+\begin{block}{Definitions}
+\small
+\begin{itemize}
+  \item A \textbf{sample} is a snapshot of one thread's instruction pointer and call stack, taken every period (timer or PMU overflow).
+  \item \textbf{Exclusive} (self) samples of $f$: samples with $f$ on top of the stack. \textbf{Inclusive} samples: samples with $f$ anywhere on the stack $=$ exclusive $+$ inclusive of callees.
+  \item A \textbf{flame graph}: one box per stack frame; width $=$ share of samples; vertical $=$ stack depth; horizontal order alphabetical (frames merged by name), \emph{not} time.
+  \item \textbf{CPU view}: samples of running threads only. \textbf{Thread-time view}: also records where threads were blocked.
+\end{itemize}
+\end{block}
+\src{\texttt{rules/14\_aot-profiling-capstone.md}, ``Sampling profilers''.}
+\end{frame}
+
+% =================================================================== CORE THEORY: LINKING
+\begin{frame}{Linker rules for duplicate symbols}
+\begin{block}{Rules (CS:APP 3e \S7.6.1, quoted)}
+\small Rule 1. Multiple strong symbols with the same name are not allowed.\\
+Rule 2. Given a strong symbol and multiple weak symbols with the same name, choose the strong symbol.\\
+Rule 3. Given multiple weak symbols with the same name, choose any of the weak symbols.
+\end{block}
+\begin{itemize}\small
+  \item Rule 2 is dangerous: \cs{int x;} in one module and \cs{double x = 1.0;} in another link silently; writes to the \cs{int} overwrite half of the \cs{double}.
+  \item \cs{gcc -fno-common} (default since GCC 10) makes uninitialized globals strong-like definitions, turning that case into an error.
+  \item C\# binds each name to one member of one assembly at compile time; duplicate type names across assemblies are told apart by assembly identity, not link order.
+\end{itemize}
+\end{frame}
+
+\begin{frame}{How the linker scans static libraries}
+\centering
+\begin{tikzpicture}[font=\scriptsize,b/.style={draw,rounded corners,minimum height=0.6cm,align=center}]
+  \node[b,fill=accent!12] (f1) at (0,1.6) {\cs{p.o}};
+  \node[b,fill=ok!15] (f2) at (2.2,1.6) {\cs{libx.a}};
+  \node[b,fill=ok!15] (f3) at (4.4,1.6) {\cs{liby.a}};
+  \node at (6.0,1.6) {\dots};
+  \draw[-{Stealth}] (f1) -- (f2); \draw[-{Stealth}] (f2) -- (f3); \draw[-{Stealth}] (f3) -- (5.6,1.6);
+  \node[draw,fill=gray!10,align=left,text width=5.2cm,anchor=west] at (7.0,1.2) {$E$: object files to merge\\$U$: unresolved symbols\\$D$: defined symbols};
+  \node[align=left,text width=6.2cm,anchor=north west] at (-0.5,0.8) {object file: add to $E$, update $U$, $D$\\archive: pull only members that define something in $U$ \emph{now}; repeat to a fixed point; discard the rest\\end: $U \neq \emptyset$ $\Rightarrow$ ``undefined reference''};
+\end{tikzpicture}
+\medskip
+\begin{itemize}\small
+  \item Order matters: an archive can only resolve what is already in $U$ when it is scanned. Mutual dependencies need an archive repeated on the command line.
+  \item Native AOT ends with this step: ILC emits an object file and the platform linker (\cs{link.exe}, \cs{ld}/\cs{lld}) links it with the runtime's static libraries.
+\end{itemize}
+\src{CS:APP 3e \S7.6.3; worked example 3.}
+\end{frame}
+
+\begin{frame}[fragile]{The relocation algorithm}
+\begin{columns}[T]
+\begin{column}{0.52\textwidth}
+\begin{lstlisting}[language=C]
+foreach section s {
+  foreach relocation entry r {
+    refptr = s + r.offset;
+    if (r.type == R_X86_64_PC32) {
+      refaddr = ADDR(s) + r.offset;
+      *refptr = (unsigned)
+        (ADDR(r.symbol) + r.addend - refaddr);
+    }
+    if (r.type == R_X86_64_32)
+      *refptr = (unsigned)
+        (ADDR(r.symbol) + r.addend);
+  } }
+\end{lstlisting}
+\src{CS:APP 3e Figure 7.10 (reformatted).}
+\end{column}
+\begin{column}{0.45\textwidth}\small
+\textbf{Why the PC32 formula is right.}
+\begin{enumerate}
+  \item At run time the CPU computes target $=$ PC $+$ stored value, where PC is the address of the \emph{next} instruction.
+  \item The 4-byte field ends the instruction, so PC $=$ \cs{refaddr} $+ 4$; the addend $-4$ encodes this.
+  \item Stored value $=$ target $-$ PC $=$ \cs{ADDR(sym)} $- 4 -$ \cs{refaddr}. \checkmark
+\end{enumerate}
+\end{column}
+\end{columns}
+\end{frame}
+
+\begin{frame}{Dynamic linking: lazy binding through the PLT and GOT}
+\centering
+\begin{tikzpicture}[font=\scriptsize,b/.style={draw,rounded corners,minimum height=0.6cm,align=center,text width=2.5cm}]
+  \node[b,fill=accent!12] (call) at (0,1.6) {\cs{call addvec@plt}};
+  \node[b,fill=ok!15] (plt) at (3.4,1.6) {PLT entry: \cs{jmp *GOT[n]}};
+  \node[b,fill=warn!15] (res) at (6.8,1.6) {first call: GOT points back; dynamic linker resolves \cs{addvec}};
+  \node[b,fill=ok!25] (got) at (6.8,0) {writes \cs{GOT[n] = \&addvec}};
+  \node[b,fill=accent!20] (fn) at (3.4,0) {later calls: one indirect jump to \cs{addvec}};
+  \draw[-{Stealth}] (call) -- (plt); \draw[-{Stealth}] (plt) -- (res); \draw[-{Stealth}] (res) -- (got); \draw[-{Stealth}] (got) -- (fn);
+\end{tikzpicture}
+\medskip
+\begin{itemize}\small
+  \item Position-independent code reaches shared-library functions through a table of addresses (GOT) and small stubs (PLT).
+  \item \textbf{Lazy binding}: the first call pays for symbol resolution; every later call pays one indirect jump.
+\end{itemize}
+\src{CS:APP 3e \S7.12 ``Position-Independent Code''.}
+\end{frame}
+
+\begin{frame}{The .NET analogue: stubs, back-patching, fix-ups}
+\centering
+\begin{tikzpicture}[font=\scriptsize,b/.style={draw,rounded corners,minimum height=0.6cm,align=center,text width=2.5cm}]
+  \node[b,fill=accent!12] (c) at (0,1.6) {caller: \cs{call [entry of M]}};
+  \node[b,fill=warn!15] (s) at (3.4,1.6) {entry $=$ precode stub};
+  \node[b,fill=warn!25] (j) at (6.8,1.6) {first call: JIT compiles M (tier 0)};
+  \node[b,fill=ok!20] (p) at (6.8,0) {back-patch entry $\to$ tier-0 code; later $\to$ tier-1 code};
+  \node[b,fill=accent!20] (l) at (3.4,0) {later calls: straight to the current code};
+  \draw[-{Stealth}] (c) -- (s); \draw[-{Stealth}] (s) -- (j); \draw[-{Stealth}] (j) -- (p); \draw[-{Stealth}] (p) -- (l);
+\end{tikzpicture}
+\medskip
+\footnotesize
+\begin{tabular}{@{}lll@{}}
+\toprule
+Native concept & JIT & ReadyToRun / Native AOT \\
+\midrule
+lazy binding (PLT/GOT) & precode stub, back-patched & R2R indirection cells fixed up at first use \\
+relocation & JIT emits final addresses & AOT: platform linker relocates \\
+static linking & --- & AOT: runtime + app in one executable \\
+\bottomrule
+\end{tabular}
+\end{frame}
+
+% =================================================================== CORE THEORY: STARTUP
+\begin{frame}{Proposition: decomposition of startup time}
+\begin{block}{Proposition}
+Time to first useful output is a sum of terms
+\[ T_{\text{start}} = T_{\text{os}} + T_{\text{rt}} + \sum_{a \in A} T_{\text{load}}(a) + \sum_{m \in M} \big(T_{\text{type}}(m) + T_{\text{jit}}(m)\big) + T_{\text{app}} \]
+where $A$ is the set of assemblies and $M$ the set of methods touched before the first output.
+\end{block}
+\begin{itemize}\small
+  \item $T_{\text{os}}$: process creation, mapping the executable (page faults, cold or warm page cache). $T_{\text{rt}}$: runtime initialization. $T_{\text{app}}$: your own initialization (configuration, DI container, caches).
+  \item \textbf{ReadyToRun} removes most of $T_{\text{jit}}(m)$. \textbf{Native AOT} removes all $T_{\text{jit}}$, most of $T_{\text{load}}$ and $T_{\text{type}}$ (precomputed at publish), and shrinks $T_{\text{rt}}$.
+  \item No mode removes $T_{\text{app}}$: lazy initialization and doing less before the first output are yours to do.
+\end{itemize}
+\end{frame}
+
+\begin{frame}{Tiered compilation as a state machine}
+\centering
+\begin{tikzpicture}[font=\scriptsize,st/.style={draw,rounded corners,minimum height=0.65cm,align=center,text width=2.3cm}]
+  \node[st,fill=gray!15] (stub) at (0,1.5) {not compiled (stub)};
+  \node[st,fill=accent!12] (t0) at (3.2,1.5) {tier 0 (or R2R code)};
+  \node[st,fill=warn!15] (ins) at (6.4,1.5) {tier 0 instrumented (PGO)};
+  \node[st,fill=ok!25] (t1) at (9.6,1.5) {tier 1 with profile};
+  \node[st,fill=ok!15] (osr) at (6.4,0) {OSR: loop moves to optimized code};
+  \draw[-{Stealth}] (stub) -- node[above] {1st call} (t0);
+  \draw[-{Stealth}] (t0) -- node[above] {hot} (ins);
+  \draw[-{Stealth}] (ins) -- node[above] {profile} (t1);
+  \draw[-{Stealth}] (t0) |- node[below,pos=0.75] {long loop} (osr);
+\end{tikzpicture}
+\medskip
+\begin{itemize}\small
+  \item Startup is fast because most methods never leave tier 0.
+  \item The process runs \emph{several versions} of hot methods over its life: measurements taken too early see tier-0 or instrumented code.
+  \item Native AOT has one state only: the code compiled at publish time.
+\end{itemize}
+\src{\texttt{rules/14\_aot-profiling-capstone.md}; Class 03.}
+\end{frame}
+
+\begin{frame}[fragile]{What Dynamic PGO buys: guarded devirtualization}
+\begin{columns}[T]
+\begin{column}{0.48\textwidth}
+\begin{lstlisting}
+interface IShape { double Area(); }
+sealed class Square(double s) : IShape
+{
+    public double Area() => s * s;
+}
+
+static double Sum(IShape[] xs)
+{
+    double t = 0;
+    foreach (var x in xs) t += x.Area();
+    return t;
+}
+\end{lstlisting}
+\end{column}
+\begin{column}{0.49\textwidth}
+\begin{lstlisting}
+// tier 1, profile saw mostly Square
+// (conceptual C#, not real JIT output)
+foreach (var x in xs)
+  if (x.GetType() == typeof(Square))
+    t += ((Square)x).s * ((Square)x).s;
+  else             // ^ inlined fast path
+    t += x.Area(); // interface call
+\end{lstlisting}
+\end{column}
+\end{columns}
+\begin{itemize}\small
+  \item The profile tells the JIT which concrete type dominates a call site; a cheap type test guards an inlined fast path.
+  \item AOT code cannot see run-time types: it either devirtualizes by whole-program analysis (only one implementation exists) or keeps the interface call.
+  \item Verify on your code: \cs{DOTNET\_TieredPGO=0} vs default, same benchmark, disassembly diagnoser.
+\end{itemize}
+\end{frame}
+
+\begin{frame}{The Native AOT pipeline}
+\centering
+\begin{tikzpicture}[font=\scriptsize,b/.style={draw,rounded corners,minimum height=0.7cm,align=center,text width=2.0cm}]
+  \node[b,fill=accent!12] (il) at (0,0) {app IL + framework IL};
+  \node[b,fill=warn!15] (tr) at (2.7,0) {trim: whole-program reachability};
+  \node[b,fill=warn!25] (ilc) at (5.4,0) {ILC compiles everything reachable};
+  \node[b,fill=ok!15] (obj) at (8.1,0) {native object file};
+  \node[b,fill=ok!30] (exe) at (10.8,0) {platform linker + runtime libs $\to$ one executable};
+  \foreach \a/\b in {il/tr,tr/ilc,ilc/obj,obj/exe} \draw[-{Stealth}] (\a) -- (\b);
+\end{tikzpicture}
+\medskip
+\begin{itemize}\small
+  \item Everything happens at \cs{dotnet publish}: build is slower, start is faster.
+  \item On Windows the last step needs the MSVC build tools (the L14 key also needed \cs{vswhere.exe} on the \cs{PATH}) \obs.
+  \item One executable per OS/architecture: \cs{-r win-x64}, \cs{-r linux-x64}, \dots
+  \item The output observed for the L14 program: one self-contained \cs{JsonSourceGen.exe} of 2{,}263{,}552 B ($\approx 2.16$ MiB) plus a separate \cs{.pdb} \obs.
+\end{itemize}
+\end{frame}
+
+\begin{frame}{Trimming as graph reachability}
+\begin{columns}[T]
+\begin{column}{0.5\textwidth}
+\centering
+\begin{tikzpicture}[font=\scriptsize,n/.style={draw,circle,minimum size=0.55cm,inner sep=0pt}]
+  \node[n,fill=ok!25] (m) at (0,2) {Main};
+  \node[n,fill=ok!25] (a) at (-1.2,1) {A};
+  \node[n,fill=ok!25] (b) at (1.2,1) {B};
+  \node[n,fill=ok!25] (c) at (-1.2,0) {C};
+  \node[n,fill=gray!20] (d) at (1.2,0) {D};
+  \node[n,fill=warn!30] (e) at (2.6,1) {E};
+  \draw[-{Stealth}] (m) -- (a); \draw[-{Stealth}] (m) -- (b); \draw[-{Stealth}] (a) -- (c);
+  \draw[-{Stealth},dashed,warn] (b) -- node[above,sloped] {\tiny reflection} (e);
+  \node[anchor=west,align=left] at (-1.8,-0.9) {green: kept; grey: removed;\\red: used, but invisible $\Rightarrow$ removed!};
+\end{tikzpicture}
+\end{column}
+\begin{column}{0.47\textwidth}\small
+\begin{itemize}
+  \item The trimmer keeps what is reachable by static references from the entry point.
+  \item \cs{Type.GetType("E")}, reflection over properties, serializers that inspect types: edges the analysis cannot see.
+  \item Hence the warnings (\cs{IL2026} \cs{RequiresUnreferencedCode}, \cs{IL3050} \cs{RequiresDynamicCode}) and the \cs{[DynamicallyAccessedMembers]} annotations that make edges visible.
+\end{itemize}
+\end{column}
+\end{columns}
+\keyidea{Every trim/AOT warning is a possible run-time failure. The target is zero warnings, fixed, not suppressed.}
+\end{frame}
+
+\begin{frame}{What breaks under AOT, and the replacement}
+\small
+\begin{tabular}{@{}L{0.36\textwidth}L{0.56\textwidth}@{}}
+\toprule
+Breaks (or warns) & AOT-friendly replacement \\
+\midrule
+reflection-based \cs{System.Text.Json} & source-generated \cs{JsonSerializerContext} \\
+\cs{new Regex(...)} compiled at run time & \cs{[GeneratedRegex]} (source generator) \\
+\cs{[DllImport]} with run-time marshalling stubs & \cs{[LibraryImport]} (source-generated marshalling) \\
+reflection-based configuration binding & configuration binding source generator \\
+\cs{Reflection.Emit}, dynamic proxies & source generators; design without runtime codegen \\
+\cs{Assembly.LoadFrom} plug-ins & not available: compile plug-ins in, or keep JIT \\
+\bottomrule
+\end{tabular}
+\medskip
+\par Set \cs{<IsAotCompatible>true</IsAotCompatible>} in libraries to get the analyzers during normal builds.
+\src{\texttt{rules/14\_aot-profiling-capstone.md}, ``Native AOT''; MS Learn \emph{Native AOT deployment}.}
+\end{frame}
+
 \begin{frame}{Deployment modes compared}
 \small
 \begin{tabular}{@{}L{0.14\textwidth}L{0.25\textwidth}L{0.25\textwidth}L{0.25\textwidth}@{}}
@@ -100,97 +544,106 @@ Startup & JIT work on first calls & less JIT work & no JIT at all \\
 Steady state & tiered + Dynamic PGO & JIT re-compiles hot code & static code, no runtime PGO \\
 Deployable & IL + runtime (shared or self-contained) & larger IL files & one native file per OS/CPU \\
 Restrictions & none & none & no runtime code generation, trimming rules \\
-Switch & --- & \cs{<PublishReadyToRun>} & \cs{<PublishAot>} \\
+Switch & --- & \cs{PublishReadyToRun} & \cs{PublishAot} \\
 \bottomrule
 \end{tabular}
-
 \medskip
 \begin{itemize}\small
-  \item Typical fits: AOT for CLI tools, serverless functions, containers that scale from zero; JIT for long-running services where peak throughput dominates; ReadyToRun as a middle ground.
-  \item ``Typical'' is a hypothesis --- the lab measures startup time, working set and throughput for your program.
+  \item Typical fits: AOT for CLI tools, serverless functions, containers that scale from zero; JIT for long-running services where peak throughput dominates; ReadyToRun in between.
+  \item ``Typical'' is a hypothesis --- the next two slides turn it into a calculation.
 \end{itemize}
 \end{frame}
 
-% ---------------------------------------------------------------
-\begin{frame}[fragile]{Native AOT in practice}
-\begin{columns}[T]
-\begin{column}{0.5\textwidth}
-\begin{lstlisting}[language=XML]
-<PropertyGroup>
-  <PublishAot>true</PublishAot>
-</PropertyGroup>
-\end{lstlisting}
-\begin{lstlisting}[language=bash]
-dotnet publish -c Release -r linux-x64
-dotnet publish -c Release -r win-x64
-\end{lstlisting}
-\small Needs the platform's native toolchain (linker) on the build machine; one binary per OS/architecture.
-\end{column}
-\begin{column}{0.48\textwidth}
-\begin{lstlisting}
-// JSON code generated at build time
-[JsonSerializable(typeof(LogRecord))]
-partial class AppJson
-    : JsonSerializerContext {}
-
-var rec = JsonSerializer.Deserialize(
-    json, AppJson.Default.LogRecord);
-\end{lstlisting}
-\small
+\begin{frame}{Proposition: the AOT/JIT break-even}
+\small Let a run do work that takes $W$ seconds in JIT steady state; startup $s_J$ (JIT) and $s_A$ (AOT); AOT steady state slower by a fraction $\delta$ (possibly $\delta \le 0$).
+\begin{block}{Proposition}
+$T_J = s_J + W$ and $T_A = s_A + (1+\delta)W$. AOT is faster iff $s_J - s_A > \delta W$, i.e.
 \begin{itemize}
-  \item Not available: loading assemblies at run time, \cs{Reflection.Emit}, other runtime code generation.
-  \item Fix every AOT/trim warning (e.g.\ IL2026, IL3050): each one is a possible run-time failure.
+  \item if $\delta \le 0$: always (when $s_A < s_J$);
+  \item if $\delta > 0$: exactly when $W < W^* = (s_J - s_A)/\delta$.
 \end{itemize}
+\end{block}
+\textbf{Derivation.} $T_A < T_J \iff s_A + W + \delta W < s_J + W \iff \delta W < s_J - s_A$. Divide by $\delta > 0$.
+\medskip
+\par\textbf{Caveat.} The JIT reaches ``steady state'' only after tier-up; the warm-up period acts like extra startup, which favours AOT for medium-length runs. $\delta$ depends on the code (PGO matters most for virtual/interface-heavy code).
+\end{frame}
+
+\begin{frame}{Break-even, with numbers --- and which ones are assumptions}
+\begin{columns}[T]
+\begin{column}{0.52\textwidth}\small
+\begin{itemize}
+  \item $s_J - s_A \approx 260 - 60 = 200$ ms \obs{} (L14 Q11, small program, rounded).
+  \item $\delta = 10\,\%$: an \textbf{assumption for illustration}, not a measurement. Measure yours with the same benchmark under both builds.
+  \item $W^* = 0.200/0.10 = 2$ s of work.
+  \item Below about 2 s of work AOT wins; above it the JIT's better steady state pays back its slower start.
+\end{itemize}
+\end{column}
+\begin{column}{0.45\textwidth}
+\centering
+\begin{tikzpicture}[font=\scriptsize,x=1.05cm,y=0.95cm]
+  \draw[-{Stealth}] (0,0) -- (4.3,0) node[below] {$W$ (s)};
+  \draw[-{Stealth}] (0,0) -- (0,4.2) node[left] {$T$ (s)};
+  \draw[thick,accent] (0,0.26) -- (3.8,4.06) node[right] {JIT};
+  \draw[thick,warn] (0,0.06) -- (3.45,3.855) node[left] {AOT};
+  \draw[dashed] (2,0) node[below] {2} -- (2,2.26);
+  \fill (2,2.26) circle (1.5pt);
+\end{tikzpicture}
+\par\footnotesize $T_J = 0.26 + W$; $T_A = 0.06 + 1.1W$ (assumed $\delta$)
 \end{column}
 \end{columns}
+\keyidea{The decision variable is how long the process lives relative to $(s_J - s_A)/\delta$ --- two quantities you can measure.}
 \end{frame}
 
-% ---------------------------------------------------------------
-\begin{frame}{Trimming, code size and the instruction cache}
+\begin{frame}{Code size, trimming and the instruction cache}
 \begin{itemize}\small
-  \item \textbf{Trimming} removes code the compiler can prove unreachable; reflection hides reachability, hence the warnings and \cs{[DynamicallyAccessedMembers]} annotations.
-  \item Set \cs{<IsAotCompatible>true</IsAotCompatible>} in libraries to get the analyzers early.
-  \item \textbf{Code size matters at run time too}: hot code that does not fit the L1 instruction cache or the iTLB stalls the front end (Class 04).
-  \item Sources of size: aggressive inlining everywhere, large generic instantiations over many value types (each gets its own specialized copy; reference types share one), big \cs{switch}-generated code.
-  \item Hot/cold splitting (PGO) and keeping rarely-taken paths (\cs{throw} helpers) out of hot methods help the I-cache.
+  \item \textbf{Code size matters at run time too}: hot code that does not fit the L1 instruction cache, the $\mu$op cache or the iTLB stalls the front end (Class 04), even when each method looks fast alone.
+  \item Sources of size: aggressive inlining and unrolling; generic instantiations over many value types (each gets its own native code; reference types share one canonical copy); large \cs{switch}-generated code.
+  \item Hot/cold splitting (PGO) and keeping rarely taken paths (\cs{throw} helpers) out of hot methods help the I-cache.
+  \item Smaller binaries also start faster: fewer pages to map and fault in ($T_{\text{os}}$).
+  \item Diagnosis: front-end-bound share in a Top-Down analysis (Bakhvalov, \emph{Performance Analysis and Tuning on Modern CPUs}; not in \cs{Livros/}).
 \end{itemize}
-\keyidea{Smaller binaries start faster (less to map and page in) and, when the hot loop is compact, run faster too. Check both with the profiler, not by assumption.}
+\keyidea{Check code-size effects with the profiler and PMU counters, not by assumption.}
+\src{\texttt{rules/14\_aot-profiling-capstone.md}, ``Code size and the front end''.}
 \end{frame}
 
-% ---------------------------------------------------------------
-\begin{frame}{Measuring startup honestly}
+% =================================================================== CORE THEORY: AMDAHL + SAMPLING
+\begin{frame}{Theorem: Amdahl's law}
+\begin{block}{Theorem (CS:APP 3e \S1.9.1, Eq.~1.1)}
+If a part of a program takes a fraction $\alpha$ of the time $T_{\text{old}}$ and is made $k$ times faster, the overall speedup is
+\[ S = \frac{T_{\text{old}}}{T_{\text{new}}} = \frac{1}{(1-\alpha) + \alpha/k}. \]
+\end{block}
+\textbf{Derivation.}
+\begin{enumerate}\small
+  \item The part took $\alpha T_{\text{old}}$; it now takes $\alpha T_{\text{old}}/k$. The rest still takes $(1-\alpha) T_{\text{old}}$.
+  \item $T_{\text{new}} = (1-\alpha)T_{\text{old}} + \alpha T_{\text{old}}/k = T_{\text{old}}\,[(1-\alpha) + \alpha/k]$.
+  \item Divide: $S = T_{\text{old}}/T_{\text{new}} = 1/[(1-\alpha)+\alpha/k]$.
+\end{enumerate}
+\end{frame}
+
+\begin{frame}{Corollaries you use every day}
+\begin{enumerate}\small
+  \item \textbf{Ceiling.} $k \to \infty$ gives $S_\infty = 1/(1-\alpha)$. A part that is 10\,\% of the time can never give more than $1.11\times$.
+  \item \textbf{Required local speedup.} Solving for $k$: $k = \dfrac{\alpha}{1/S - (1-\alpha)}$, defined only when $S < S_\infty$.
+  \item \textbf{Several changes.} Changes to disjoint parts save time additively: $T_{\text{new}} = T_{\text{old}} - \sum_i \alpha_i T_{\text{old}}(1 - 1/k_i)$. Speedups do \emph{not} multiply.
+  \item \textbf{Shrinking denominator.} After a win, every other part is a larger fraction of the new time: the next hotspot is often a part you ignored.
+\end{enumerate}
 \begin{columns}[T]
-\begin{column}{0.5\textwidth}\small
-\textbf{Define the end point}
-\begin{itemize}
-  \item Time to first useful output (first line printed, first HTTP response), not ``process exited''.
-  \item Also record peak working set and binary size.
-\end{itemize}
-\textbf{Control the noise}
-\begin{itemize}
-  \item Many runs; report median and spread.
-  \item Cold vs warm: after reboot or a file-cache flush the binary comes from disk; after that, from the page cache (Class 13). Say which.
-\end{itemize}
-\end{column}
-\begin{column}{0.47\textwidth}
+\begin{column}{0.48\textwidth}
 \centering
-\begin{tikzpicture}[font=\scriptsize,x=0.85cm,y=0.5cm]
-  \draw[-{Stealth}] (0,0) -- (5.0,0) node[below] {time};
-  \foreach \y/\l/\a/\b/\c in {3/JIT/0.3/2.2/accent!40, 2/R2R/0.3/1.3/accent!25, 1/AOT/0.3/0.7/ok!40} {
-    \node[anchor=east] at (0,\y) {\l};
-    \draw[fill=gray!20] (0,\y-0.3) rectangle (\a,\y+0.3);
-    \draw[fill=\c] (\a,\y-0.3) rectangle (\b,\y+0.3);
-  }
-  \node[align=left,anchor=west] at (2.4,2.6) {load + compile\\before first output};
-  \node at (2.6,-0.7) {(shape only --- not data)};
+\begin{tikzpicture}[font=\scriptsize,x=0.32cm,y=0.5cm]
+  \draw[-{Stealth}] (0,0) -- (13,0) node[below] {$k$};
+  \draw[-{Stealth}] (0,0) -- (0,3.2) node[left] {$S$};
+  \draw[thick,accent,domain=1:12,samples=40] plot (\x,{1/(0.4+0.6/\x)});
+  \draw[dashed,gray] (0,2.5) -- (12,2.5) node[right] {2.5};
+  \node[accent] at (8,1.6) {$\alpha = 0.6$};
 \end{tikzpicture}
 \end{column}
+\begin{column}{0.48\textwidth}\small
+The curve flattens fast: most of the attainable gain comes from the first few $\times$ of local speedup.
+\end{column}
 \end{columns}
-\medskip
-\small Lab tools: an external runner that launches the process repeatedly and times it (e.g.\ \cs{hyperfine}, or \cs{Measure-Command} in PowerShell), plus the process's own timestamp at first output.
 \end{frame}
 
-% ---------------------------------------------------------------
 \begin{frame}{How a sampling profiler works}
 \centering
 \begin{tikzpicture}[font=\scriptsize,b/.style={draw,rounded corners,minimum height=0.7cm,align=center,fill=accent!12}]
@@ -200,18 +653,53 @@ var rec = JsonSerializer.Deserialize(
   \node[b,fill=ok!15] (fg) at (9.8,0) {flame graph,\\top-down / bottom-up\\views};
   \draw[-{Stealth}] (irq) -- (st); \draw[-{Stealth}] (st) -- (agg); \draw[-{Stealth}] (agg) -- (fg);
 \end{tikzpicture}
-
 \medskip
 \begin{itemize}\small
-  \item A function's share of samples estimates its share of CPU time; error shrinks with more samples (statistics, not exact counts).
-  \item Overhead is low and roughly independent of how many calls happen --- unlike instrumentation.
+  \item Overhead is low and roughly independent of how many calls happen --- unlike instrumentation, which pays per call.
   \item The profiler must map addresses to names: for JIT code it needs runtime help (EventPipe rundown, or \cs{DOTNET\_PerfMapEnabled=1} for Linux \cs{perf}).
-  \item \textbf{PMU counters} (cycles, instructions, cache misses, branch misses) tell you \emph{why} a hot function is slow: e.g.\ instructions per cycle, misses per 1000 instructions.
-  \item CPU sampling only sees threads that run. Time spent \emph{waiting} (I/O, locks) needs a thread-time / wall-clock view.
+  \item CPU sampling only sees threads that run; waiting (I/O, locks) needs a thread-time view.
+  \item The output is an \emph{estimate}: next slide.
 \end{itemize}
 \end{frame}
 
-% ---------------------------------------------------------------
+\begin{frame}{Proposition: a sample share is a binomial estimate}
+\small Model: $n$ samples of a busy thread, each lands in $f$ independently with probability $p$ (its true share of time).
+\begin{block}{Proposition}
+The observed share $\hat p = X/n$, $X \sim \mathrm{Bin}(n, p)$, is unbiased with standard error $\mathrm{SE} = \sqrt{p(1-p)/n}$; an approximate 95\,\% interval is $\hat p \pm 1.96\,\mathrm{SE}$.
+\end{block}
+\textbf{Derivation.}
+\begin{enumerate}\small
+  \item $X$ counts successes in $n$ independent trials: $\mathrm{E}[X] = np$, $\mathrm{Var}[X] = np(1-p)$.
+  \item $\mathrm{E}[\hat p] = p$; $\mathrm{Var}[\hat p] = \mathrm{Var}[X]/n^2 = p(1-p)/n$.
+  \item For $np$ and $n(1-p)$ not small, $\hat p$ is approximately normal (CLT): $\pm 1.96$ SE covers about 95\,\%.
+\end{enumerate}
+\small\textbf{Consequence.} Precision grows like $\sqrt{n}$: four times the samples halve the error. Small functions are measured worst in relative terms.
+\end{frame}
+
+\begin{frame}{Corollary: how long to profile}
+\begin{block}{Corollary}
+To estimate a share $p$ within $\pm \varepsilon p$ (relative) at 95\,\%:
+\[ 1.96\sqrt{\frac{p(1-p)}{n}} \le \varepsilon p \iff n \ge \frac{1.96^2\,(1-p)}{\varepsilon^2\, p}. \]
+\end{block}
+\begin{itemize}\small
+  \item Rare functions need many samples: $n$ grows like $1/p$.
+  \item Samples per second $=$ sampling rate $\times$ number of busy threads; so a parallel program reaches $n$ sooner.
+  \item The model assumes independence. Real profiles violate it (next slide): treat the formula as a \emph{lower bound} on what you need.
+\end{itemize}
+\small Worked example 6 applies it.
+\end{frame}
+
+\begin{frame}{What more samples do not fix: bias}
+\begin{itemize}\small
+  \item \textbf{Skid}: the sample is attributed a few instructions after the event that triggered it, sometimes into the next function.
+  \item \textbf{Inlining}: an inlined callee's time is reported under its caller; the callee ``disappears'' from the profile.
+  \item \textbf{Aliasing}: periodic code can synchronize with the sampling timer and be over- or under-sampled.
+  \item \textbf{Phases}: startup, GC bursts and tier-up cluster samples; a short run profiles tier-0 code and the JIT itself.
+  \item \textbf{Missing symbols}: \cs{perf} without the perf map shows anonymous JIT frames; PerfView without symbols shows \cs{?!?}.
+\end{itemize}
+\keyidea{Variance shrinks with $n$; bias does not. Profile a Release build, long enough, after warm-up, with symbols --- then confirm any small difference with a benchmark.}
+\end{frame}
+
 \begin{frame}{Reading a flame graph}
 \centering
 \begin{tikzpicture}[font=\scriptsize,x=1cm,y=0.5cm]
@@ -226,39 +714,64 @@ var rec = JsonSerializer.Deserialize(
   \draw[fill=gray!15] (0,4) rectangle (2.0,5); \node at (1.0,4.5) {GC alloc};
   \node[anchor=west] at (11.2,2.5) {(illustrative)};
 \end{tikzpicture}
-
 \medskip
 \begin{itemize}\small
-  \item \textbf{Width} = share of samples (time on CPU); \textbf{height} = stack depth; left-to-right order is alphabetical or arbitrary, \emph{not} time.
-  \item Look for wide \emph{plateaus}: a frame whose own width is large with little above it does the work itself.
-  \item Allocation frames (GC alloc helpers) under parsing code point back to Classes 08--09; wide \cs{Dictionary} frames point to hashing and cache misses (Class 06).
+  \item \textbf{Width} $=$ inclusive share; \textbf{height} $=$ stack depth; left-to-right order is alphabetical, \emph{not} time.
+  \item \textbf{Exclusive} time $=$ the part of a box not covered by boxes above it (a wide ``plateau'' does the work itself).
+  \item Allocation frames under parsing point to Classes 08--09; wide \cs{Dictionary} frames to hashing and cache misses (Class 06).
 \end{itemize}
 \end{frame}
 
-% ---------------------------------------------------------------
-\begin{frame}[fragile]{The tool chain, in the order you use it}
-\begin{lstlisting}[language=bash]
-# 1. Triage, live: CPU, GC, allocation rate, thread pool, exceptions
-dotnet-counters monitor -n LogAgg --counters System.Runtime
-
-# 2. CPU samples (cross-platform EventPipe) -> view as a flame graph
-dotnet-trace collect -n LogAgg --profile dotnet-sampled-thread-time -o cpu.nettrace
-dotnet-trace convert cpu.nettrace --format Speedscope
-
-# 3. Linux: kernel + native frames and PMU counters
-export DOTNET_PerfMapEnabled=1
-perf stat -e cycles,instructions,cache-misses,branch-misses -p <pid>
-perf record -g -p <pid>
-\end{lstlisting}
-\begin{itemize}\small
-  \item Windows: PerfView collects ETW and opens \cs{.nettrace} too --- CPU Stacks, GCStats, JITStats views.
-  \item \cs{dotnet-trace collect-linux} (.NET 10+, Linux kernel 6.4+) records through \cs{perf\_events}; see the MS Learn page for options.
-  \item Profile a Release build with a realistic input size; a 1 MB input profiles startup, not your algorithm.
+\begin{frame}{PMU counters: from \emph{where} to \emph{why}}
+\begin{columns}[T]
+\begin{column}{0.5\textwidth}\small
+\begin{itemize}
+  \item The profile says \emph{where} time goes; hardware counters say \emph{why}.
+  \item IPC $=$ instructions $/$ cycles: low IPC in a hot loop means stalls (memory, branches, dependencies).
+  \item Misses per 1000 instructions (MPKI) for caches and branches normalize by work done.
+  \item Tools: \cs{perf stat} (events \cs{cycles}, \cs{instructions}, \cs{cache-misses}, \cs{branch-misses}); BenchmarkDotNet \cs{[HardwareCounters]} (Windows, admin).
 \end{itemize}
+\end{column}
+\begin{column}{0.47\textwidth}\footnotesize
+\begin{tabular}{@{}ll@{}}
+\toprule
+Counter pattern & Look at \\
+\midrule
+low IPC, high cache MPKI & Classes 06--07 \\
+high branch MPKI & Class 05 \\
+low IPC, few misses & Class 04 (chains) \\
+front-end bound & code size (this class) \\
+\bottomrule
+\end{tabular}
+\end{column}
+\end{columns}
+\src{\texttt{rules/14\_aot-profiling-capstone.md}; Top-Down method: Bakhvalov 2e, \S6.1.}
 \end{frame}
 
-% ---------------------------------------------------------------
-\begin{frame}{Profiler and benchmark: different jobs}
+\begin{frame}{CPU view vs thread-time view}
+\begin{columns}[T]
+\begin{column}{0.5\textwidth}
+\centering
+\begin{tikzpicture}[font=\scriptsize,x=0.6cm,y=0.5cm]
+  \node[anchor=east] at (0,2) {thread 1};
+  \draw[fill=accent!30] (0,1.8) rectangle (2,2.2); \draw[fill=warn!20] (2,1.8) rectangle (8,2.2); \draw[fill=accent!30] (8,1.8) rectangle (9,2.2);
+  \node[anchor=east] at (0,1) {thread 2};
+  \draw[fill=accent!30] (0,0.8) rectangle (1,1.2); \draw[fill=warn!20] (1,0.8) rectangle (9,1.2);
+  \draw[fill=accent!30] (0,-0.4) rectangle (0.6,-0.1); \node[anchor=west] at (0.7,-0.25) {on CPU};
+  \draw[fill=warn!20] (4,-0.4) rectangle (4.6,-0.1); \node[anchor=west] at (4.7,-0.25) {blocked};
+\end{tikzpicture}
+\end{column}
+\begin{column}{0.47\textwidth}\small
+\begin{itemize}
+  \item A CPU profile of this program shows only the blue parts: a short, harmless-looking run.
+  \item The red parts --- the latency the user feels --- appear only in a \textbf{thread-time} view (\cs{dotnet-sampled-thread-time}, PerfView \cs{/ThreadTime}).
+  \item Low CPU and high latency: open thread time first (Class 13).
+\end{itemize}
+\end{column}
+\end{columns}
+\end{frame}
+
+\begin{frame}{Profiler and benchmark: different jobs, one loop}
 \begin{columns}[T]
 \begin{column}{0.48\textwidth}\small
 \textbf{Profiler (macro)}
@@ -289,7 +802,6 @@ perf record -g -p <pid>
 \end{tikzpicture}
 \end{frame}
 
-% ---------------------------------------------------------------
 \begin{frame}{From hotspot to technique: the course in one table}
 \footnotesize
 \begin{tabular}{@{}L{0.4\textwidth}L{0.08\textwidth}L{0.46\textwidth}@{}}
@@ -309,25 +821,390 @@ Slow start, short-lived process & 14 & ReadyToRun / Native AOT, trimming \\
 \end{tabular}
 \end{frame}
 
-% ---------------------------------------------------------------
-\begin{frame}{Capstone walk-through: a JSON log aggregator}
-\small Input: about 1 GB of JSON lines; output: request count and bytes per (endpoint, status).
+% =================================================================== WORKED EXAMPLES
+\begin{frame}{Worked example 1: Amdahl's law --- problems}
+\src{CS:APP 3e, \S1.9.1, Practice Problems 1.1 and 1.2, printed pp.~58--59; answers in the book (p.~64). List L14, Q1--Q2.}
+\begin{block}{1.1 (verbatim)}
+\scriptsize Suppose you work as a truck driver, and you have been hired to carry a load of potatoes from Boise, Idaho, to Minneapolis, Minnesota, a total distance of 2,500 kilometers. You estimate you can average 100 km/hr driving within the speed limits, requiring a total of 25 hours for the trip.
+A. You hear on the news that Montana has just abolished its speed limit, which constitutes 1,500 km of the trip. Your truck can travel at 150 km/hr. What will be your speedup for the trip?
+B. You can buy a new turbocharger for your truck at www.fasttrucks.com. They stock a variety of models, but the faster you want to go, the more it will cost. How fast must you travel through Montana to get an overall speedup for your trip of $1.67\times$?
+\end{block}
+\begin{block}{1.2 (verbatim)}
+\scriptsize A car manufacturing company has promised their customers that the next release of a new engine will show a $4\times$ performance improvement. You have been assigned the task of delivering on that promise. You have determined that only 90\,\% of the engine can be improved. How much (i.e., what value of $k$) would you need to improve this part to meet the overall performance target of the engine?
+\end{block}
+\end{frame}
+
+\begin{frame}{Worked example 1: steps and answers}
+\begin{columns}[T]
+\begin{column}{0.5\textwidth}\small
+\textbf{1.1}
+\begin{enumerate}
+  \item $T_{\text{old}} = 25$ h; Montana is $1500/2500 = 0.6$ of the distance and, at constant speed, $\alpha = 0.6$ of the time.
+  \item A: $k = 1.5$: $S = 1/(0.4 + 0.4) = 1.25$. Directly: $10 + 10 = 20$ h, $25/20$.
+  \item B: $S = 5/3 \Rightarrow T_{\text{new}} = 15$ h; the other 1{,}000 km take 10 h, so Montana must take 5 h: \textbf{300 km/h} ($k = 3$).
+\end{enumerate}
+\end{column}
+\begin{column}{0.47\textwidth}\small
+\textbf{1.2}
+\begin{enumerate}\setcounter{enumi}{3}
+  \item $4 = 1/(0.1 + 0.9/k) \Rightarrow 0.9/k = 0.15 \Rightarrow \mathbf{k = 6}$.
+  \item Ceiling: $S_\infty = 1/0.1 = 10$. The target is 40\,\% of the ceiling yet already needs $6\times$ locally.
+\end{enumerate}
+\end{column}
+\end{columns}
+\medskip
+\small\textbf{Answers} (agree with the book, p.~64): 1.1 A $1.25\times$, B 300 km/h; 1.2 $k = 6$.
+\par\textbf{Interpretation.} Even infinite speed through Montana gives only $1/0.4 = 2.5\times$: the untouched 40\,\% bounds the trip, as unprofiled code bounds the optimization of one hot method.
+\end{frame}
+
+\begin{frame}[fragile]{Worked example 2: symbol tables --- problem}
+\src{CS:APP 3e, \S7.5, Practice Problem 7.1, printed pp.~714--715; answer in the book (p.~754). List L14, Q3.}
+\small This problem concerns the \cs{m.o} and \cs{swap.o} modules from Figure 7.5. For each symbol that is defined or referenced in \cs{swap.o}, indicate whether or not it will have a symbol table entry in the \cs{.symtab} section in module \cs{swap.o}. If so, indicate the module that defines the symbol (\cs{swap.o} or \cs{m.o}), the symbol type (local, global, or extern), and the section (\cs{.text}, \cs{.data}, \cs{.bss}, or COMMON) it is assigned to in the module.
+\begin{columns}[T]
+\begin{column}{0.36\textwidth}
+\begin{lstlisting}[language=C]
+/* m.c */
+void swap();
+int buf[2] = {1, 2};
+int main()
+{
+    swap();
+    return 0;
+}
+\end{lstlisting}
+\end{column}
+\begin{column}{0.36\textwidth}
+\begin{lstlisting}[language=C]
+/* swap.c */
+extern int buf[];
+int *bufp0 = &buf[0];
+int *bufp1;
+void swap()
+{
+    int temp;
+    bufp1 = &buf[1];
+    temp = *bufp0;
+    *bufp0 = *bufp1;
+    *bufp1 = temp;
+}
+\end{lstlisting}
+\end{column}
+\begin{column}{0.25\textwidth}\footnotesize
+Symbols: \cs{buf}, \cs{bufp0}, \cs{bufp1}, \cs{swap}, \cs{temp}.\par\smallskip
+Convention (\S7.5): COMMON $=$ uninitialized globals.
+\end{column}
+\end{columns}
+\end{frame}
+
+\begin{frame}{Worked example 2: steps and answer}
+\begin{columns}[T]
+\begin{column}{0.5\textwidth}\small
+\begin{enumerate}
+  \item \cs{buf}: referenced via \cs{extern}; defined in \cs{m.o} as an initialized global $\to$ \cs{.data} there.
+  \item \cs{bufp0}: defined and initialized (to an address the linker fixes by relocation): global, \cs{.data}.
+  \item \cs{bufp1}: defined, uninitialized: global, COMMON.
+  \item \cs{swap}: non-\cs{static} function: global, \cs{.text}.
+  \item \cs{temp}: automatic local: no linker symbol.
+\end{enumerate}
+\end{column}
+\begin{column}{0.47\textwidth}
+\footnotesize
+\begin{tabular}{@{}lllll@{}}
+\toprule
+Sym. & Entry? & Type & Module & Section \\
+\midrule
+\cs{buf} & yes & extern & \cs{m.o} & \cs{.data} \\
+\cs{bufp0} & yes & global & \cs{swap.o} & \cs{.data} \\
+\cs{bufp1} & yes & global & \cs{swap.o} & COMMON \\
+\cs{swap} & yes & global & \cs{swap.o} & \cs{.text} \\
+\cs{temp} & no & --- & --- & --- \\
+\bottomrule
+\end{tabular}
+\end{column}
+\end{columns}
+\medskip
+\small\textbf{Answer} as in the table; agrees with the book (p.~754).
+\par\textbf{Interpretation.} The linker sees only names that cross module boundaries. In .NET the same split appears as metadata (members other code can bind to) vs JIT-only stack slots --- and a trimmer, like a static linker, can drop any member no reference reaches.
+\end{frame}
+
+\begin{frame}{Worked example 3: static-library order --- problem}
+\src{CS:APP 3e, ch.~7, Homework Problem 7.10, printed pp.~752--753; no answer in the book; the on-disk instructor's manual (2nd ed.) solves it as Problem 7.10. List L14, Q6.}
+\begin{block}{Statement (verbatim)}
+\small Let \cs{a} and \cs{b} denote object modules or static libraries in the current directory, and let $\texttt{a}\to\texttt{b}$ denote that \cs{a} depends on \cs{b}, in the sense that \cs{b} defines a symbol that is referenced by \cs{a}. For each of the following scenarios, show the minimal command line (i.e., one with the least number of object file and library arguments) that will allow the static linker to resolve all symbol references:
+\begin{enumerate}[A.]
+\item $\texttt{p.o} \to \texttt{libx.a} \to \texttt{p.o}$
+\item $\texttt{p.o} \to \texttt{libx.a} \to \texttt{liby.a}$ and $\texttt{liby.a} \to \texttt{libx.a}$
+\item $\texttt{p.o} \to \texttt{libx.a} \to \texttt{liby.a} \to \texttt{libz.a}$ and $\texttt{liby.a} \to \texttt{libx.a} \to \texttt{libz.a}$
+\end{enumerate}
+\end{block}
+\small\textbf{Method.} Simulate the $E$, $U$, $D$ scan of the earlier slide: an archive resolves only what is in $U$ when it is scanned.
+\end{frame}
+
+\begin{frame}{Worked example 3: steps and answer}
 \begin{enumerate}\small
-  \item \textbf{Naive}: \cs{File.ReadAllLines} $\to$ \cs{JsonSerializer.Deserialize} per line $\to$ LINQ \cs{GroupBy}. Profile it; write down the top three frames.
-  \item \textbf{Stream}: read with a large buffer or Pipelines; no whole-file array (Classes 08, 13).
-  \item \textbf{Parse in place}: \cs{Utf8JsonReader} over the line bytes; compare property names with \cs{"status"u8}; no strings per field.
-  \item \textbf{Aggregate without allocation}: \cs{Dictionary} keyed by a small \cs{struct}; for string keys, look up with spans (\cs{GetAlternateLookup<ReadOnlySpan<char>>()}, .NET 9+).
-  \item \textbf{Parallelize}: split the file into chunks at line boundaries, one aggregate per worker, merge once (Class 11).
-  \item \textbf{Ship}: publish JIT vs Native AOT; compare startup, working set and throughput.
+  \item[A.] \cs{p.o} is an object file: all its definitions are in $D$ before \cs{libx.a} is scanned, so references back to \cs{p.o} resolve at once. \textbf{\cs{gcc p.o libx.a}}.
+  \item[B.] Scanning \cs{libx.a} leaves references to \cs{liby.a} in $U$; scanning \cs{liby.a} adds references to \cs{libx.a} members that may not have been extracted: repeat it. \textbf{\cs{gcc p.o libx.a liby.a libx.a}}.
+  \item[C.] Same cycle; \cs{libz.a} references nothing back, so it goes once, after the last \cs{libx.a}. \textbf{\cs{gcc p.o libx.a liby.a libx.a libz.a}}.
+\end{enumerate}
+\medskip
+\small\textbf{Answer} as above; agrees with the instructor's manual (2nd ed.), Problem 7.10.
+\par\textbf{Interpretation.} The linker is a one-pass algorithm over an ordered list; the order is part of the program. Native AOT runs this same linker step at publish, which is why it needs the platform toolchain --- and why a missing toolchain fails at the very end of \cs{dotnet publish}.
+\end{frame}
+
+\begin{frame}[fragile]{Worked example 4: relocating a PC-relative call --- problem}
+\src{CS:APP 3e, \S7.7, Practice Problem 7.5, printed p.~731; answer in the book (p.~755). List L14, Q7.}
+\small Consider the call to function \cs{swap} in object file \cs{m.o} (Figure 7.5).
+\begin{lstlisting}
+9: e8 00 00 00 00          callq e <main+0xe>        swap()
+\end{lstlisting}
+with the following relocation entry:
+\begin{lstlisting}
+r.offset = 0xa
+r.symbol = swap
+r.type = R_X86_64_PC32
+r.addend = -4
+\end{lstlisting}
+Now suppose that the linker relocates \cs{.text} in \cs{m.o} to address \cs{0x4004d0} and \cs{swap} to address \cs{0x4004e8}. Then what is the value of the relocated reference to \cs{swap} in the \cs{callq} instruction?
+\medskip
+\par\textbf{Method.} Figure 7.10's PC32 branch (relocation-algorithm slide).
+\end{frame}
+
+\begin{frame}{Worked example 4: steps, answer, check}
+\begin{columns}[T]
+\begin{column}{0.52\textwidth}\small
+\begin{enumerate}
+  \item $\texttt{refaddr} = \texttt{ADDR(.text)} + \texttt{r.offset} = \texttt{0x4004d0} + \texttt{0xa} = \texttt{0x4004da}$.
+  \item $\texttt{*refptr} = \texttt{0x4004e8} + (-4) - \texttt{0x4004da} = \texttt{0xa}$.
+  \item Stored little-endian: \cs{0a 00 00 00}; the instruction becomes \cs{e8 0a 00 00 00}.
+  \item Check: the call starts at \cs{0x4004d9}, the next PC is \cs{0x4004de}, and $\texttt{0x4004de} + \texttt{0xa} = \texttt{0x4004e8}$. \checkmark
+\end{enumerate}
+\end{column}
+\begin{column}{0.45\textwidth}
+\centering
+\begin{tikzpicture}[font=\scriptsize\ttfamily,x=0.55cm,y=0.6cm]
+  \draw[fill=gray!20] (0,0) rectangle (1,1) node[midway] {e8};
+  \foreach \i/\b in {1/0a,2/00,3/00,4/00} \draw[fill=ok!20] (\i,0) rectangle (\i+1,1) node[midway] {\b};
+  \node[below] at (0.5,0) {4004d9};
+  \node[below] at (1.5,-0.5) {4004da};
+  \draw[-{Stealth}] (5.2,0.5) -- (6.4,0.5) node[right] {PC 4004de};
+  \draw[-{Stealth},thick,accent] (6.9,1.1) to[bend left=30] node[above] {+0xa} (7.4,2.3) node[right] {swap 4004e8};
+\end{tikzpicture}
+\end{column}
+\end{columns}
+\medskip
+\small\textbf{Answer.} \cs{0xa}; agrees with the book (p.~755). (Problem 7.4 in the list asks the same of a \cs{call} at \cs{0x4004de}: field at \cs{0x4004df}, value \cs{0x5}.)
+\par\textbf{Interpretation.} ``Patch a slot, then jump through it'' is also how ReadyToRun indirection cells work --- done late, at run time, so the code survives servicing of its dependencies.
+\end{frame}
+
+\begin{frame}{Worked example 5: reading a profile --- problem}
+\src{List L14, Q8 (original exercise on flame graphs and Amdahl-guided prioritization).}
+\begin{columns}[T]
+\begin{column}{0.5\textwidth}
+\footnotesize
+\begin{tabular}{@{}llr@{}}
+\toprule
+Frame & Called by & Excl. \\
+\midrule
+\cs{Main} & --- & 20 \\
+\cs{ReadLines} & \cs{Main} & 40 \\
+\cs{StreamReader.ReadLine} & \cs{ReadLines} & 260 \\
+\cs{ParseLine} & \cs{Main} & 150 \\
+\cs{string.Split} & \cs{ParseLine} & 500 \\
+\cs{double.Parse} & \cs{ParseLine} & 250 \\
+GC (allocs in \cs{ParseLine}) & \cs{ParseLine} & 300 \\
+\cs{Aggregate} & \cs{Main} & 80 \\
+\cs{Dictionary.FindValue} & \cs{Aggregate} & 400 \\
+\bottomrule
+\end{tabular}
+\end{column}
+\begin{column}{0.47\textwidth}\small
+Single-threaded, 1 kHz for 2 s (2{,}000 samples), Release, after warm-up.
+\begin{enumerate}[(a)]
+  \item Inclusive samples of \cs{ReadLines}, \cs{ParseLine}, \cs{Aggregate}? Largest exclusive and inclusive?
+  \item Speedup of: (A) span-based parsing, split 500 $\to$ 100 and GC $\to$ 0; (B) \cs{FindValue} $4\times$ faster; (C) free reading; A and B together.
+  \item Best possible from changes confined to \cs{ParseLine}?
+\end{enumerate}
+\end{column}
+\end{columns}
+\end{frame}
+
+\begin{frame}{Worked example 5: (a) the flame graph, to scale}
+\centering
+\begin{tikzpicture}[font=\scriptsize,x=0.0062cm,y=0.48cm]
+  \draw[fill=gray!20] (0,0) rectangle (2000,1); \node at (1000,0.5) {Main 2000 (excl.\ 20)};
+  \draw[fill=ok!20] (0,1) rectangle (480,2); \node at (240,1.5) {Aggregate 480};
+  \draw[fill=warn!25] (480,1) rectangle (1680,2); \node at (1080,1.5) {ParseLine 1200};
+  \draw[fill=accent!15] (1680,1) rectangle (1980,2); \node at (1830,1.5) {ReadLines 300};
+  \draw[fill=ok!10] (0,2) rectangle (400,3); \node at (200,2.5) {Dictionary 400};
+  \draw[fill=gray!15] (480,2) rectangle (780,3); \node at (630,2.5) {GC 300};
+  \draw[fill=warn!15] (780,2) rectangle (1030,3); \node at (905,2.5) {double.Parse 250};
+  \draw[fill=warn!40] (1030,2) rectangle (1530,3); \node at (1280,2.5) {string.Split 500};
+  \draw[fill=accent!10] (1680,2) rectangle (1940,3); \node at (1810,2.5) {ReadLine 260};
+\end{tikzpicture}
+\medskip
+\begin{itemize}\small
+  \item Inclusive: \cs{ReadLines} $40 + 260 = 300$ (15\,\%); \cs{ParseLine} $150 + 500 + 250 + 300 = 1200$ (60\,\%); \cs{Aggregate} $80 + 400 = 480$ (24\,\%); with \cs{Main}'s 20: 2{,}000. \checkmark
+  \item Largest exclusive: \cs{string.Split} (25\,\%). Largest inclusive below \cs{Main}: \cs{ParseLine} (60\,\%), the widest box above \cs{Main}.
+  \item Boxes are sorted alphabetically: width is the only quantity to read.
+\end{itemize}
+\end{frame}
+
+\begin{frame}{Worked example 5: (b) and (c) with Amdahl}
+\begin{enumerate}\small
+  \item (A) \cs{ParseLine}: $1200 \to 150 + 100 + 250 + 0 = 500$; $\alpha = 0.6$, $k = 2.4$: $S_A = 1/(0.4 + 0.25) = 1.538$ ($= 2000/1300$). A third of the gain is GC time, which no exclusive view of \cs{Split} shows.
+  \item (B) $\alpha = 0.2$, $k = 4$: $S_B = 1/(0.8 + 0.05) = 1.176$.
+  \item (C) $\alpha = 0.15$, $k \to \infty$: $S_C = 1/0.85 = 1.176$ --- the same as B although it removes a whole stage.
+  \item (A+B) saved samples add (Corollary 3): $700 + 300 = 1000$, so $S = 2000/1000 = 2.0$.
+  \item (c) $S_\infty = 1/(1 - 0.6) = 2.5$.
+\end{enumerate}
+\medskip
+\small\textbf{Answer.} (a) 300, 1{,}200, 480; \cs{Split} (exclusive), \cs{ParseLine} (inclusive). (b) 1.54, 1.18, 1.18, 2.0: do A first. (c) $2.5\times$.
+\par\textbf{Interpretation.} Rank candidates by predicted end-to-end $S$, not by local $k$; then confirm the predicted 1.54 end to end --- the micro-benchmark of \cs{Split} does not see the GC share.
+\end{frame}
+
+\begin{frame}{Worked example 6: how many samples? --- problem and steps}
+\src{List L14, Q9 (original exercise on the statistics of sampling profilers).}
+\small One stack per thread every 1 ms; independent draws; 95\,\% normal interval ($z = 1.96$).
+\begin{enumerate}[(a)]\small
+  \item A 10 s single-threaded profile shows $f$ at 5\,\%. Standard error and 95\,\% interval?
+  \item Samples needed to estimate a 2\,\% function within $\pm 10\,\%$ of its value? Run length single-threaded, and with 8 busy threads?
+  \item A function with true share 0.5\,\% in the 10 s profile: samples, relative half-width? Is ``0.5\,\% $\to$ 0.4\,\%'' evidence of improvement?
+\end{enumerate}
+\medskip
+\begin{enumerate}\small
+  \item (a) $n = 10^4$; $\mathrm{SE} = \sqrt{0.05 \cdot 0.95/10^4} = 0.00218$; interval $5\,\% \pm 0.43$ pp.
+  \item (b) $n \ge 3.8416 \cdot 0.98/(0.01 \cdot 0.02) = 18{,}824$ samples: 18.8 s, or $18{,}824/8000 = 2.35$ s with 8 threads.
+  \item (c) $np = 50$ samples; half-width $1.96\sqrt{0.005 \cdot 0.995/10^4}/0.005 = 27.6\,\%$. A 20\,\% move is inside the noise.
+\end{enumerate}
+\end{frame}
+
+\begin{frame}{Worked example 6: answer and interpretation}
+\begin{itemize}\small
+  \item \textbf{Answer.} (a) SE $\approx 0.22$ pp; $5\,\% \pm 0.43$ pp. (b) $\approx 18{,}824$ samples: 18.8 s single-threaded, 2.35 s with 8 threads. (c) 50 samples, $\pm 27.6\,\%$: not evidence; measure that change with a benchmark.
+  \item \textbf{Why the real profile is less precise than this.} Samples are not independent (aliasing with the timer, phases such as startup and GC bursts), and skid/inlining move samples to the wrong frame --- a bias that more samples do not remove.
+  \item \textbf{Practical rule.} Profiles find the big rocks (shares of several \%); benchmarks settle small differences.
+\end{itemize}
+\keyidea{Before saying ``this function got faster'' from two profiles, compute the interval. A 10 s profile cannot resolve a 0.1 pp change in a 0.5\,\% function.}
+\end{frame}
+
+\begin{frame}{Worked example 7: JIT, ReadyToRun or Native AOT? --- problem}
+\src{List L14, Q10 (original exercise on choosing a deployment mode).}
+\small For each workload pick JIT (tiered + Dynamic PGO), ReadyToRun or Native AOT, and justify with startup, working set, steady-state throughput and compatibility.
+\begin{enumerate}[(a)]\small
+  \item A command-line tool started about 5{,}000 times a day by a build system; each run does about 50 ms of work. Question 11 observed on one machine a warm start of roughly 260 ms for the JIT build and 60 ms for the Native AOT build of a small program. What share of each run is startup in either mode, and how much wall time per day does the switch save?
+  \item A web API that runs for weeks at high load, with hot interface calls on a few concrete types.
+  \item A serverless function with frequent cold starts and a 256 MB memory limit, whose data layer builds proxies with \cs{Reflection.Emit}.
+\end{enumerate}
+\medskip
+\small\textbf{Method.} Startup decomposition + break-even proposition + the ``what breaks'' table.
+\end{frame}
+
+\begin{frame}{Worked example 7: steps and answer}
+\begin{enumerate}\small
+  \item[(a)] Startup share: JIT $260/310 = 83.9\,\%$; AOT $60/110 = 54.5\,\%$. Saved: $5000 \times 200$ ms $= 1000$ s ($\approx 17$ min) per day. Startup-dominated, no use for PGO: \textbf{Native AOT} (ReadyToRun if a dependency is not trim-safe).
+  \item[(b)] Startup amortized over weeks ($W \gg W^*$); PGO sees the few concrete types at interface call sites (guarded devirtualization, inlining), which AOT code cannot: \textbf{JIT}, optionally ReadyToRun for faster warm-up.
+  \item[(c)] Cold starts and memory favour AOT, but \cs{Reflection.Emit} is runtime code generation, forbidden under Native AOT: \textbf{ReadyToRun} now (+ trimming where safe); replace the proxies with a source-generated data layer, then move to Native AOT.
+\end{enumerate}
+\medskip
+\small\textbf{Interpretation.} Each answer is a quantity (startup share, $W$ vs $W^*$) plus a compatibility check --- re-measure on the target machine before committing.
+\end{frame}
+
+\begin{frame}[fragile]{Worked example 8: making JSON AOT-compatible --- problem}
+\src{List L14, Q11 (original exercise on trim/AOT warnings and source generators).}
+\small The project targets \cs{net10.0} with \cs{<IsAotCompatible>true</IsAotCompatible>}, \cs{<PublishAot>true</PublishAot>}, \cs{<InvariantGlobalization>true</InvariantGlobalization>}. \cs{Program.cs}:
+\begin{lstlisting}
+using System.Text.Json;
+
+var e = new LogEvent("api", 200, 12.5);
+string json = JsonSerializer.Serialize(e);
+LogEvent back = JsonSerializer.Deserialize<LogEvent>(json)!;
+Console.WriteLine(json);
+if (back != e) throw new Exception("round trip failed");
+
+public record LogEvent(string Service, int Status, double Ms);
+\end{lstlisting}
+\begin{enumerate}[(a)]\small
+  \item Which warnings does \cs{dotnet build} report for lines 4 and 5, and what does each code mean?
+  \item What happens under \cs{dotnet run} (JIT, not published), and why?
+  \item Rewrite it with zero trim/AOT warnings. (d) Compare the AOT publish with the JIT build.
+\end{enumerate}
+\end{frame}
+
+\begin{frame}{Worked example 8: (a) and (b), observed}
+\begin{enumerate}\small
+  \item[(a)] \obs{} (\cs{Listas/check/L14/JsonReflection}, SDK 10.0.101) for each of \cs{Serialize} and \cs{Deserialize}:
+  \begin{itemize}\small
+    \item \textbf{IL2026} --- the member has \cs{RequiresUnreferencedCodeAttribute}: the trimmer cannot see which members reflection will touch, so trimming can remove them;
+    \item \textbf{IL3050} --- the member has \cs{RequiresDynamicCodeAttribute}: it may need runtime code generation, unavailable under Native AOT.
+  \end{itemize}
+  Four warnings in total; the messages point to \cs{JsonSerializerContext} and source generation.
+  \item[(b)] \obs{} It throws \cs{InvalidOperationException}: ``Reflection-based serialization has been disabled for this application.'' \cs{PublishAot=true} also sets the feature switch that disables reflection-based System.Text.Json by default, so the JIT run behaves like the AOT one.
+\end{enumerate}
+\keyidea{That is a feature: the AOT failure shows up in development under \cs{dotnet run}, not after publishing.}
+\end{frame}
+
+\begin{frame}[fragile]{Worked example 8: (c) the fix and (d) what was deployed}
+\begin{lstlisting}
+using System.Text.Json;
+using System.Text.Json.Serialization;
+
+var e = new LogEvent("api", 200, 12.5);
+string json = JsonSerializer.Serialize(e, LogContext.Default.LogEvent);
+LogEvent back = JsonSerializer.Deserialize(json, LogContext.Default.LogEvent)!;
+Console.WriteLine(json);
+if (back != e) throw new Exception("round trip failed");
+
+public record LogEvent(string Service, int Status, double Ms);
+[JsonSerializable(typeof(LogEvent))]
+internal partial class LogContext : JsonSerializerContext;
+\end{lstlisting}
+\small\obs{} No IL warnings; the JIT and the AOT runs both print \cs{\{"Service":"api","Status":200,"Ms":12.5\}}.
+\textbf{(d)} \obs{} (i7-9750H, Windows 11, .NET 10.0.1): AOT publish $=$ one \cs{JsonSourceGen.exe} of 2{,}263{,}552 B, no runtime needed; JIT build $=$ 16{,}896 B IL \cs{.dll} + 162{,}304 B apphost + the shared runtime.
+\src{\texttt{Listas/check/L14/JsonSourceGen/Program.cs} (the success line omitted); numbers from the L14 key.}
+\end{frame}
+
+\begin{frame}{Worked example 8: startup, observed --- and how to read it}
+\begin{columns}[T]
+\begin{column}{0.5\textwidth}
+\small Median of 20 warm starts, two rounds \obs:\par\smallskip
+\begin{tabular}{@{}lrr@{}}
+\toprule
+Build & round 1 & round 2 \\
+\midrule
+JIT (framework-dependent) & 264 ms & 439 ms \\
+Native AOT & 52 ms & 62 ms \\
+\bottomrule
+\end{tabular}
+\par\smallskip\footnotesize L14 key; i7-9750H, Windows 11, .NET 10.0.1. The key does not record which AOT round pairs with which JIT round.
+\end{column}
+\begin{column}{0.47\textwidth}\small
+\begin{itemize}
+  \item Ratio range: $264/62 = 4.3\times$ to $439/52 = 8.4\times$ --- ``about $5\times$'' in the key, noisy.
+  \item Round-to-round JIT spread (264 vs 439 ms) is larger than the whole AOT start: report spread, not one number.
+  \item Windows Defender scans new executables; keep the binary in place between runs.
+  \item Working set and steady-state throughput were \emph{not} measured: the lab does that.
+\end{itemize}
+\end{column}
+\end{columns}
+\end{frame}
+
+% =================================================================== CAPSTONE
+\begin{frame}{Capstone walk-through: a JSON log aggregator}
+\small Input: about 1 GB of JSON lines; output: per (service, level) count, mean and p99 latency.
+\begin{enumerate}\small
+  \item \textbf{Naive}: \cs{File.ReadAllLines} $\to$ \cs{JsonSerializer.Deserialize<Dictionary<string, object>>} per line $\to$ LINQ \cs{GroupBy}. Profile; write down the top three frames.
+  \item \textbf{Stream}: large reads or Pipelines; no whole-file array (Classes 08, 13).
+  \item \textbf{Parse in place}: \cs{Utf8JsonReader} over the line bytes; compare names with \cs{"status"u8}; no strings per field.
+  \item \textbf{Aggregate without allocation}: struct values in a \cs{Dictionary}, updated through \cs{CollectionsMarshal.GetValueRefOrAddDefault} (Class 07).
+  \item \textbf{Parallelize}: chunks split at line boundaries, one aggregate per worker, merge once (Class 11).
+  \item \textbf{Ship}: JIT vs ReadyToRun vs Native AOT; compare startup, working set, throughput.
 \end{enumerate}
 \small Before each step: which counter or frame should change, and by roughly what share? After: did it?
 \end{frame}
 
-% ---------------------------------------------------------------
-\begin{frame}[fragile]{Capstone code sketch: parsing one line in place}
+\begin{frame}[fragile]{Capstone code (1): parsing one line in place}
 \begin{lstlisting}
-static bool TryReadStatusAndBytes(ReadOnlySpan<byte> line,
-                                  out int status, out long bytes)
+static bool TryReadStatusAndBytes(ReadOnlySpan<byte> line, out int status, out long bytes)
 {
     status = 0; bytes = 0;
     var reader = new Utf8JsonReader(line);
@@ -343,74 +1220,421 @@ static bool TryReadStatusAndBytes(ReadOnlySpan<byte> line,
 }
 \end{lstlisting}
 \begin{itemize}\small
-  \item \cs{Utf8JsonReader} is a \cs{ref struct} over the UTF-8 bytes: no strings, no objects per line.
-  \item Lines come from a pooled buffer, split with a vectorized \cs{IndexOf((byte)'\textbackslash n')}.
-  \item Malformed lines must be counted and skipped, not crash the run: wrap the parse and keep a counter (the reader throws \cs{JsonException} on invalid JSON).
+  \item \cs{Utf8JsonReader} is a \cs{ref struct} over UTF-8 bytes: no strings, no objects per line.
+  \item Lines come from a pooled buffer, split with a vectorized \cs{IndexOf((byte)'\textbackslash n')}; malformed lines (the reader throws \cs{JsonException}) are counted and skipped.
+  \item \textbf{Verify:} same totals as the naive version on a 10{,}000-line test file, including malformed lines.
 \end{itemize}
 \end{frame}
 
-% ---------------------------------------------------------------
-\begin{frame}{Pitfalls}
+\begin{frame}[fragile]{Capstone code (2): aggregating without allocation}
+\begin{lstlisting}
+struct Stats { public long Count; public long SumMs; }
+readonly record struct Key(int Service, int Level);   // ids from small lookup tables
+
+var agg = new Dictionary<Key, Stats>();
+void Add(Key k, int latencyMs)
+{
+    ref Stats s = ref CollectionsMarshal.GetValueRefOrAddDefault(agg, k, out _);
+    s.Count++;                       // updated in place: one hash lookup, no copy back
+    s.SumMs += latencyMs;
+}
+\end{lstlisting}
 \begin{itemize}\small
-  \item Optimizing before profiling, or profiling a Debug build.
-  \item Changing several things at once: you cannot attribute the gain (or the loss).
-  \item Reading a CPU flame graph for a program that mostly waits: use thread-time / wall-clock views.
-  \item Comparing JIT and AOT on a 50-ms run and generalizing to a 10-hour service (or the reverse).
-  \item Ignoring AOT/trim warnings because ``it works on my machine''.
-  \item Reporting absolute times without the CPU model, input size, and cache state.
+  \item A small struct key hashes fast and allocates nothing; string service names are mapped to ids once.
+  \item \cs{GetValueRefOrAddDefault} returns a reference into the dictionary's storage: no second lookup, no struct copy. Do not add to the dictionary while holding the \cs{ref}.
+  \item p99 needs more than count and sum: a fixed-bucket latency histogram per key (an array of counts) keeps it allocation-free.
+  \item \textbf{Verify:} compare against LINQ \cs{GroupBy} on the test file; \cs{[MemoryDiagnoser]}: 0 B per \cs{Add}.
+\end{itemize}
+\end{frame}
+
+\begin{frame}[fragile]{Code: publishing the three variants}
+\begin{lstlisting}[language=XML]
+<PropertyGroup>
+  <PublishAot>true</PublishAot>                       <!-- Native AOT on publish -->
+  <InvariantGlobalization>true</InvariantGlobalization>
+  <IsAotCompatible>true</IsAotCompatible>             <!-- analyzers in every build -->
+</PropertyGroup>
+\end{lstlisting}
+\begin{lstlisting}[language=bash]
+dotnet publish -c Release -r win-x64 -p:PublishAot=false                             # JIT
+dotnet publish -c Release -r win-x64 -p:PublishAot=false -p:PublishReadyToRun=true   # R2R
+dotnet publish -c Release -r win-x64                                                 # AOT
+\end{lstlisting}
+\begin{itemize}\small
+  \item Each is a separate measured configuration: same input, same machine, same number of runs.
+  \item ReadyToRun still runs the JIT and Dynamic PGO for hot methods; Native AOT does not.
+  \item Record the size of each output and the trim warnings each build printed.
+\end{itemize}
+\src{\texttt{rules/14\_aot-profiling-capstone.md}, ``Code patterns''; lab README task 4.}
+\end{frame}
+
+\begin{frame}[fragile]{Code: \texttt{[GeneratedRegex]} and \texttt{[LibraryImport]}}
+\begin{lstlisting}
+using System.Runtime.InteropServices;
+using System.Text.RegularExpressions;
+
+static partial class Patterns
+{
+    [GeneratedRegex(@"^svc-(\d+)$")]          // regex compiled to C# at build time
+    public static partial Regex ServiceId();
+}
+
+static partial class Native
+{
+    [LibraryImport("kernel32.dll")]           // marshalling stub generated at build time
+    public static partial uint GetCurrentProcessorNumber();
+}
+\end{lstlisting}
+\begin{itemize}\small
+  \item Both move work from run time (Regex compilation, IL stub generation) to build time: AOT-compatible, and less startup work under the JIT too.
+  \item \textbf{Verify:} zero IL2xxx/IL3xxx warnings with \cs{IsAotCompatible}; same matches as \cs{new Regex(...)} on test strings.
+\end{itemize}
+\end{frame}
+
+% =================================================================== EMPIRICAL
+\begin{frame}{Empirical side: the tool chain, in the order you use it}
+\small
+\begin{tabular}{@{}L{0.05\textwidth}L{0.27\textwidth}L{0.6\textwidth}@{}}
+\toprule
+ & Tool & Question it answers \\
+\midrule
+1 & \cs{dotnet-counters} & live triage: CPU, \% time in GC, allocation rate, thread pool, exceptions \\
+2 & \cs{dotnet-trace} / PerfView & where CPU time (or blocked time) goes: flame graphs, GC and JIT stats \\
+3 & \cs{perf} (Linux), PMU counters & native and kernel frames; why a hot function is slow \\
+4 & BenchmarkDotNet & is variant B faster than A, by how much, with what allocation \\
+5 & external startup runner & time to first output, cold and warm, many runs \\
+\bottomrule
+\end{tabular}
+\medskip
+\begin{itemize}\small
+  \item Steps 1--3 are \emph{macro} (whole program), 4 is \emph{micro}, 5 measures startup only.
+  \item \cs{dotnet-counters} and \cs{dotnet-trace} were not installed on the machine that built this deck: the commands below are from MS Learn and the rule file, not runs.
+\end{itemize}
+\end{frame}
+
+\begin{frame}[fragile]{\texttt{dotnet-counters} and \texttt{dotnet-trace}}
+\begin{lstlisting}[language=bash]
+dotnet tool install -g dotnet-counters ; dotnet tool install -g dotnet-trace
+
+# 1. triage, live
+dotnet-counters monitor -n Lab14.LogAgg --counters System.Runtime
+
+# 2. CPU + blocked-time samples (EventPipe), open in speedscope or PerfView
+dotnet-trace collect --profile dotnet-sampled-thread-time --format Speedscope \
+    -- ./bin/Release/net10.0/Lab14.LogAgg input.log
+
+# GC-focused trace
+dotnet-trace collect -n Lab14.LogAgg --profile gc-verbose
+\end{lstlisting}
+\begin{itemize}\small
+  \item Profiles named in MS Learn: \cs{dotnet-common}, \cs{dotnet-sampled-thread-time}, \cs{gc-verbose}, \cs{gc-collect}.
+  \item \cs{dotnet-trace collect-linux} (.NET 10+, Linux kernel 6.4+) records through \cs{perf\_events}, including native frames.
+  \item Start the process under \cs{dotnet-trace} (\cs{-- <command>}) to include startup; attach (\cs{-n}/\cs{-p}) to skip it.
+\end{itemize}
+\src{MS Learn \emph{dotnet-trace}; \texttt{rules/14\_aot-profiling-capstone.md}.}
+\end{frame}
+
+\begin{frame}[fragile]{PerfView (Windows) and \texttt{perf} (Linux)}
+\begin{lstlisting}[language=bash]
+PerfView.exe collect                  # CPU stacks
+PerfView.exe /ThreadTime collect      # CPU + blocked time
+PerfView.exe /GCCollectOnly collect   # GC only, low overhead
+\end{lstlisting}
+\small Views: CPU Stacks, Thread Time Stacks, GCStats (pauses, generation counts), JITStats (methods jitted, JIT time --- startup!). Watson 2e ch.~8 explains the ETW events behind them.
+\begin{lstlisting}[language=bash]
+export DOTNET_PerfMapEnabled=1        # names for JIT-compiled frames
+perf record -F 999 -g ./app input.log
+perf script > out.perf                # feed to a flame-graph tool
+perf stat -e cycles,instructions,cache-misses,branch-misses ./app input.log
+\end{lstlisting}
+\small \cs{-F 999} avoids aliasing with 1 kHz periodic activity. Without the perf map, JIT code shows as anonymous addresses. Native AOT executables are ordinary native code with symbol files: native profilers resolve them without the perf map.
+\end{frame}
+
+\begin{frame}[fragile]{BenchmarkDotNet: comparing JIT configurations}
+\begin{lstlisting}
+var config = DefaultConfig.Instance
+    .AddJob(Job.Default.WithId("PGO on"))
+    .AddJob(Job.Default.WithId("PGO off")
+        .WithEnvironmentVariables(new EnvironmentVariable("DOTNET_TieredPGO", "0")));
+BenchmarkRunner.Run<ParseBench>(config);
+
+[MemoryDiagnoser, DisassemblyDiagnoser]
+public class ParseBench
+{
+    private readonly byte[] _line = "{\"status\":200,\"bytes\":512}"u8.ToArray();
+    [Benchmark] public int Parse() =>
+        TryReadStatusAndBytes(_line, out int s, out _) ? s : -1;
+}
+\end{lstlisting}
+\begin{itemize}\small
+  \item Same code, two runtime configurations: the difference is what Dynamic PGO buys on this method. \cs{DisassemblyDiagnoser} shows the code each job ran.
+  \item BenchmarkDotNet can also run a job with a Native AOT toolchain; the moniker names depend on its version --- check the docs of the version you install.
+\end{itemize}
+\end{frame}
+
+\begin{frame}{Measuring startup honestly}
+\begin{columns}[T]
+\begin{column}{0.5\textwidth}\small
+\textbf{Define the end point}
+\begin{itemize}
+  \item Time to first useful output (first line, first HTTP response), not ``process exited''.
+  \item Also record peak working set and binary size.
+\end{itemize}
+\textbf{Control the noise}
+\begin{itemize}
+  \item Many runs (e.g.\ 20); report median and spread (min, max or IQR).
+  \item Warm vs cold: after a reboot the binary comes from disk; after one run, from the page cache. Say which.
+\end{itemize}
+\end{column}
+\begin{column}{0.47\textwidth}
+\centering
+\begin{tikzpicture}[font=\scriptsize,x=0.85cm,y=0.5cm]
+  \draw[-{Stealth}] (0,0) -- (5.0,0) node[below] {time};
+  \foreach \y/\l/\a/\b/\c in {3/JIT/0.3/2.2/accent!40, 2/R2R/0.3/1.3/accent!25, 1/AOT/0.3/0.7/ok!40} {
+    \node[anchor=east] at (0,\y) {\l};
+    \draw[fill=gray!20] (0,\y-0.3) rectangle (\a,\y+0.3);
+    \draw[fill=\c] (\a,\y-0.3) rectangle (\b,\y+0.3);
+  }
+  \node[align=left,anchor=west] at (2.4,2.6) {load + compile\\before first output};
+  \node at (2.6,-0.7) {(shape only --- not data)};
+\end{tikzpicture}
+\end{column}
+\end{columns}
+\medskip
+\small\textbf{Tools:} an external runner that launches the process repeatedly (\cs{hyperfine --warmup 3 --runs 20 ...}, or a PowerShell loop, next slide) plus the process's own timestamp at first output.
+\end{frame}
+
+\begin{frame}[fragile]{Startup measurement code}
+\begin{lstlisting}
+// inside the program, at the first useful output
+var sinceStart = DateTime.Now - Process.GetCurrentProcess().StartTime;
+Console.Error.WriteLine($"main entered after {sinceStart.TotalMilliseconds:F1} ms; " +
+                        $"working set {Environment.WorkingSet / 1024 / 1024} MiB");
+\end{lstlisting}
+\begin{lstlisting}[language=bash]
+# outside, PowerShell: 20 warm runs, median
+$t = 1..20 | % { (Measure-Command { .\JsonSourceGen.exe | Out-Null }).TotalMilliseconds }
+$s = $t | Sort-Object; "median {0:F0} ms  min {1:F0}  max {2:F0}" -f $s[10], $s[0], $s[-1]
+\end{lstlisting}
+\begin{itemize}\small
+  \item The in-process number misses the time before the process existed; the external one includes shell overhead. Report both, consistently.
+  \item Discard the first run (or report it separately as ``first start''): it may include disk reads and an antivirus scan.
+\end{itemize}
+\src{in-process snippet: \texttt{rules/14\_aot-profiling-capstone.md}; PowerShell loop: illustrative.}
+\end{frame}
+
+\begin{frame}{Threats to validity in whole-program measurements}
+\begin{columns}[T]
+\begin{column}{0.48\textwidth}\small
+\textbf{Profiles}
+\begin{itemize}
+  \item Debug build; run too short (tier 0 and JIT dominate).
+  \item Missing symbols; inlined frames.
+  \item Profiler overhead changes timing-sensitive code.
+  \item CPU view used for a waiting program.
+\end{itemize}
+\end{column}
+\begin{column}{0.48\textwidth}\small
+\textbf{End-to-end and startup}
+\begin{itemize}
+  \item Cache state (page cache, CPU caches) not stated.
+  \item Turbo boost, power plan, background processes, antivirus.
+  \item Input not representative (1 MB input profiles startup, not the algorithm).
+  \item One run; no spread; no baseline in the same session.
+\end{itemize}
+\end{column}
+\end{columns}
+\keyidea{Every reported number carries: CPU model, OS, runtime version, deployment mode, input size, cache state, number of runs and spread.}
+\end{frame}
+
+% =================================================================== PITFALLS
+\begin{frame}{Pitfalls (1): method}
+\begin{itemize}\small
+  \item Optimizing from a micro-benchmark without a whole-program profile: the hot spot moved, or was never hot.
+  \item Changing several things at once: no change can be credited or blamed.
   \item Keeping a ``clever'' change that does not move the end-to-end number.
+  \item Not keeping the baseline runnable: later comparisons drift.
+  \item Reporting absolute times without the CPU model, input size and cache state.
 \end{itemize}
-\pitfall{The capstone grade is the method, not the speedup: a measured, explained 2$\times$ beats an unexplained 5$\times$.}
+\pitfall{The capstone grade is the method, not the speedup: a measured, explained $2\times$ beats an unexplained $5\times$.}
 \end{frame}
 
-% ---------------------------------------------------------------
-\begin{frame}{Lab brief (capstone)}
-\labbox{\small \textbf{Folder:} \cs{Labs/lab-14-aot-profiling-capstone/}
-
-\textbf{Task:} take a realistic tool (e.g.\ the JSON log aggregator over $\sim$1 GB). Apply profile $\to$ hypothesize $\to$ change $\to$ re-measure, using techniques from Classes 04--13. Publish it with the JIT and with Native AOT.
-
-\textbf{Targets:} $\geq 3\times$ end-to-end throughput vs.\ the naive version; Native AOT startup $\leq 1/3$ of JIT startup, with a lower working set.
-
-\textbf{Deliverable:} a written report: one section per change (hypothesis, evidence before, change, evidence after, kept or reverted), before/after flame graphs, final table with CPU model, OS, input size, cache state.}
-\end{frame}
-
-% ---------------------------------------------------------------
-\begin{frame}{Readings}
-\begin{itemize}\footnotesize
-  \reading{Bryant \& O'Hallaron, \emph{CS:APP} 3e, ch.~7 ``Linking''}{whole chapter}
-  \reading{Bryant \& O'Hallaron, \emph{CS:APP} 3e, \S5.14 ``Identifying and Eliminating Performance Bottlenecks''}{\S5.14}
-  \reading{Richter, \emph{CLR via C\#} 4e, ch.~1 ``The CLR's Execution Model''; ch.~2 (building, packaging, deploying)}{}
-  \reading{Watson, \emph{Writing High-Performance .NET Code} 2e, ch.~3 ``JIT Compilation''; ch.~8 ``ETW Events''}{}
-  \reading{MS Learn: ``Native AOT deployment''; ``dotnet-trace''; ``dotnet-counters''}{learn.microsoft.com}
-  \reading{Book of the Runtime: \cs{readytorun-overview.md}}{github.com}
-  \reading{Toub, \emph{Performance Improvements in .NET 10} and \emph{.NET 11}}{devblogs.microsoft.com}
-  \reading{Bakhvalov, \emph{Performance Analysis and Tuning on Modern CPUs} 2e, profiling chapters (free PDF; not in \cs{Livros/})}{chapter to confirm}
+\begin{frame}{Pitfalls (2): profiling}
+\begin{itemize}\small
+  \item Profiling a Debug build, or a run so short that tier-0 code and JIT time dominate the samples.
+  \item Reading a flame graph's x-axis as time.
+  \item Confusing exclusive and inclusive: optimizing the widest leaf when its caller's own work is larger.
+  \item Missing symbols: \cs{perf} without \cs{DOTNET\_PerfMapEnabled}, PerfView without symbol resolution.
+  \item Using a CPU profile for a program that mostly waits.
+  \item Treating a 0.1 pp change between two profiles as real (worked example 6).
 \end{itemize}
 \end{frame}
 
-% ---------------------------------------------------------------
-\begin{frame}{Self-check questions}
-\begin{enumerate}\small
-  \item What work happens at startup in a JIT-based .NET process that Native AOT moves to publish time?
-  \item Why can a long-running JIT service outperform the same code compiled with Native AOT?
-  \item Name two library features that break under Native AOT and their AOT-friendly replacements.
-  \item Why is a sampling profiler's overhead roughly independent of the number of function calls?
-  \item In a flame graph, what do the width and the horizontal order of frames mean?
-  \item Your service shows low CPU and high latency. Which view or counter do you open first, and why not a CPU flame graph?
-  \item Pick one row of the ``course in one table'' slide and describe the experiment that would confirm the diagnosis.
+\begin{frame}{Pitfalls (3): AOT and deployment}
+\begin{itemize}\small
+  \item Turning on Native AOT and expecting higher steady-state throughput: startup and memory improve; peak throughput may not (no Dynamic PGO).
+  \item Suppressing trim/AOT warnings instead of fixing them; reflection-based serialization losing members after trimming.
+  \item Comparing JIT and AOT on a 50 ms run and generalizing to a 10-hour service (or the reverse) --- compute $W^*$.
+  \item Forgetting that AOT needs the native toolchain (MSVC on Windows) on the build machine and one build per OS/CPU.
+  \item Measuring startup once, cold or warm unstated.
+\end{itemize}
+\end{frame}
+
+\begin{frame}{Misconceptions}
+\small
+\begin{tabular}{@{}L{0.42\textwidth}L{0.5\textwidth}@{}}
+\toprule
+Misconception & Correction \\
+\midrule
+``AOT code is always faster.'' & It starts faster; its steady state lacks PGO and can be slower. \\
+``JIT code is slow because it is compiled at run time.'' & Hot code is recompiled with profile data and can beat static code. \\
+``A $10\times$ faster function makes the program much faster.'' & Only in proportion to its share: Amdahl. \\
+``The profiler measures exactly.'' & It estimates, with variance ($\sqrt{n}$) and bias (skid, inlining). \\
+``Trimming only saves disk space.'' & It also cuts startup (less to map) and can break reflection. \\
+``Linking is a C thing.'' & .NET does it too: late (JIT) or at publish (AOT). \\
+\bottomrule
+\end{tabular}
+\end{frame}
+
+% =================================================================== IN-CLASS EXERCISES
+\begin{frame}{In-class exercise 1: is the GC worth it?}
+\small\textit{Origin: original exercise on Amdahl's law, built on the Amdahl slides.}
+\medskip
+\par A profile shows 30\,\% of the time in garbage collection.
+\begin{enumerate}
+  \item What is the overall speedup if pooling halves the GC time?
+  \item What is the most any GC change can give?
+  \item Why might the real gain from pooling be larger than this calculation?
 \end{enumerate}
 \end{frame}
 
-% ---------------------------------------------------------------
-\begin{frame}{Summary --- and the course in five lines}
-\begin{itemize}
-  \item JIT, ReadyToRun and Native AOT trade startup, peak speed, size and flexibility; measure for your process lifetime.
-  \item Sampling profilers estimate where CPU time goes; PMU counters say why; thread-time views cover waiting.
-  \item Method: profile $\to$ hypothesis $\to$ one change $\to$ re-measure; keep only what moves the end-to-end number.
-  \item Every technique in this course is a consequence of the hardware: pipelines, caches, pages, lanes, cores, devices.
-  \item Report ratios against a baseline, with the CPU model --- never a bare number.
+\begin{frame}{In-class exercise 1: answer}
+\begin{enumerate}\small
+  \item $S = 1/(0.7 + 0.3/2) = 1/0.85 = 1.176$.
+  \item $S_\infty = 1/0.7 = 1.43$.
+  \item Allocation also costs outside the GC frames: touching fresh memory (cache misses, page faults --- Class 08) is charged to the allocating code, not to ``GC''. Removing allocations can therefore speed up frames that the GC share does not include.
+\end{enumerate}
+\keyidea{Amdahl's $\alpha$ is only as good as the attribution of time in the profile.}
+\end{frame}
+
+\begin{frame}{In-class exercise 2: undefined reference}
+\small\textit{Origin: original exercise on library order, built on worked example 3 (CS:APP \S7.6.3).}
+\medskip
+\par \cs{p.o} calls a function defined in \cs{libx.a}, and nothing else depends on anything.
+\begin{enumerate}
+  \item What happens with \cs{gcc libx.a p.o}?
+  \item Why does \cs{gcc p.o libx.a} work?
+  \item Does the order of \cs{PackageReference}s in a \cs{.csproj} matter in the same way? Why?
+\end{enumerate}
+\end{frame}
+
+\begin{frame}{In-class exercise 2: answer}
+\begin{enumerate}\small
+  \item Link error, ``undefined reference'': when \cs{libx.a} is scanned, $U$ is empty, so no member is extracted and the archive is discarded; \cs{p.o} then adds the reference to $U$, and nothing later resolves it.
+  \item \cs{p.o} first puts the symbol into $U$; scanning \cs{libx.a} then extracts the member that defines it.
+  \item No: .NET references bind by assembly name and metadata token, not by a left-to-right scan; the order of references does not decide resolution. (Native AOT's final native link is ordered, but the SDK builds that command line for you.)
+\end{enumerate}
+\end{frame}
+
+\begin{frame}{In-class exercise 3: how sure is that 10\,\%?}
+\small\textit{Origin: original exercise on sampling statistics, built on the binomial proposition.}
+\medskip
+\par A single-threaded program is profiled for 4 s at 1 kHz. Function $g$ shows 10\,\% of the samples.
+\begin{enumerate}
+  \item How many samples, and what is the 95\,\% interval for $g$'s share?
+  \item After a change, a second 4 s profile shows $g$ at 9\,\%. Conclusion?
+  \item How would you settle the question?
+\end{enumerate}
+\end{frame}
+
+\begin{frame}{In-class exercise 3: answer}
+\begin{enumerate}\small
+  \item $n = 4000$; $\mathrm{SE} = \sqrt{0.1 \cdot 0.9/4000} = 0.00474$; interval $10\,\% \pm 0.93$ pp.
+  \item 9\,\% lies inside $10 \pm 0.93$ (and the second profile has its own $\pm 0.9$ pp): no evidence of a change.
+  \item Benchmark $g$ in isolation (BenchmarkDotNet, confidence intervals), then confirm end to end with repeated runs; or profile much longer --- $n$ must grow fourfold to halve the interval.
+\end{enumerate}
+\end{frame}
+
+\begin{frame}{In-class exercise 4: is AOT worth it here?}
+\small\textit{Origin: original exercise on deployment choice, built on worked example 7.}
+\medskip
+\par An internal tool runs 200 times a day; each run saves about 200 ms with Native AOT (startup difference as observed in worked example 8). It uses a plug-in system that loads assemblies at run time.
+\begin{enumerate}
+  \item How much time per day does AOT save?
+  \item What does it cost?
+  \item What would you do?
+\end{enumerate}
+\end{frame}
+
+\begin{frame}{In-class exercise 4: answer}
+\begin{enumerate}\small
+  \item $200 \times 0.2$ s $= 40$ s per day.
+  \item Run-time assembly loading is not available under Native AOT: the plug-in system must be redesigned (compile plug-ins in, or source-generate the registry); plus a native toolchain in the build and one build per OS/CPU.
+  \item Probably keep the JIT, or try ReadyToRun (keeps plug-ins, cuts JIT time) and measure. 40 s/day rarely pays for a redesign --- unless the startup latency blocks a human or a pipeline on every run.
+\end{enumerate}
+\keyidea{A deployment choice is a cost--benefit calculation with measured numbers on both sides.}
+\end{frame}
+
+% =================================================================== CLOSING
+\begin{frame}{Lab brief (capstone)}
+\labbox{\small \textbf{Folder:} \cs{Labs/lab-14-aot-profiling-capstone/} (new project \cs{Lab14.LogAgg}).
+
+\textbf{Task:} a JSON Lines log aggregator over a seeded $\sim$1 GB input. Measure the naive version three times; profile; iterate one hypothesis at a time with techniques from Classes 04--13. Publish JIT, ReadyToRun and Native AOT; measure startup on a tiny input and peak working set, 10 runs each; fix every IL2xxx/IL3xxx warning.
+
+\textbf{Targets:} $\geq 3\times$ end-to-end throughput vs.\ the naive version; Native AOT startup $\leq 1/3$ of JIT startup, with a lower peak working set.
+
+\textbf{Deliverable:} \cs{REPORT.md}: change log (hypothesis, change, measured effect, kept or reverted), flame graphs before/after, the JIT/R2R/AOT table with CPU, OS, input size and cache state.}
+\end{frame}
+
+\begin{frame}{Readings}
+\begin{itemize}\footnotesize
+  \reading{Bryant \& O'Hallaron, \emph{CS:APP} 3e, ch.~7 ``Linking''}{main}
+  \reading{Bryant \& O'Hallaron, \emph{CS:APP} 3e, \S5.14 ``Identifying and Eliminating Performance Bottlenecks''; \S1.9.1 ``Amdahl's Law''}{main}
+  \reading{Watson, \emph{Writing High-Performance .NET Code} 2e, ch.~3 ``JIT Compilation''; ch.~8 ``ETW Events''}{main}
+  \reading{Richter, \emph{CLR via C\#} 4e, ch.~1 ``The CLR's Execution Model''; ch.~2 ``Building, Packaging, Deploying, and Administering Applications and Types''}{}
+  \reading{MS Learn: \emph{Native AOT deployment}; \emph{dotnet-trace}; PerfView (GitHub)}{online}
+  \reading{Book of the Runtime: \cs{readytorun-overview.md}}{online}
+  \reading{Toub, \emph{Performance Improvements in .NET 10} and \emph{in .NET 11}}{online}
+  \reading{Bakhvalov, \emph{Performance Analysis and Tuning on Modern CPUs} 2e, ch.~4--7 (\S6.1 Top-down analysis) and 11}{profiling}
 \end{itemize}
+\end{frame}
+
+\begin{frame}{Self-check questions}
+\begin{enumerate}\small
+  \item Map static linking, dynamic linking with lazy binding, and relocation onto Native AOT, the JIT's method stubs, and ReadyToRun fix-ups.
+  \item Which terms of the startup decomposition does each deployment mode remove?
+  \item Why can a Native AOT build start faster but run its hot loop slower than the JIT build?
+  \item What does Dynamic PGO record at tier 0, and which tier-1 optimizations depend on it?
+  \item 40\,\% of samples are in JSON parsing. Best end-to-end speedup from infinitely fast parsing?
+  \item Inclusive vs exclusive time: how does each appear in a flame graph?
+  \item List three things that break under trimming/AOT and the fix for each.
+  \item A change gave $3\times$ in a micro-benchmark but 5\,\% end to end. Two explanations, and the measurement that separates them.
+\end{enumerate}
+\end{frame}
+
+\begin{frame}{Summary --- and the course in five lines}
+\begin{itemize}\small
+  \item Linking resolves symbols and relocates code; .NET does it late (JIT stubs), partly early (ReadyToRun) or entirely at publish (Native AOT).
+  \item Startup $=$ OS + runtime + loading + JIT + your initialization; choose the mode by the break-even $W^* = (s_J - s_A)/\delta$, measured.
+  \item Amdahl bounds every optimization by its share; sampling profilers estimate shares with $\sqrt{n}$ precision and some bias.
+  \item Method: profile $\to$ hypothesis $\to$ one change $\to$ re-measure; keep only what moves the end-to-end number.
+  \item Every technique in this course follows from the hardware: pipelines, caches, pages, lanes, cores, devices --- report ratios against a baseline, with the machine.
+\end{itemize}
+\end{frame}
+
+\begin{frame}{After this class}
+\begin{columns}[T]
+\begin{column}{0.55\textwidth}\small
+\begin{itemize}
+  \item No next class: the capstone lab is the final step. Start with the naive version and its profile, before any optimization.
+  \item Revisit the class whose row of ``the course in one table'' matches each hotspot you find.
+  \item Practise on list L14 (Q1--Q11) and the course's final exam list.
+\end{itemize}
+\end{column}
+\begin{column}{0.42\textwidth}
 \keyidea{The capstone report is your proof that you can do this on code you did not write.}
+\end{column}
+\end{columns}
 \end{frame}
 
 \end{document}

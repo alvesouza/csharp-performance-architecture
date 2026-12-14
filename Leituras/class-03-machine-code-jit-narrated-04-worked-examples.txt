@@ -1,0 +1,261 @@
+Class 03, Machine Code, Calling Conventions and the JIT. Part 4 of 6: the six worked examples.
+
+Part nine. Worked examples.
+
+This part covers twelve frames: six worked examples, each with a problem frame and a solution frame. Examples one to four come from chapter 3 of CS APP, the book by Bryant and O'Hallaron. Examples five and six are original exercises from the course list L03. For each one, the narration reads the problem, gives you a pause cue, and then walks the steps and the answer.
+
+Worked example one. CS APP practice problem 3.1: operand forms. The problem.
+
+The source is CS APP, third edition, section 3.4.1, practice problem 3.1, printed page 218. The book gives the solution at the end of the chapter, on page 361. It is also list L03, question 1.
+
+The statement, in the book's wording: assume the following values are stored at the indicated memory addresses and registers.
+
+The memory contents, address and value. At address hex 100, the value hex FF. At address hex 104, the value hex AB. At address hex 108, the value hex 13. At address hex 10C, the value hex 11.
+
+The registers. rax holds hex 100. rcx holds hex 1. rdx holds hex 3.
+
+Fill in the values for the following nine operands, given here in the book's AT and T syntax, said in words.
+
+One, the register rax.
+
+Two, the bare number hex 104, which in AT and T is a memory reference to that absolute address.
+
+Three, the immediate hex 108, written with a dollar sign in AT and T.
+
+Four, memory at the address in rax, with no displacement.
+
+Five, memory at displacement 4 plus the address in rax.
+
+Six, memory at displacement 9, with base rax and index rdx.
+
+Seven, memory at displacement 260, decimal, with base rcx and index rdx.
+
+Eight, memory at displacement hex FC, with no base, index rcx, and scale 4.
+
+Nine, memory with base rax, index rdx, and scale 4.
+
+The method: classify each operand as immediate, register or memory; compute the effective address with Imm plus R of r b plus R of r i times s; then read memory.
+
+Pause here and work out the nine values before you go on.
+
+Steps, answer and interpretation. Operand by operand: its kind, its address computation, and its value.
+
+One. rax is a register. Its value is hex 100.
+
+Two. hex 104 is an absolute memory reference. The address is hex 104, and the value stored there is hex AB.
+
+Three. The dollar-sign hex 108 is an immediate. Its value is hex 108 itself.
+
+Four. Memory at rax. The address is hex 100, and the value is hex FF.
+
+Five. Memory at 4 plus rax. The address is 4 plus hex 100, which is hex 104, and the value is hex AB.
+
+Six. Memory at 9 plus rax plus rdx. The address is 9 plus hex 100 plus 3, which is hex 10C, and the value is hex 11.
+
+Seven. Memory at 260 plus rcx plus rdx. The address is 260 plus 1 plus 3, which is 264, which is hex 108, and the value is hex 13.
+
+Eight. Memory at hex FC plus rcx times 4. The address is hex FC plus 4 times 1, which is hex 100, and the value is hex FF.
+
+Nine. Memory at rax plus rdx times 4. The address is hex 100 plus 4 times 3, which is hex 10C, and the value is hex 11.
+
+The answer is as in the book, checked by the course's checker script for list L03.
+
+The interpretation: the last form is a of i for an int array. The JIT adds the 16-byte array header as the displacement, so the book's form "base rax, index rdx, scale 4" becomes, in the JIT's Intel syntax, rcx plus 4 times rdx plus hex 10.
+
+An extra drill in the style of practice problem 3.1, an illustration, not from the book, with the same memory and registers. The operand with displacement 2, base rax, index rdx and scale 2 has address 2 plus hex 100 plus 6, which is hex 108, so its value is hex 13. Asking what an operand "is" before asking what it "holds" prevents the two classic slips: reading the immediate hex 108 as a memory reference, and reading the bare hex 104 as a constant. In AT and T the dollar sign is the only difference between them, which is why the deck's method starts by classifying.
+
+Worked example two. CS APP practice problem 3.5: from assembly back to C. The problem.
+
+The source is CS APP, third edition, section 3.4.3, practice problem 3.5, printed page 225, with the solution at the end of the chapter, page 363. It is also list L03, question 2.
+
+The statement, in the book's wording: a function with prototype void decode1, taking three pointers to long, xp, yp and zp, is compiled into assembly code. Parameters xp, yp and zp are stored in registers rdi, rsi and rdx, respectively. Write C code for decode1 that will have an effect equivalent to the assembly code shown.
+
+The assembly, described as its order of operations. Six moves of 8 bytes each, then a return. Move one: load the long that rdi points at into r8. Move two: load the long that rsi points at into rcx. Move three: load the long that rdx points at into rax. Move four: store r8 to where rsi points. Move five: store rcx to where rdx points. Move six: store rax to where rdi points. Then return.
+
+The method: name each loaded value, then read the stores. Remember that AT and T puts the source first.
+
+Pause here and write the C function before you go on.
+
+Steps, answer and interpretation.
+
+Step one. Moves one to three load x, the value at xp, into r8; y, the value at yp, into rcx; and z, the value at zp, into rax.
+
+Step two. Moves four to six store x into the place yp points at, y into the place zp points at, and z into the place xp points at. That is a rotation.
+
+So the C function declares three longs, x equal to the value at xp, y equal to the value at yp, and z equal to the value at zp. Then it stores x through yp, y through zp, and z through xp.
+
+The answer is as in the book. The compiler gcc version 15.2 at optimisation level O2 on Windows emits the same three loads and three stores, using rcx, rdx and r8, the Windows argument registers. That comes from the course's check program for chapter 3, which belongs to list L03.
+
+The interpretation: all the loads come first because the pointers may alias. If yp equals zp, storing through yp before reading through zp would change the result. The compiler must assume the worst unless it can prove otherwise. It is the same reason the JIT keeps a ref accumulator in memory, which you will see in class 04, in combine3.
+
+An extra example on aliasing, with numbers, an illustration, not from the book. Call decode1 with yp and zp pointing at the same cell. Let the cell at xp hold 1, and the shared cell hold 2. In the book's order, all loads first, x is 1, y is 2, z is 2; then the shared cell receives x, 1, then y, 2, and the cell at xp receives z, 2. Final state: both cells hold 2. Now an order a careless compiler might choose, storing x through yp before loading y and z: the shared cell becomes 1 first, then y and z are both read as 1, and the final state is both cells holding 1. Different results, so the two orders are not equivalent once pointers may alias, and the compiler must keep the safe one.
+
+CS APP gives the same lesson in chapter 5, section 5.1, printed page 535, with two C functions. twiddle1 adds the value at yp into the value at xp, twice. twiddle2 adds twice the value at yp into the value at xp, once. They look equal, and twiddle2 needs fewer memory references. But if xp and yp are the same pointer, twiddle1 doubles the value twice, multiplying it by 4, while twiddle2 triples it. Starting from 5, that is 20 against 15. The compiler cannot turn twiddle1 into twiddle2. In C sharp, refs and spans that may overlap raise exactly the same question, and class 04's combine3 shows the JIT keeping a ref accumulator in memory for that reason.
+
+Worked example three. CS APP practice problems 3.6 and 3.37: lea and scaled indexing. The problem.
+
+The sources are CS APP, third edition, section 3.5.1, practice problem 3.6, printed pages 228 to 229, with the solution on pages 363 to 364; and section 3.8.2, practice problem 3.37, printed page 294, with the solution on page 377. They are list L03, questions 3 and 5.
+
+Practice problem 3.6, in the book's wording: suppose register rbx holds value p and register rdx holds value q. Fill in formulas for the value stored in register rax by each of six leaq instructions. Said in words, each leaq computes an address form into rax:
+
+One, displacement 9, base rdx.
+
+Two, base rdx, index rbx.
+
+Three, base rdx, index rbx, scale 3.
+
+Four, displacement 2, base rbx, index rbx, scale 7.
+
+Five, displacement hex E, no base, index rdx, scale 3.
+
+Six, displacement 6, base rbx, index rdx, scale 7.
+
+Practice problem 3.37, one row of the book's table: x P, the address of short integer array P, and long integer index i are in registers rdx and rcx. Give the type, a formula for the value, and an assembly-code implementation of the expression P of i times 6 minus 5, with the result in register ax.
+
+The method: apply Imm plus R of r b plus R of r i times s; then check every scale against the encoding rule, s in 1, 2, 4, 8.
+
+Pause here and write the six formulas and the row of 3.37 before you go on.
+
+Steps and the two book corrections.
+
+Step one. The formulas for practice problem 3.6, as in the book. Row one, 9 plus q. Row two, q plus p. Row three, q plus 3 p. Row four, 2 plus 8 p. Row five, 14 plus 3 q. Row six, 6 plus p plus 7 q.
+
+Step two, correction one. Rows three, five and six use scales 3 and 7, which no x86-64 encoding has. The GNU assembler rejects them. Observed, its error message reads: "Error: expecting scale factor of 1, 2, 4, or 8: got '3'". So read those rows as formula practice only. A compiler gets q plus 3 p legally in two instructions: an lea of rcx plus 2 times rcx into rax, then an add of rdx into rax. That is exactly the JIT's listing for the method Lea from part five.
+
+Step three. Practice problem 3.37: P of i times 6 minus 5 is a short, located at x P plus 2 times the quantity 6 i minus 5, which is x P plus 12 i minus 10.
+
+Step four, correction two. The book's solution writes a single movw with displacement minus 10, base rdx, index rcx and scale 12. Scale 12 does not exist. Rewrite 12 i minus 10 as minus 10 plus 4 times 3 i. Then the code takes two instructions: first a leaq that computes rcx plus 2 times rcx, which is 3 i, into rax; then a movw that loads the 2-byte value at displacement minus 10, base rdx, index rax, scale 4, into ax. gcc emits this two-instruction form, observed.
+
+The interpretation: the address unit does a lot, and lea is the JIT's multiply-by-3, by-5 and by-9, but only with legal scales. Everything else costs an extra instruction. Both corrections come from list L03, questions 3 and 5.
+
+The other rows of practice problem 3.37, from list L03, question 5, which reproduces the whole table. With x P in rdx and i in rcx, and shorts of 2 bytes. P of 1 is a short at x P plus 2, one move with displacement 2. P plus 3 plus i is a pointer to short, with value x P plus 6 plus 2 i, one lea with displacement 6, base rdx, index rcx, scale 2. P of 2 is a short at x P plus 4. The address of P of i plus 2 is a pointer with value x P plus 4 plus 2 i, again one lea. Only the row the deck shows needs two instructions, because only there does the index get multiplied by something other than the element size. The list also records what gcc 15.2 emitted under the Windows convention, with P in rcx and i in rdx: an lea forming 3 i, then a zero-extending 16-bit load with displacement minus 10 and scale 4. A numeric check, an illustration: with i equal to 2, 12 i minus 10 is 14, so the element read is P of 7, and 6 i minus 5 is indeed 7.
+
+Worked example four. CS APP practice problem 3.33: types from the calling convention. The problem.
+
+The source is CS APP, third edition, section 3.7.3, practice problem 3.33, printed pages 282 and 284, with the solution at the end of the chapter, pages 375 to 376. It is list L03, question 4.
+
+The statement, in the book's wording: a C function procprob has four arguments u, a, v and b. Each is either a signed number or a pointer to a signed number, where the numbers have different sizes. The function has the following body. First, the value pointed to by u is increased by a. Second, the value pointed to by v is increased by b. Third, the function returns the size of a plus the size of b, using sizeof.
+
+It compiles to the following x86-64 code, five lines, described in order. Line 1 is the label procprob. Line 2, a movslq sign-extends the 4-byte value edi into the 8-byte rdi. Line 3, an addq adds rdi into the 8 bytes that rdx points at. Line 4, an addb adds sil, the low byte of rsi, into the byte that rcx points at. Line 5, a movl puts the constant 6 into eax. Line 6, return.
+
+Determine a valid ordering and types of the four parameters. There are two correct answers.
+
+The deck adds two reminders. Under System V the arguments arrive in rdi, rsi, rdx, rcx, and so on. And movslq sign-extends 4 bytes to 8.
+
+Pause here and determine the parameter order and types before you go on.
+
+Steps, answer and interpretation.
+
+Step one, line 3. Argument 1, in edi, is a 4-byte signed value, sign-extended, and it is added to the 8 bytes at argument 3, in rdx. So an int is added through a pointer to long.
+
+Step two, line 4. The low byte of argument 2, sil, is added to the byte at argument 4, rcx. So the target is a pointer to char.
+
+Step three, line 5. 6 equals 4 plus the size of the second number, so the second number is 2 bytes: a short.
+
+Step four. The two statements are independent, so either one may be line 3.
+
+The answer, as in the book: procprob returns int and takes, in order, int a, short b, pointer to long u, pointer to char v. Or, the other valid answer: int b, short a, pointer to long v, pointer to char u.
+
+The interpretation: registers carry position, sub-register names carry size, and the sign-extending and zero-extending moves carry signedness. Under Windows x64, the same four arguments would arrive in rcx, rdx, r8 and r9.
+
+The same detective work on a C sharp signature, an illustration, not from the book. A static C sharp method receives, on Windows x64, a value in ecx that the listing extends with a sign-extending move to 64 bits, a pointer-sized value in rdx through which it stores 8 bytes, a byte in r8b, and a value in r9 through which it stores 1 byte. The registers give the positions, one to four. The 32-bit view plus a sign extension says the first is an int. The 8-byte store through rdx says the second is a reference or pointer to a long. The byte register says the third is one byte wide; whether it is signed you learn only from how it is extended. The fourth is a pointer to a byte. That is practice problem 3.33's method, transplanted: registers carry position, views carry size, and extending moves carry signedness.
+
+Worked example five. List L03, question 8: which calls are devirtualised? The problem.
+
+The source is list L03, question 8, an original exercise on devirtualisation.
+
+The setting: IShape is an interface; Circle implements IShape and is not sealed; SealedCircle implements IShape and is sealed; SCircle is a struct implementing IShape. Classify each call site as direct, meaning inlinable; guarded; or indirect, assuming Tier1 with Dynamic PGO.
+
+Case a. In one method, a variable of type IShape is assigned a new Circle with R equal to 1, and the method returns its Area.
+
+Case b. A method M takes a SealedCircle c and returns c dot Area.
+
+Case c. A method M takes a Circle c and returns c dot Area, where Circle's Area is virtual and the program also has a class BigCircle derived from Circle.
+
+Case d. SumAreas instantiated over SCircle, taking an array of SCircle, with the constraint that T is a struct implementing IShape.
+
+Case e. SumAreas over an IShape array, where the profile shows 90 per cent Circle and 10 per cent Square.
+
+Case f. The same, with 20 shape types in equal shares.
+
+The method: for each site, ask first, is the exact type provable from the static type or from a new? And second, if not, does one type dominate the profile?
+
+Pause here and classify the six call sites before you go on.
+
+Answer and interpretation, case by case: is there a static proof, what does the profile say, and the result.
+
+Case a. Static proof, yes: the new Circle is right here. No profile needed. Direct.
+
+Case b. Static proof, yes: the class is sealed. Direct.
+
+Case c. Static proof, no: the object may be a BigCircle. The profile decides: if one type dominates, guarded; otherwise indirect.
+
+Case d. Static proof, yes: a value-type instantiation. Direct; the listing has no call at all.
+
+Case e. Static proof, no. The profile shows 90 per cent Circle. Guarded: a compare of the object's MethodTable pointer with Circle's.
+
+Case f. Static proof, no. The profile is flat. Mostly indirect.
+
+The interpretation: devirtualisation pays because it enables inlining. Once inlined, Math dot PI times R times R joins the caller's loop: pi is hoisted, R is one load, the sum stays in a register, and no registers need saving around a call. The measured value of that is in part ten.
+
+The rules file asks a related self-check question: what does guarded devirtualisation emit when the profile shows 90 per cent Circle and 10 per cent Square? Case e is the answer.
+
+Two variations on worked example five, with their reasoning. Variation one: in case c, seal the method Area in Circle, without sealing the class. Then the call through static type Circle has one target, and it becomes direct with no guard, even though BigCircle still exists, because BigCircle cannot override a sealed method. Variation two: in case a, move the new Circle into a separate factory method that returns IShape. If the factory is inlined, the exact type is still visible and the call stays direct; if it is not inlined, the caller sees only IShape, and the site falls to the profile, guarded or indirect. The classification depends on what the call site can see, not on what the program contains.
+
+Worked example six. List L03, question 9: where does the bounds check survive? The problem.
+
+The source is list L03, question 9, an original exercise on bounds-check elimination.
+
+Predict, for each of four methods, whether the Tier1 loop body contains a bounds check, meaning a compare and a jae to the helper CORINFO HELP RNGCHKFAIL.
+
+Method one, SumLen: loop i from zero while i is less than a dot Length, adding a of i.
+
+Method two, SumN: takes an array a and an int n, loops i from zero while i is less than n, adding a of i.
+
+Method three, SumPairs: loops i from zero while i is less than a dot Length minus 1, adding a of i plus a of i plus 1.
+
+Method four, SumSlice: takes a and n, makes a ReadOnlySpan of int from a, starting at 0 with length n, by AsSpan; then loops i from zero while i is less than the span's Length, adding the span's element i.
+
+The method: a check can go when the JIT proves that i is at least zero and less than the length, from facts about the same array or span. Otherwise, look for a one-time guard, which is called loop cloning.
+
+Pause here and predict, for each of the four methods, whether the check survives, before you go on.
+
+SumN: the JIT clones the loop.
+
+The listing is SumN compiled with FullOpts, which means DOTNET TieredCompilation set to 0, on dot NET 10.0.1. An excerpt, in order of operations.
+
+The guard, executed once. Test rcx against itself: is the array null? If so, jump to the slow copy. Compare the array's length, at offset 8, with edx, which is n. If the length is less than n, jump to the slow copy.
+
+The fast copy. Add 16 to rcx, so it points at element 0. Then the loop: add the element into eax, add 4 to rcx, decrement edx, and jump back if not zero. No bounds check.
+
+The slow copy. Compare the index in r8d with the array length. If above or equal, unsigned, jump to the failure: the check is present. Otherwise, copy the index into r10d, and add the element at rcx plus 4 times r10 plus hex 10 into eax.
+
+The answer, all observed on dot NET 10.
+
+SumLen: no check. It is the four-instruction loop from part five.
+
+SumN: loop cloning. One guard, the array is not null and its length is at least n, selects a check-free copy. The slow copy keeps the check, so that the exception is thrown at the right iteration.
+
+SumPairs: no check. i less than length minus 1 implies i plus 1 less than length.
+
+SumSlice: one check, at AsSpan, and none in the loop.
+
+The interpretation: predict, then read the listing of your runtime. Dot NET 10 proves more than older rules of thumb say.
+
+Variations on worked example six, as predictions to test rather than observations. If SumPairs's loop ran while i is less than a dot Length and read a of i plus 1, the last iteration would read one past the end. The check on a of i plus 1 cannot be removed, and it fires, throwing on the last iteration, exactly as the guarantee of part one requires. If SumN were called with n larger than the array's Length, the one-time guard of the cloned loop fails, the slow copy runs, and its check throws at iteration Length, the same iteration at which the original code would have thrown. That is why loop cloning keeps the slow copy: the exception must be observed at the same point, with the same partial sum, as without the optimisation.
+
+Checklist for part nine. You should be able to compute the effective address and value for any operand form in the style of practice problem 3.1. You should be able to turn six moves back into a C rotation and explain why aliasing forces all loads before the stores. You should be able to write formulas for lea forms, and spot an illegal scale of 3, 7 or 12 and rewrite it legally. You should be able to infer parameter order, size and signedness from argument registers, sub-register names and extending moves. You should be able to classify a call site as direct, guarded or indirect. And you should be able to predict, for SumLen, SumN, SumPairs and SumSlice, whether the bounds check survives, and describe loop cloning.
+
+Think-aloud checks for part nine.
+
+Question one. Using the practice problem 3.1 memory, what is the value of the operand with displacement hex FC, base rcx, index rcx and scale 4? Watch the base.
+
+Pause here and answer before you go on.
+
+The address is hex FC plus 1 plus 4 times 1, which is hex 101. None of the four given addresses is hex 101, so the table does not give its value: the question is a trap for anyone who drops the base. With no base, as in the book's eighth operand, the address is hex 100 and the value hex FF.
+
+Question two. Why is the scale-12 operand in the book's solution to problem 3.37 not just a typo you can ignore when reading compiler output?
+
+Pause here and answer before you go on.
+
+Because the restriction to 1, 2, 4 and 8 is what forces the extra lea that real compilers emit. If you expect one instruction and see two, the encoding rule is the explanation. Ignoring it would make you misread correct compiler output as a missed optimisation.

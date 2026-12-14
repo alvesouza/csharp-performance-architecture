@@ -1,0 +1,549 @@
+Class 02, Data Representation and Bit-Level Tricks. Part 4 of 6: bit hacks, BitOperations and the worked examples.
+
+Part seven. Bit hacks and BitOperations.
+
+This part covers nine frames: Proposition 11, three identities on the lowest set bit, and their hardware form, blsr; the SWAR popcount, steps one to four; SWAR against the naive loop in real code; the BitOperations class; the branch-free absolute value; the conditional move the JIT already emits; and endianness through BinaryPrimitives.
+
+Proposition 11: three identities on the lowest set bit.
+
+The claim. For x not zero, with its lowest set bit at position j, three things hold.
+
+Part a: x AND x minus one clears bit j.
+
+Part b: x AND minus x equals 2 to the j: it isolates the lowest set bit.
+
+Part c: a positive x is a power of two if and only if x AND x minus one is zero.
+
+The proof, in four steps.
+
+Step one. Write x as a block of high bits u, then a one at position j, then j zeros. Then x minus one is the same block u, then a zero at position j, then j ones. The borrow flips exactly bits zero through j.
+
+Step two, part a. The AND keeps u and zeros bits zero through j.
+
+Step three, part b. Minus x equals NOT x plus one. NOT x is the complement of u, then a zero, then j ones. Adding one ripples through the j ones and gives the complement of u, then a one at position j, then j zeros. AND with x: the complement of u against u gives zeros, and only bit j survives.
+
+Step four, part c. x AND x minus one is u, followed by zeros. It is zero if and only if u is zero, that is, if and only if bit j is the only set bit. End of proof.
+
+Kernighan's popcount repeats part a until x is zero: one iteration per set bit.
+
+The sources: the Bit hacks paragraph of the rules file, and MIT 6.172 lecture 3.
+
+Proposition 11 in hardware: blsr.
+
+Two real Tier-1 listings, from the i7-9750H under dot NET 10.
+
+PopKernighan, taking a ulong. In order: zero the counter with an exclusive-or; test the argument; if it is zero, jump to the return. Otherwise the loop: blsr, reset lowest set bit, on the argument; increment the counter; test the argument; jump back if it is not zero. Then return.
+
+IsPow2, taking an int. In order: blsr of the argument into the result register; if the result is zero, jump to the second block; otherwise zero the result and return false. In the second block: test the argument; set the result byte if greater than zero, setg; zero-extend it; jump to the return.
+
+Two readings. The BMI1 instruction blsr, reset lowest set bit, is x AND x minus one. The JIT recognised the pattern in both methods.
+
+And Kernighan's loop exit depends on the data. On random words the branch predictor has to guess the count. Class 05 measures that.
+
+An extra example and the discussion of Proposition 11.
+
+An illustration, not from the book: x equal to 40. In binary, 40 is one, zero, one, zero, zero, zero: the lowest set bit is at position 3, so j is 3, and above it the block u is one, zero. x minus one is 39, one, zero, zero, one, one, one: the borrow has flipped bits zero through 3, exactly as step one says. x AND x minus one is one, zero, zero, zero, zero, zero, which is 32: bit 3 is cleared. x AND minus x is 8, which is 2 to the 3: the lowest set bit isolated. And 40 is not a power of two, because x AND x minus one is 32, not zero. Apply part a once more to 32: 32 AND 31 is zero, so 32 is a power of two.
+
+Why the proposition needs x not zero. For x equal to zero there is no lowest set bit, and x minus one is all ones, so x AND x minus one is zero. Part c would then call zero a power of two. That is why part c says x greater than zero.
+
+And why greater than zero, not just nonzero, a counterexample worth hearing. Take int dot MinValue, the pattern with only bit 31 set. int dot MinValue minus one wraps to int dot MaxValue, all ones below bit 31, and the AND of the two is zero. Without the sign condition, IsPow2 would report int dot MinValue, a negative number, as a power of two. Look back at the IsPow2 listing: after blsr finds zero, the code tests the argument and sets the result only if it is greater than zero, setg. That second test is this counterexample, compiled.
+
+The intuition for all three identities: subtracting one is the only arithmetic operation that changes exactly the bits from the lowest set bit downward, and leaves everything above alone. AND against the original then reads off what changed.
+
+Where this returns: class 12's single-producer ring buffer rejects a capacity that is not a power of two with BitOperations dot IsPow2, then finds a slot as the sequence number AND the capacity minus one. And class 10 turns a vector comparison into a bit mask and reads it with PopCount and TrailingZeroCount, the same family of operations.
+
+SWAR popcount, step one: counts in 2-bit fields.
+
+The claim. For a 2-bit field with bits b 1 and b 0, whose value is 2 b 1 plus b 0, subtracting b 1 gives b 1 plus b 0, which is the number of set bits in the field.
+
+The argument, in three steps.
+
+Step one. 2 b 1 plus b 0, minus b 1, equals b 1 plus b 0, which is zero, one or two. It fits in 2 bits, and the subtraction never borrows from the next field.
+
+Step two. x shifted right by one, ANDed with the mask of alternating bits hex 5 5 5 5 repeated across the word, places each field's b 1 in that same field's low bit. The mask is zero, one per field, so nothing leaks across fields.
+
+Step three. So x minus that masked shift, with the 64-bit mask of sixteen hex 5 digits, turns all 32 fields into their bit counts at once.
+
+Steps two and three add neighbouring fields, with masks so that each sum stays inside its field.
+
+Step two: x AND the mask of repeated hex 3 digits, plus x shifted right by 2 AND the same mask. This gives 4-bit fields, each at most 4.
+
+Step three: x plus x shifted right by 4, then AND the mask of repeated hex 0 F. This gives 8-bit fields, each at most 8. Masking once after the add is safe, because 8 is less than 16: the sum cannot spill out of the 4-bit half before the mask.
+
+This is SIMD within a register, SWAR: 32, then 16, then 8 additions per instruction.
+
+An extra trace of SWAR steps one to three. An illustration, not from the book; the deck traces hex D 6 and hex F F, and this is a third byte, hex B 4, computed in the build script.
+
+Hex B 4 is one, zero, one, one, zero, one, zero, zero. Split into 2-bit fields: one, zero; one, one; zero, one; zero, zero. Their bit counts are 1, 2, 1 and 0, and the total is 4.
+
+Step one. Shift right by one: zero, one, zero, one, one, zero, one, zero. AND with hex 5 5, zero, one, zero, one, zero, one, zero, one: the result is zero, one, zero, one, zero, zero, zero, zero. These are the high bits of the fields, moved into each field's low position. Subtract from the original: one, zero, one, one, zero, one, zero, zero, minus zero, one, zero, one, zero, zero, zero, zero, which is 180 minus 80, which is 100, the pattern zero, one, one, zero, zero, one, zero, zero. Read as 2-bit fields: zero, one; one, zero; zero, one; zero, zero. That is 1, 2, 1, 0. Correct counts, each in its own field.
+
+Step two. AND with hex 3 3 keeps the low field of each nibble: zero, zero, one, zero, zero, zero, zero, zero, which is the counts 2 and 0 in their places. Shift right by 2 and AND with hex 3 3 brings down the high field of each nibble: zero, zero, zero, one, zero, zero, zero, one, the counts 1 and 1. Add: zero, zero, one, one, zero, zero, zero, one. As 4-bit fields: 3 and 1. The high nibble, one, zero, one, one, held 1 plus 2, which is 3; the low nibble, zero, one, zero, zero, held 1 plus 0, which is 1.
+
+Step three. Add the value shifted right by 4: the low nibble becomes 1 plus 3, which is 4, and the high nibble keeps a 3 that the mask hex 0 F then clears. The result is 4. It matches the direct count.
+
+Why step one may subtract while the other steps must add. In a 2-bit field, the value is 2 b 1 plus b 0 and the count is b 1 plus b 0, so the count is the value minus b 1, and the subtraction never needs a borrow from the field above, because the value is never smaller than b 1. For wider fields there is no such one-term identity, so later steps add pairs of neighbours instead.
+
+SWAR popcount, step four: the multiply adds the bytes.
+
+The frame draws four levels. 32 fields of 2 bits. Then 16 fields of 4 bits. Then 8 bytes, each a count from zero to 8. Then a multiply by hex 0 1 0 1 and so on, a 1 in every byte, which puts the sum of all 8 bytes in the top byte, extracted by a shift right by 56.
+
+Why. x times the sum, for i from zero to 7, of 2 to the 8 i, equals the sum over i of x times 2 to the 8 i: one copy of x shifted up by each whole byte. Byte 7 of the product is c 0 plus c 1 and so on up to c 7, the sum of all the byte counts. There could in principle be carries from lower bytes, but they cannot occur, because every partial sum is at most 64, which is below 256.
+
+The shift right by 56 extracts byte 7. It is the same principle as SIMD, class 10, inside one 64-bit register.
+
+An extra example of the multiply that adds bytes. An illustration, not from the book, on 16 bits so that it can be heard.
+
+Suppose step three has left a 16-bit word whose two bytes hold the counts 3 and 1: the word is hex 0 3 0 1. Multiply by hex 0 1 0 1, a one in each byte. That is the word plus the word shifted left by 8: hex 0 3 0 1 plus hex 0 3 0 1 0 0. Keep 16 bits: the low byte is still 0 1, and the high byte is 0 3 plus 0 1, which is 0 4. So the product, modulo 2 to the 16, is hex 0 4 0 1, and shifting right by 8 gives 4, the total count. The 64-bit version does the same with eight bytes and a shift by 56.
+
+Why no carry can corrupt the top byte. Each byte count is at most 8 and their total is at most 64, below 256, so no byte position of the product ever overflows into the next. If the counts could exceed 255, as they could if this trick were used to sum arbitrary bytes, the top byte would be wrong. The preconditions of a bit hack are part of the hack.
+
+Real code: SWAR against the naive loop.
+
+Two real Tier-1 listings, from the i7-9750H under dot NET 10.
+
+PopSwar, 19 instructions. In order: copy the argument; shift the copy right by 1; load the constant of sixteen hex 5 digits; AND; subtract from the argument. Load the constant of sixteen hex 3 digits; AND it with the value; shift the value right by 2. Then, elided on the frame: an AND, an add, a shift right by 4, an add, and an AND with the repeated hex 0 F constant. Then load the constant hex 1 0 1 0 1 0 1 0 1 0 1 0 1 0 1, a 1 in every byte; multiply with imul; shift right by 56; return. No branch anywhere.
+
+PopNaive. In order: zero the counter; zero the index. Then the loop: shrx shifts the argument right by the index into a scratch register; AND it with 1; add it to the counter; increment the index; compare the index with 64; jump back if less. Then return.
+
+Naive: 64 iterations times 6 instructions, 384 instructions per word, every time. SWAR: 19 instructions, no branch. BitOperations dot PopCount: one instruction, on the next frame. The instruction counts predict the ranking; the benchmark measures it.
+
+System dot Numerics dot BitOperations: one instruction each.
+
+The frame has a table of API method, the x64 code on this machine, and the meaning. Walk it.
+
+PopCount becomes pop-count: the number of set bits.
+
+LeadingZeroCount becomes lzcnt: the zeros above the top 1.
+
+TrailingZeroCount becomes tzcnt: the zeros below the lowest 1.
+
+Log2 becomes an OR with 1, an lzcnt, and an exclusive-or with 31: the floor of log base 2 of x.
+
+RotateLeft becomes rol: a rotation.
+
+IsPow2 becomes blsr plus a test: is x a power of two.
+
+How Log2 works: it is 31 minus the leading-zero count of x OR 1. Since the leading-zero count of a nonzero 32-bit value is at most 31, subtracting it from 31 is the same as an exclusive-or with 31. And the OR with 1 makes Log2 of zero equal to zero.
+
+The real Tier-1 listings, from the i7-9750H under dot NET 10. Pop, on a ulong: zero the result register with an exclusive-or, then pop-count the argument into it. Lzc, on a uint: zero the result register, then lzcnt. Log2, on a uint: OR the argument with 1, zero the result register, lzcnt, exclusive-or with 31. Rol, on a uint and a count: move the count into the c l register, then rol.
+
+The exclusive-or that zeroes the result register before pop-count and lzcnt breaks a false dependency on the destination register that some Intel cores have.
+
+Without the CPU feature, the same C sharp runs a software fallback.
+
+The rules file adds that the JIT checks the features through Popcnt dot X64 dot IsSupported, Lzcnt and Bmi1, that BitOperations also has RotateRight and RoundUpToPowerOf2, and that generic math exposes the same operations through the interface IBinaryInteger, for example int dot PopCount and ulong dot LeadingZeroCount.
+
+An extra example and the discussion of BitOperations.
+
+An illustration, not from the book: Log2 of 1,000. 1,000 lies between 2 to the 9, 512, and 2 to the 10, 1,024, so its highest set bit is bit 9 and the floor of its base-2 logarithm is 9. The leading-zero count of the 32-bit value 1,000 is 32 minus 10, which is 22, because the value needs 10 bits. 31 minus 22 is 9. And 31 exclusive-or 22 is also 9: in binary, 31 is five ones and 22 is one, zero, one, one, zero, so the exclusive-or flips 22's bits within the low five, giving zero, one, zero, zero, one, which is 9. Exclusive-or with 31 equals subtraction from 31 for any value from zero to 31, because subtracting from all ones never borrows.
+
+Why the OR with 1 for zero. The leading-zero count of zero is 32, and 31 minus 32 would be minus 1, which is not a valid logarithm; OR with 1 turns zero into 1, whose Log2 is zero, and changes nothing for any other value, because setting bit zero cannot change the position of the highest set bit unless the value was zero. The deck's pitfall list names exactly this: a hand-written Log2 must handle x equal to zero.
+
+A what-if: run the same program on a processor without the population-count feature. The C sharp is unchanged, but BitOperations dot PopCount compiles to a software fallback, a SWAR sequence much like PopSwar. Your benchmark would then compare SWAR against SWAR. That is why the lab requires quoting the instruction from the disassembly.
+
+Branch-free absolute value.
+
+The C sharp method AbsNoBranch takes an int x. It computes m as x shifted right arithmetically by 31, then returns x exclusive-or m, minus m.
+
+The real Tier-1 listing, on the i7-9750H under dot NET 10: copy the argument; shift arithmetic right by 31, giving the mask; exclusive-or the argument with the mask; subtract the mask; move to the result register; return. Five instructions and a return, no branch.
+
+The derivation. m is zero for x at least zero, and minus one, all ones, for x negative.
+
+For x at least zero: x exclusive-or zero, minus zero, is x.
+
+For x negative: x exclusive-or minus one, minus minus one, is NOT x plus one, which is minus x.
+
+The domain. For x equal to int dot MinValue it returns int dot MinValue silently. That was observed, list L02, question 7. Math dot Abs throws there. Branch-free is not the same as correct.
+
+An extra example. An illustration, not from the book: x equal to minus 6. The mask m is minus 6 shifted right arithmetically by 31, which copies the sign bit into every position: all ones, minus 1. x exclusive-or minus 1 flips every bit, which is NOT x, and NOT minus 6 is 5. Then subtract m: 5 minus minus 1 is 6. For x equal to 6, m is zero, and 6 exclusive-or zero, minus zero, is 6.
+
+The JIT already emits cmov.
+
+Two real Tier-1 listings, from the i7-9750H under dot NET 10.
+
+Min, which calls Math dot Min on x and y: compare x with y; move y into the result; conditional move of x into the result if less or equal, cmovle; return.
+
+Select, which returns a if the bool c is true and b otherwise: test c; move b into the result; conditional move of a into the result if not equal to zero, cmovne; return.
+
+Three points. A conditional move, c-mov, selects without a branch, so there is nothing to mispredict.
+
+A hand-written branch-free Min, y plus the AND of d with d shifted right by 31, where d is x minus y, breaks when x minus y overflows. Math dot Min is already branch-free here.
+
+The rule: write the clear version, read the listing, and hand-roll only when the JIT emitted a branch that mispredicts. Class 05 measures that.
+
+An extra example of the overflow in the hand-written Min. An illustration, not from the book; the values were computed.
+
+The hand-written Min computes d as x minus y, then returns y plus the AND of d with d shifted right by 31. When x is smaller, d is negative, the shift gives all ones, the AND keeps d, and y plus d is x. When x is larger, d is positive, the shift gives zero, and the result is y. It looks branch-free and correct.
+
+Now take x equal to 2,000,000,000 and y equal to minus 2,000,000,000. The true difference, 4,000,000,000, exceeds T Max, so d wraps to 4,000,000,000 minus 2 to the 32, which is minus 294,967,296. d is negative, so the trick concludes that x is the smaller, and returns y plus d, which wraps around to 2,000,000,000. The real minimum is minus 2,000,000,000. The hack returned the maximum.
+
+Math dot Min has no such problem, because the compare instruction computes the comparison from the flags of a subtraction without losing the overflow information, and cmovle reads the signed condition correctly. Branch-free and correct are different properties, and the JIT's cmov has both.
+
+When does hand-rolling pay? Only when the JIT emitted a real branch, the branch is unpredictable, and your branch-free version is correct on the whole domain. Class 05 measures the cost of an unpredictable branch, which is what the decision rests on.
+
+Endianness at no cost: BinaryPrimitives.
+
+The C sharp method ReadBE takes a byte array and returns BinaryPrimitives dot ReadInt32BigEndian of it.
+
+The real Tier-1 listing, an excerpt, on the i7-9750H under dot NET 10, in order: test the array reference; if it is null, jump to the null case; take the address of the first element, offset 16; load the length from offset 8; compare the length with 4; if less, jump to the throw path; then movbe, which loads 4 bytes and byte-swaps them in one instruction.
+
+Three points. movbe is load and byte-swap in one instruction. The rest is the length check, the compare with 4, and the null-array case. And BitConverter dot GetBytes in a loop allocates a new array per call, while BinaryPrimitives on a Span of bytes allocates nothing.
+
+The rules file adds that the JIT turns the byte swap into bswap, movbe, or on Arm64 rev.
+
+The rules file also has a paragraph the deck does not cover: Flags enums, from Richter chapter 15, are integers, so testing whether a flag is set is one test instruction, and Enum dot HasFlag is a JIT intrinsic in dot NET Core and no longer boxes.
+
+The discussion of endianness at no cost.
+
+What the listing proves. Reading a big-endian int needs a byte swap on a little-endian machine. Done by hand, that is several shifts, masks and ORs; BinaryPrimitives turns it into one movbe, a load that swaps on the way in. The remaining instructions are the safety checks the method's contract requires: a null array and a length below 4 must throw.
+
+Checklist for part seven. You should be able to prove the three lowest-set-bit identities, and name the instruction blsr that implements x AND x minus one. You should be able to explain each SWAR step: why subtracting the high bit of each 2-bit field gives its count, why the masks hex 5, hex 3 and hex 0 F keep fields apart, and why the final multiply by a 1 in every byte, followed by a shift right by 56, gives the total. You should be able to compare the costs: 384 instructions for the naive loop, 19 for SWAR, one for BitOperations dot PopCount. You should be able to name the single instruction behind PopCount, LeadingZeroCount, TrailingZeroCount, Log2, RotateLeft and IsPow2. You should be able to derive the branch-free absolute value and its failure at int dot MinValue. And you should be able to say why you should read the listing before hand-rolling a cmov, and why BinaryPrimitives costs one movbe.
+
+Think-aloud checks for part seven.
+
+Question one. How many iterations does Kernighan's loop run on the ulong hex F F F F F F F F 0 0 0 0 0 0 0 0, and how many does the naive loop run?
+
+Pause here and answer before you go on.
+
+The word has 32 set bits, the upper half, so Kernighan runs 32 iterations, one per set bit, each clearing the lowest remaining one. The naive loop always runs 64 iterations, whatever the input. SWAR runs its fixed 19 instructions, and pop-count is one instruction.
+
+Question two. Why does the IsPow2 listing test whether the argument is greater than zero after blsr has already found zero?
+
+Pause here and answer before you go on.
+
+Because x AND x minus one is zero for two values that are not positive powers of two: zero itself, and int dot MinValue, whose minus one wraps to int dot MaxValue. The greater-than-zero test, setg, rejects both, so the method returns true only for positive powers of two.
+
+Question three. You need the index of the lowest set bit of a ulong. Which BitOperations method, and what instruction should the listing show?
+
+Pause here and answer before you go on.
+
+TrailingZeroCount: the number of zeros below the lowest set bit is that bit's index. On the reference machine it compiles to tzcnt. Equivalently, you could isolate the bit with x AND minus x and take its Log2, but that is two operations where one instruction exists, which is the deck's pitfall of writing a bit hack the base class library already exposes.
+
+Part eight. Worked examples.
+
+This part covers sixteen frames: eight worked examples, each with a problem frame and a solution frame. Examples 1 to 6 are practice problems from chapter 2 of CS APP, third edition, whose solutions are in the book. Examples 7 and 8 are original exercises from list L02. Each problem is read as stated, then solved step by step.
+
+Worked example 1: 4-bit patterns, both readings.
+
+The source: CS APP, third edition, chapter 2, section 2.2.3, practice problem 2.17, pages 101 to 102. This is list L02, question 1. The solution is in the book.
+
+The problem. Assuming w equals 4, fill in the table by writing out the nonzero powers of 2 in the summations of equations 2.1 and 2.3. The table has four columns: hexadecimal, binary, B 2 U of width 4, and B 2 T of width 4.
+
+The first row is given as an example. Hex A, binary one, zero, one, zero. B 2 U is 2 to the 3 plus 2 to the 1, which is 10. B 2 T is minus 2 to the 3 plus 2 to the 1, which is minus 6.
+
+The rows to fill in are hex 1, hex B, hex 2, hex 7 and hex C.
+
+The method: write the bits and apply the definitions. Bit 3 weighs plus 8 in B 2 U and minus 8 in B 2 T.
+
+Pause here and fill in the five rows before you go on.
+
+The solution, row by row.
+
+Hex 1 is binary zero, zero, zero, one. B 2 U is 2 to the zero, which is 1. B 2 T is also 2 to the zero, which is 1.
+
+Hex B is binary one, zero, one, one. B 2 U is 2 to the 3 plus 2 to the 1 plus 2 to the zero, which is 11. B 2 T is minus 2 to the 3 plus 2 to the 1 plus 2 to the zero, which is minus 5.
+
+Hex 2 is binary zero, zero, one, zero. B 2 U is 2 to the 1, which is 2. B 2 T is also 2.
+
+Hex 7 is binary zero, one, one, one. B 2 U is 2 to the 2 plus 2 to the 1 plus 2 to the zero, which is 7. B 2 T is also 7.
+
+Hex C is binary one, one, zero, zero. B 2 U is 2 to the 3 plus 2 to the 2, which is 12. B 2 T is minus 2 to the 3 plus 2 to the 2, which is minus 4.
+
+The pattern: hex digits 0 to 7 agree in both readings. Hex digits 8 to F satisfy B 2 T equals B 2 U minus 16. That is Proposition 2 with w equal to 4.
+
+A book correction, noted in list L02. The book's solution prints the hex A row as minus 2 to the 3 plus 2 to the 2, equals minus 6. It should be minus 2 to the 3 plus 2 to the 1. The value minus 6 is right.
+
+In C sharp, the int and uint casts perform exactly this reinterpretation, on 32 bits.
+
+The discussion of worked example 1.
+
+Why the pattern holds. Hex digits 0 to 7 have their top bit, bit 3, equal to zero, and B 2 U and B 2 T differ only in the weight of that bit. So they agree. Hex digits 8 to F have bit 3 set, and its weight is plus 8 in one reading and minus 8 in the other, a difference of 16, which is 2 to the 4. That is Proposition 2 for w equal to 4, seen on a table.
+
+A what-if: widen the table to 8 bits. Every hex digit from 0 to 7 in the top position gives a nonnegative sbyte; every top digit from 8 to F gives a negative one, and the difference between the two readings is now 256. The rule "the top hex digit is 8 or more means negative" works for every width, which is why programmers can read the sign of an int from its leading hex digit at a glance: hex C 0 D 0 0 0 0 0 is negative as an int because C is at least 8.
+
+Worked example 2: 5-bit addition and overflow.
+
+The source: CS APP, third edition, section 2.3.2, practice problem 2.29, pages 129 to 130. This is list L02, question 2. The solution is in the book.
+
+The problem. Fill in the table in the style of figure 2.25: the integer values of the 5-bit arguments, the values of both their integer and two's-complement sums, the bit-level representation of the two's-complement sum, and the case from the derivation of equation 2.13.
+
+The five pairs of arguments, x then y, are these.
+
+First pair: one, zero, one, zero, zero; and one, zero, zero, zero, one.
+
+Second pair: one, one, zero, zero, zero; and one, one, zero, zero, zero.
+
+Third pair: one, zero, one, one, one; and zero, one, zero, zero, zero.
+
+Fourth pair: zero, zero, zero, one, zero; and zero, zero, one, zero, one.
+
+Fifth pair: zero, one, one, zero, zero; and zero, zero, one, zero, zero.
+
+The cases, with z the true sum. Case 1: z is at least minus 2 to the w and below minus 2 to the w minus one; that is negative overflow. Case 2: z is at least minus 2 to the w minus one and below zero. Case 3: z is at least zero and below 2 to the w minus one. Case 4: z is at least 2 to the w minus one and below 2 to the w; that is positive overflow.
+
+Pause here and work the five rows before you go on.
+
+The solution. The steps for each row: decode with B 2 T, where T Min of width 5 is minus 16 and T Max of width 5 is 15; add; truncate to 5 bits; and locate z among the four cases.
+
+Row one. x is minus 12, y is minus 15. The true sum is minus 27, the 6-bit pattern one, zero, zero, one, zero, one. The 5-bit two's-complement sum is 5, the pattern zero, zero, one, zero, one. Case 1, negative overflow.
+
+Row two. x is minus 8, y is minus 8. The true sum is minus 16, the 6-bit pattern one, one, zero, zero, zero, zero. The 5-bit sum is minus 16, the pattern one, zero, zero, zero, zero. Case 2.
+
+Row three. x is minus 9, y is 8. The true sum is minus 1, the 6-bit pattern of six ones. The 5-bit sum is minus 1, five ones. Case 2.
+
+Row four. x is 2, y is 5. The true sum is 7, the 6-bit pattern zero, zero, zero, one, one, one. The 5-bit sum is 7, zero, zero, one, one, one. Case 3.
+
+Row five. x is 12, y is 4. The true sum is 16, the 6-bit pattern zero, one, zero, zero, zero, zero. The 5-bit sum is minus 16, the pattern one, zero, zero, zero, zero. Case 4, positive overflow.
+
+Readings. Row one: two negatives give a nonnegative result, minus 27 plus 32 equals 5. Row five: two positives give a negative one, 16 minus 32 equals minus 16. Row two lands exactly on T Min of width 5, and it is not an overflow.
+
+The answers are the same as the book's. A C sharp int wraps identically, on 32 bits, unless the code is checked.
+
+The discussion of worked example 2.
+
+The book's figure 2.25, which the problem asks you to imitate, does the same for 4 bits, and two of its rows make good contrasts. Minus 8 plus minus 5 is minus 13, which in 4 bits is case 1, negative overflow: minus 13 plus 16 is 3. And minus 8 plus minus 8 is minus 16, also case 1, which wraps all the way to zero. Compare row two of the 5-bit problem: there minus 8 plus minus 8 is minus 16, which is exactly T Min for 5 bits, so it is representable and is case 2, no overflow. The same arithmetic overflows in 4 bits and not in 5. Overflow is a property of the width, not of the numbers.
+
+Why the case boundaries are where they are. Case 2 and case 3 together are the representable range, from minus 2 to the w minus one up to 2 to the w minus one, minus one. Cases 1 and 4 are the two bands, each of width 2 to the w minus one, where the true sum of two w-bit numbers can land outside it. The true sum of two w-bit signed numbers lies between minus 2 to the w and 2 to the w minus 2, so no other case is possible, and one correction of 2 to the w always suffices.
+
+Worked example 3: div16 without division.
+
+The source: CS APP, third edition, section 2.3.7, practice problem 2.42, page 143. This is list L02, question 3. The solution is in the book.
+
+The problem. Write a function div16 that returns the value x divided by 16 for integer argument x. Your function should not use division, modulus, multiplication, any conditionals, meaning if or the question-mark-colon operator, any comparison operators, for example less than, greater than, or equals-equals, or any loops. You may assume that data type int is 32 bits long and uses a two's-complement representation, and that right shifts are performed arithmetically.
+
+The method. Use Proposition 6, part b: add the bias 2 to the 4 minus one, which is 15, only when x is negative, then shift. The condition must itself be computed without a comparison: use the sign mask, x shifted right by 31.
+
+Pause here and write the function in words before you go on.
+
+The solution, as an order of operations, in C. First, compute the bias: shift x right arithmetically by 31, then AND the result with hex F. Second, add the bias to x and shift the sum right arithmetically by 4, and return that.
+
+Step by step. x shifted right by 31 is zero or all ones. ANDing with hex F gives zero or 15. Adding and shifting gives the floor of x plus 15 over 16, which equals the ceiling of x over 16 for negative x.
+
+The test. The C program csapp ch2 dot c, in the folder Listas, check, L02, compares div16 with x divided by 16 for every x of magnitude at most ten to the 5, and for the extremes. It printed: div16 of minus 17 equals minus 1; div16 of minus 1 equals zero; div16 of INT MIN equals minus 134,217,728. Without the bias, minus 17 shifted right by 4 would be minus 2, and minus 1 shifted right by 4 would be minus 1. Both would be wrong.
+
+The interpretation. The real Div16 listing shown in part five is this function, instruction for instruction: shift arithmetic right by 31, AND with 15, add, shift arithmetic right by 4. For uint the bias disappears.
+
+The C sharp version, and a what-if.
+
+In C sharp you would not write div16 by hand: x divided by 16 on an int already compiles to the same four instructions, as the listing in part five shows. The worked example is valuable because it lets you read that listing and recognise it. The same function for a uint is x shifted right logically by 4, a single shr, because the bias is only needed for negative values, and a uint has none.
+
+The what-if: divide by 2 instead of 16. The bias becomes 2 to the 1 minus one, which is 1, added only for negative values. But "1 if negative, 0 otherwise" is exactly the sign bit, which a logical shift right by 31 extracts directly. So the AND step disappears, and the JIT's Div2 listing has one instruction fewer than Div16: shr by 31, add, sar by 1. Same proposition, smaller constant, shorter code.
+
+Worked example 4: int and unsigned puzzles.
+
+The source: CS APP, third edition, section 2.3.8, practice problem 2.44, page 144. This is list L02, question 4. The solution is in the book.
+
+The problem. int is 32 bits, two's complement; right shifts are arithmetic for signed values and logical for unsigned. Declare int x equal to foo of nothing, int y equal to bar of nothing, unsigned ux equal to x, and unsigned uy equal to y. For each expression, argue that it is true for all x and y, or give values that make it false.
+
+A. x greater than zero, or x minus 1 less than zero.
+
+B. x AND 7 is not equal to 7, or x shifted left by 29 is less than zero.
+
+C. x times x is greater than or equal to zero.
+
+D. x less than zero, or minus x less than or equal to zero.
+
+E. x greater than zero, or minus x greater than or equal to zero.
+
+F. x plus y equals uy plus ux.
+
+G. x times NOT y, plus uy times ux, equals minus x.
+
+The method: look for T Min, which has no negation; wrap-around in multiplication; and identities that hold modulo 2 to the 32.
+
+Pause here and decide each of the seven before you go on.
+
+The solution.
+
+A is false. Take x equal to T Min. Then x minus 1 wraps to T Max, which is at least zero, and x is not greater than zero.
+
+B is true. If the low three bits are one, one, one, then shifting left by 29 puts the 1 from bit 2 into the sign bit, so the result is negative.
+
+C is false. Take x equal to 65535. x squared is congruent to minus 131071. Observed: x times x equals minus 131071.
+
+D is true. Every x at least zero negates exactly, so minus x is at most zero.
+
+E is false. Take x equal to T Min. Minus T Min equals T Min, which is negative.
+
+F is true. Both sides are the same bit operation on the same patterns: Proposition 5, step 1.
+
+G is true. NOT y equals minus y minus one. So x times minus y minus one, plus x times y, equals minus x. That is an identity of arithmetic modulo 2 to the 32.
+
+The answers are the same as the book's. The C program, compiled with the flag f wrapv, confirmed the counterexamples for A, C and E, and found no violation of B, D, F and G on edge values.
+
+A C sharp note: comparisons between int and uint promote to long, which changes the meaning of F.
+
+The discussion of worked example 4.
+
+Why G is true, spelled out. NOT y equals minus y minus one in two's complement. So x times NOT y equals x times minus y minus one, which is minus x y minus x. Adding x y, computed as uy times ux in unsigned arithmetic but with the same low 32 bits, gives minus x. Every step is an identity of arithmetic modulo 2 to the 32, so it holds even when the products overflow.
+
+The C sharp note, in depth. In C, the expression x plus y equals uy plus ux converts the left side to unsigned, so both sides are the same 32-bit pattern compared as unsigned, and F is always true. In C sharp, an int compared with a uint is promoted to long on both sides. The left side, x plus y, is an int sum that may have wrapped, then widened to a long with sign extension; the right side is a uint sum, widened with zero extension. For a negative x plus y, the left side is a negative long and the right side a large positive one, so they differ. F is therefore not an identity in C sharp. This is the deck's warning about mixed comparisons made concrete.
+
+Worked example 5: the Patriot missile clock.
+
+The source: CS APP, third edition, section 2.4.1, practice problem 2.46, pages 147 to 148. This is list L02, question 5. The solution is in the book.
+
+The problem. A clock counter is incremented every 0.1 seconds. Time in seconds is the counter times a 24-bit approximation of one tenth. The binary representation of one tenth is zero point zero, zero, zero, one, one, zero, zero, one, one, and then the group zero, zero, one, one repeating. The program used the first 23 bits after the binary point: x equals zero point zero, zero, zero, one, one, zero, zero, one, one, zero, zero, one, one, zero, zero, one, one, zero, zero, one, one, zero, zero.
+
+A. What is the binary representation of 0.1 minus x?
+
+B. What is the approximate decimal value of 0.1 minus x?
+
+C. The system had been running for around 100 hours. What was the difference between the actual time and the time computed by the software?
+
+D. A Scud travels at around 2,000 meters per second. How far off was its prediction?
+
+The method: the error is the discarded tail of a repeating expansion. Then multiply by the number of ticks.
+
+Pause here and work all four parts before you go on.
+
+The solution.
+
+A. The tail starts at bit 24. 0.1 minus x is zero point, then 23 zeros, then one, one, zero, zero, and the group one, one, zero, zero repeating. That is, the expansion of 0.1 itself, shifted right by 20 places.
+
+B. So the error epsilon is 0.1 times 2 to the minus 20, which is about 9.54 times ten to the minus 8.
+
+C. The number of ticks in 100 hours is 100 times 3600 times 10, which is 3.6 times ten to the 6. The error is about 3.6 times ten to the 6 times 9.54 times ten to the minus 8, which is about 0.343 seconds.
+
+D. 0.343 times 2000 is about 687 meters.
+
+The answers are the same as the book's. The script L02 check dot py verifies that epsilon equals 0.1 times 2 to the minus 20 exactly, with rational arithmetic.
+
+The interpretation. A relative error of about ten to the minus 6 per tick became an absolute error that grows linearly with uptime. Any long accumulation in a short format behaves the same way, as worked example 8 shows.
+
+A what-if from the book: CS APP, third edition, practice problem 2.51, printed page 158, with the solution in the book on page 195.
+
+Suppose the Patriot software had rounded one tenth to 23 bits with round-to-nearest-even instead of truncating. The bits after the 23rd are one, one, zero, zero, and so on, more than half a unit, so rounding goes up: the last kept bit becomes one, and the approximation is zero point zero, zero, zero, one, one, zero, zero, one, one, zero, zero, one, one, zero, zero, one, one, zero, zero, one, one, zero, one. This value is slightly above 0.1.
+
+The error is now the approximation minus 0.1, which is one tenth times 2 to the minus 22, about 2.38 times ten to the minus 8. That was computed exactly in the build script and agrees with the book. After 100 hours, 3.6 million ticks, the clock would be off by about 0.086 seconds, and the Scud prediction by about 171 meters. That is a factor of 4 less than the real system, and still a miss, because the error still grows linearly with uptime.
+
+Worked example 6: casting among int, float and double.
+
+The source: CS APP, third edition, section 2.4.6, practice problem 2.54, pages 161 to 162. This is list L02, question 6. The solution is in the book.
+
+The problem. x, f and d are an int, a float and a double. Neither f nor d is plus or minus infinity or NaN. Argue that each expression is always true, or give values that make it false.
+
+A. x equals x cast to double and then to int.
+
+B. x equals x cast to float and then to int.
+
+C. d equals d cast to float and then to double.
+
+D. f equals f cast to double and then to float.
+
+E. f equals minus of minus f.
+
+F. 1.0 divided by 2 equals 1 divided by 2.0.
+
+G. d times d is greater than or equal to 0.0.
+
+H. f plus d, minus f, equals d.
+
+The referenced rules, from section 2.4.6. int to float may round. int or float to double is exact. double to float may overflow or round. Conversion to int rounds toward zero, and on overflow gives T Min on Intel.
+
+Pause here and decide each of the eight before you go on.
+
+The solution.
+
+True: A, because 53 bits hold any int. D, because every float is also a double. E, because negation is a sign flip. F, because both sides are 0.5. G, because a square is at least zero, and if it overflows it gives plus infinity.
+
+B is false in C. Take x equal to T Max. It rounds to 2 to the 31 as a float, which overflows back to T Min when converted to int.
+
+C is false. d equal to ten to the 40 overflows to plus infinity as a float. Also d equal to 0.1, which is rounded to 24 bits.
+
+H is false. Take f equal to ten to the 20 and d equal to 1. f plus d rounds back to f, so the left side is zero.
+
+The correction for C sharp, noted in list L02. dot NET saturates out-of-range conversions. So on dot NET 10, int dot MaxValue cast to float and back to int equals 2,147,483,647, which is x. T Max is not a counterexample to B in C sharp. Use x equal to 2 to the 24 plus 1, which is 16,777,217. Observed: 16,777,217 cast to float and back to int is 16,777,216. That is Proposition 9.
+
+The discussion of worked example 6.
+
+Why H fails, with the spacing. f is ten to the 20, so the spacing of floats near it is enormous, and adding d equal to 1 cannot move it. In C the expression is evaluated in double, because d is a double, but even in double the spacing near ten to the 20 is 16,384, so f plus 1 is still f, and subtracting f leaves zero, not 1.
+
+Why the C sharp correction matters. The book's counterexample for B relies on the x86 conversion returning T Min for out-of-range values. dot NET saturates instead, so int dot MaxValue survives the round trip as itself: 2 to the 31 as a float is just above the int range and saturates back to int dot MaxValue. The deck's replacement counterexample, 16,777,217, uses Proposition 9 instead of overflow: the float cannot hold it, rounds it to 16,777,216, and the conversion back returns that. A counterexample is only as portable as the rules it uses.
+
+Worked example 7: SWAR by hand on one byte.
+
+The source: list L02, question 9. An original exercise on popcount implementations.
+
+The problem has two parts.
+
+Part a. How many loop iterations do PopNaive and PopKernighan run for hex 8 followed by fifteen zeros, the 64-bit word with only its top bit set, and for ulong dot MaxValue? For which inputs is Kernighan faster than SWAR?
+
+Part b. Apply the first three SWAR steps to the byte hex D 6, which is one, one, zero, one, zero, one, one, zero. Give each intermediate pattern.
+
+The method. For part a, count the set bits: Proposition 11. For part b, apply the masks of one byte: hex 5 5, hex 3 3, and hex 0 F.
+
+Pause here and work both parts before you go on.
+
+The solution.
+
+Part a. PopNaive always runs 64 iterations. Kernighan runs 1 iteration for the word with only the top bit set, and 64 for ulong dot MaxValue. Observed: 1 and 64. Kernighan wins only on very sparse words. On dense or random words it runs more iterations than SWAR has instructions, and its loop exit mispredicts.
+
+Part b. Step 1: one, one, zero, one, zero, one, one, zero, minus zero, one, zero, zero, zero, zero, zero, one, equals one, zero, zero, one, zero, one, zero, one. Read as 2-bit fields, that is the counts 2, 1, 1, 1.
+
+Step 2: the masked low halves, zero, zero, zero, one, zero, zero, zero, one, plus the masked high halves shifted down, zero, zero, one, zero, zero, zero, zero, one, equals zero, zero, one, one, zero, zero, one, zero. Read as 4-bit fields, that is the counts 3 and 2.
+
+Step 3: x plus x shifted right by 4, ANDed with hex 0 F, gives zero, one, zero, one, which is 5.
+
+The check program printed: step 1 equals one, zero, zero, one, zero, one, zero, one; step 2 equals zero, zero, one, one, zero, zero, one, zero; step 3 equals 5. All four popcount implementations agree on 100,006 inputs.
+
+The interpretation. Each step is one subtraction or addition that acts on all fields at once. The masks are what keep the fields from interfering.
+
+The discussion of worked example 7.
+
+Where the crossover between Kernighan and SWAR lies. Kernighan costs a few instructions per set bit plus a loop exit whose branch depends on the data; SWAR costs 19 instructions, always, with no branch. So Kernighan wins only when the number of set bits is very small, a word with one or two flags set. Part nine's real run puts numbers on it: at density 0.1, an average of 6.4 set bits per word, Kernighan was already about 3.2 times slower than SWAR, computed from the deck's means of 19.87 and 6.24 milliseconds, measured on the Intel Core i7-9750H under dot NET 10.
+
+Worked example 8: encoding and accumulation.
+
+The source: list L02, question 10. An original exercise, built on CS APP, third edition, sections 2.4.2 to 2.4.5.
+
+The problem has two parts.
+
+Part a. Encode minus 6.5 as an IEEE 754 single: the sign, the biased exponent, the fraction, and the 32-bit pattern in hex.
+
+Part b. A loop adds 0.1 f ten million times into a float, and 0.1 into a double. Predict the qualitative result of each, and explain the size of the float error.
+
+The method. For part a, normalise to one point f times 2 to the E, and add the bias. For part b, use Proposition 9: compare the spacing near the running sum with the increment.
+
+Pause here and work both parts before you go on.
+
+The solution.
+
+Part a. 6.5 is one, one, zero, point one in binary, which is one point one, zero, one times 2 to the 2. So the sign s is 1. The biased exponent e is 2 plus 127, which is 129, the bits one, zero, zero, zero, zero, zero, zero, one. The fraction f is one, zero, one, followed by twenty zeros. The full pattern is the sign bit one, then the exponent one, zero, zero, zero, zero, zero, zero, one, then the fraction one, zero, one and twenty zeros. In hex that is C 0 D 0 0 0 0 0, the pattern from the motivation frame. It was observed with BitConverter dot SingleToInt32Bits.
+
+Part b. The exact sum is ten to the 6, one million. Observed on dot NET 10: the double sum is 999999.9998389754; the float sum is 1087937, which is 8.8 per cent high. Why so far off: once the sum reaches 2 to the 19 to 2 to the 20, the float spacing is 0.0625 to 0.125. So each addition of 0.1 is rounded to a multiple of the spacing, with an error of up to half a spacing, and ten million roundings accumulate.
+
+The interpretation. Accumulate long sums in double, or use pairwise or Kahan summation. Store in float for bandwidth if you must, but choose the accumulator by error analysis, not by habit.
+
+The discussion of worked example 8.
+
+How big the float error is, computed from the observed values. The float result, 1,087,937, is 87,937 above the exact one million, a relative error of 0.087937, which is the 8.8 per cent on the frame. The double result, 999,999.9998389754, is about 0.00016 below, a relative error of about 1.6 times ten to the minus 10.
+
+Why the float error is so large and has a sign. Each addition rounds the running sum to a multiple of the spacing at its size, and the increment 0.1 f is itself slightly more than one tenth. The build script for this narration simulated the float loop with exact single-precision rounding, a computation, not a measurement, and it reproduces the observed 1,087,937 exactly. It also shows the mechanism. While the sum lies between 2 to the 17 and 2 to the 19, the spacing is 2 to the minus 6 or 2 to the minus 5, and the nearest representable new sum is always the old sum plus 0.09375: every step adds a little too little. So the sum reaches 2 to the 19, 524,288, only after 5,490,808 additions instead of 5,242,880. Between 2 to the 19 and 2 to the 20 the spacing is 0.0625, and the two candidates for the new sum are the old sum plus 0.0625, which is 0.0375 too little, or plus 0.125, which is 0.025 too much. The nearer one is always plus 0.125, so every step adds a quarter too much. Above 2 to the 20 the spacing is 0.125, and again each step adds 0.125. The long final phase of overshooting dominates, and the sum ends 8.8 per cent high. The deck's sentence is the general bound: each step's error is at most half a spacing, and ten million steps accumulate.
+
+Why the double is close. The double spacing near one million is 2 to the 19 minus 52, about 1.2 times ten to the minus 10, so each rounding is tiny, and ten million of them stay far below the size of an increment.
+
+The fixes named on the frame, in one sentence each. Accumulate in double: the spacing is 2 to the 29 times smaller. Pairwise summation: add the numbers in a balanced tree, so each value passes through only about the logarithm of n roundings, instead of n. Kahan summation: keep a second variable that captures the part of each increment lost to rounding and feeds it back into the next addition. Each costs more instructions per element than the plain loop, which is the trade the deck asks you to make by error analysis, not by habit.
+
+Checklist for part eight. You should be able to decode any 4-bit pattern both ways and spot the book's typo in the hex A row. You should be able to add 5-bit two's-complement numbers, truncate, and classify the case, including why minus 8 plus minus 8 is not an overflow. You should be able to write div16 without division or comparison. You should be able to settle the seven int and unsigned puzzles, with T Min and 65535 as the counterexamples. You should be able to reproduce the Patriot numbers: 9.54 times ten to the minus 8 per tick, 0.343 seconds after 100 hours, about 687 meters. You should be able to decide the eight cast puzzles, and give the C sharp counterexample 16,777,217 for B. You should be able to trace SWAR on hex D 6 to the count 5. And you should be able to encode minus 6.5 as hex C 0 D 0 0 0 0 0, and explain why the float sum of ten million 0.1 values ends 8.8 per cent high.
+
+Think-aloud checks for part eight.
+
+Question one. In 5-bit two's complement, what is 15 plus 1, and which case of Equation 2.13 is it?
+
+Pause here and answer before you go on.
+
+15 is T Max for 5 bits. The true sum, 16, is at least 2 to the 4, so it is case 4, positive overflow, and the result is 16 minus 32, which is minus 16, the pattern one, zero, zero, zero, zero. Two positives gave a negative, as the overflow rule says.
+
+Question two. Give a C sharp counterexample to the claim that x equals x converted to float and back to int, and say why the book's counterexample does not work in C sharp.
+
+Pause here and answer before you go on.
+
+16,777,217, which is 2 to the 24 plus 1: a float cannot hold it, so it becomes 16,777,216. The book's counterexample, T Max, relies on the out-of-range conversion returning T Min on Intel processors; dot NET saturates out-of-range conversions to int dot MaxValue, so T Max survives the round trip.
+
+Question three. If the Patriot clock had counted ticks in an integer and multiplied by one tenth only when the time was needed, would the error still grow with uptime?
+
+Pause here and answer before you go on.
+
+The integer count would be exact. The single multiplication by the 24-bit approximation of one tenth would still carry the relative error of that constant, about ten to the minus 6, so the computed time would still be off by that fraction of the elapsed time, and that error does grow with uptime. What the integer count removes is any rounding in the accumulation itself. To remove the constant's error, compute the time as the count divided by 10, or use a constant with more bits. The structural lesson is to keep the exact quantity exact and introduce rounding once, as late as possible.

@@ -415,7 +415,8 @@ C\#; $x=2^{24}+1=16777217$ is (observed \texttt{(int)(float)16777217=16777216}).
 \questao{Predict the output: wrap-around, shifts and \texttt{checked} in C\# (basic).}
 \origem{original exercise on C\# integer semantics, built on \texttt{rules/02\_data-representation.md},
 ``Integer arithmetic'', ``Shifts in C\#'', pitfalls and self-check question 1; deck class 02, slides
-``unchecked'' and ``Shifts, masks and multiplication by constants''.}
+``C\#: \texttt{unchecked} by default; \texttt{checked} costs a branch'', ``Multiplication and multiplying by
+constants'' and ``Shifts: C\# masking matches the hardware''.}
 
 With \texttt{int a = int.MaxValue, n = 33, m = -1, neg = -16; sbyte s = -128;} in a project with default
 settings, what does each expression produce?
@@ -452,8 +453,8 @@ CS:APP 3e \S2.2.5, \S2.3.}
 % ---------------------------------------------------------------- Q8
 \questao{The one-compare range check (medium).}
 \origem{original exercise on unsigned range checks, built on \texttt{rules/02\_data-representation.md},
-``Unsigned range checks'' and self-check question 3; deck class 02, slide ``Signed vs.\ unsigned: the
-one-compare range check''.}
+``Unsigned range checks'' and self-check question 3; deck class 02, slides ``Proposition 7: the
+one-compare range check'' and ``Proposition 7 in real JIT output''.}
 
 \begin{enumerate}[label=(\alph*)]
 \item Prove that for 32-bit \texttt{int} values with \texttt{lo <= hi},
@@ -492,8 +493,9 @@ observed.}
 \questao{Four ways to count bits (medium).}
 \origem{original exercise on popcount implementations, built on \texttt{rules/02\_data-representation.md},
 ``Bit hacks'', ``\texttt{BitOperations}'', the popcount code pattern and self-check questions 5--6;
-deck class 02, slides ``Worked example: four ways to count bits'' and ``How SWAR adds 64 numbers at
-once''.}
+deck class 02, slides ``SWAR popcount, step 1: counts in 2-bit fields'', ``SWAR popcount, step 4: the
+multiply adds the bytes'', ``Real code: SWAR vs.\ the naive loop'', ``Worked example 7: SWAR by hand on one
+byte'' and ``A real run: four popcounts over $2^{20}$ words''.}
 
 Use the four functions of the rule file (\texttt{PopNaive}, \texttt{PopKernighan}, \texttt{PopSwar},
 \texttt{PopIntrinsic} $=$ \texttt{BitOperations.PopCount}).
@@ -508,8 +510,10 @@ intermediate bit patterns.
 \resolespaco
 \begin{sol}
 \passo{a}{\texttt{PopNaive} always runs 64 iterations. Kernighan runs once per set bit: 1 for
-\texttt{0x8000\ldots}, 64 for \texttt{ulong.MaxValue} (observed 1 and 64). SWAR is a fixed 12 or so
-instructions with no branch, so Kernighan wins for very sparse words (a few set bits) and loses for dense
+\texttt{0x8000\ldots}, 64 for \texttt{ulong.MaxValue} (observed 1 and 64). SWAR is a fixed 19
+instructions with no branch (the real Tier1 listing of \texttt{PopSwar}, .NET 10, x64, deck slide ``Real code:
+SWAR vs.\ the naive loop''; counting only the 12 arithmetic and logic operations of the source gives fewer,
+but the JIT also emits the constant loads and moves), so Kernighan wins for very sparse words (a few set bits) and loses for dense
 ones; on random data its loop exit also mispredicts.}
 \passo{b}{Step 1, \texttt{x - ((x>>1) \& 0x55)}: \texttt{11010110 - 01000001 = 10010101}, i.e.\ 2-bit
 counts 2,1,1,1. Step 2, \texttt{(x \& 0x33) + ((x>>2) \& 0x33)}: \texttt{00010001 + 00100001 = 00110010},
@@ -535,8 +539,9 @@ agree on 100,006 inputs (0 mismatches observed).}
 \questao{IEEE 754 at work: encoding, accumulation, reassociation (hard).}
 \origem{original exercise on IEEE 754 consequences for performance code, built on
 \texttt{rules/02\_data-representation.md}, ``IEEE 754'', ``\texttt{decimal}'', pitfalls and self-check
-questions 4, 7, 8; deck class 02, slides ``IEEE 754 floating point'' and ``Floating-point consequences
-for performance''; CS:APP 3e \S2.4.2--2.4.5.}
+questions 4, 7, 8; deck class 02, slides ``Definition: IEEE 754 fields'', ``Proposition 9: spacing (ulp)
+and exact integers'', ``Proposition 10: floating-point addition is not associative'' and ``Worked example 8:
+encoding and accumulation''; CS:APP 3e \S2.4.2--2.4.5.}
 
 \begin{enumerate}[label=(\alph*)]
 \item Encode $-6.5$ as an IEEE 754 single: sign, biased exponent, fraction, and the 32-bit pattern in hex.

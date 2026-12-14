@@ -5,7 +5,7 @@ tags:
   formal-setup: "The cost model: roofline and the vector width model"
   conditions: "When a vector loop, its tail and its loads are correct"
   assumptions: "Assumptions behind the vector loop and what each buys"
-  formal-results: "Stating the roofline consequence and the reduction guarantee"
+  formal-results: "Stating the dependence test and the reduction guarantee"
   empirics: "Measuring it: disassembly, ISA switches and fallbacks"
 ---
 
@@ -27,7 +27,7 @@ Q: A vector register is $w$ bits wide and each element takes $e$ bytes, so the r
 - $W = 8e/w$, and the ideal speed-up is $W^2$, because both the loads and the adds are done $W$ elements at a time
 <!-- YW5zOjE= -->
 > Lanes are width over element size: a 256-bit register holds 8 `int` or 4 `double`. One instruction then does $W$ operations, so $W$ is the ideal gain, but only while the loop is limited by compute; the tail, the horizontal step and above all the memory system cut it down. Wider registers do nothing for DRAM bandwidth, which is why the gain is an upper bound, not a floor.
-> Ref: rules/10_simd-intrinsics.md, Key concepts (SIMD hardware; Upper bounds); Aula/class-10 deck, "Registers and lanes"; H&P 6e ch 4
+> Ref: rules/10_simd-intrinsics.md, Key concepts (SIMD hardware; Upper bounds); Aula/class-10 deck, "Definitions: vector, lane, width", "Registers and ISAs", "Proposition 1: the lane bound"; H&P 6e ch 4
 
 ## formal-setup
 
@@ -38,7 +38,7 @@ Q: The roofline bound gives the attainable rate from the arithmetic intensity $I
 - rate $\le P_{\text{peak}} \cdot I \cdot B$, with $B$ the bus width in bytes, since all three factors raise the throughput
 <!-- YW5zOjI= -->
 > The rate is capped by whichever is smaller: what the core can compute, or what the memory level feeding it can deliver times the work done per byte. $B$ belongs to the level the data streams from (L2 in the lab, DRAM for a 1 GiB array), which is why the same kernel can be compute-bound in one sweep and bandwidth-bound in another. An `int` sum does 1 add per 4 B, so $I = 0.25$ op/B: low.
-> Ref: rules/10_simd-intrinsics.md, Key concepts (Upper bounds); Aula/class-10 deck, "When SIMD cannot help: arithmetic intensity"; H&P 6e ch 4
+> Ref: rules/10_simd-intrinsics.md, Key concepts (Upper bounds); Aula/class-10 deck, "Proposition 5: the roofline (H&P 6e §4.3)", "Roofline: the int sum in L1 vs DRAM (L10 Q7d)"; H&P 6e ch 4
 
 Q: The course contrasts `Vector<T>` with the fixed-width `Vector256<T>`. Which statement of the width model of `Vector<T>` is correct?
 - Its `Count` is chosen when the JIT runs on the machine, is no compile-time constant, and avoids 512 bits by default
@@ -47,7 +47,7 @@ Q: The course contrasts `Vector<T>` with the fixed-width `Vector256<T>`. Which s
 - It has the same width as `Vector128<T>` on every machine, so the two types differ only in the set of operators they offer
 <!-- YW5zOjA= -->
 > `Vector<T>` is portable because its width is the runtime's choice for the machine it runs on: the code cannot assume `Count == 8` for `int`, and it does not go to 512 bits by default. `Vector128/256/512<T>` fix the width in the type and report via `IsHardwareAccelerated` whether the hardware runs it natively. The C# compiler never sees the target CPU, so it cannot fix the width.
-> Ref: rules/10_simd-intrinsics.md, Key concepts (The .NET layers); Aula/class-10 deck, "The .NET SIMD API layers"
+> Ref: rules/10_simd-intrinsics.md, Key concepts (The .NET layers); Aula/class-10 deck, "The .NET SIMD API layers", "What this machine accelerates (observed)"
 
 ## conditions
 
@@ -58,7 +58,7 @@ Q: A vector loop over $n$ elements with $W$ lanes leaves $n \bmod W$ elements ov
 - When $n \ge W$ and the operation is idempotent, like `Max` or `Any`, so seeing an element twice cannot alter the result
 <!-- YW5zOjM= -->
 > The overlapping load revisits up to $W-1$ elements the main loop already saw. For `Max`, `Min` or `Any`, seeing an element twice changes nothing; for `Sum` or `Count` it counts them twice, whatever the element type, so those need a scalar tail (or a masked last step). $n \ge W$ is needed so the final full vector stays inside the span; alignment plays no role in validity.
-> Ref: rules/10_simd-intrinsics.md, Key concepts (Loop anatomy); Aula/class-10 deck, "Worked example: vectorized int sum"
+> Ref: rules/10_simd-intrinsics.md, Key concepts (Loop anatomy); Aula/class-10 deck, "Worked example 4: answer and interpretation", "Exercise 5: which is safe?"
 
 Q: A dot product reads spans `a` and `b` with `Vector256.LoadUnsafe` in a loop `for (; i <= a.Length - 8; i += 8)`. Which precondition must the method enforce itself, and why does no runtime check catch it?
 - That `a` is pinned with `fixed`, since `LoadUnsafe` takes a raw pointer and the GC may move the array during the loop
@@ -67,7 +67,7 @@ Q: A dot product reads spans `a` and `b` with `Vector256.LoadUnsafe` in a loop `
 - That both spans are 32-byte aligned, since an unaligned `LoadUnsafe` on AVX2 hardware raises a fault at run time
 <!-- YW5zOjI= -->
 > The loop bound is derived from `a` alone, so every load from `b` is in range only if `b` is at least as long; `LoadUnsafe` gives up the bounds check that `b[i]` would have done, so a mismatch reads foreign memory with no exception (wrong answer or access violation). That is why the deck's `Dot` throws on a length mismatch first. `LoadUnsafe` takes a `ref`, which the GC tracks, so no pin is needed; partial vectors go to the scalar tail; unaligned loads are legal.
-> Ref: rules/10_simd-intrinsics.md, Common pitfalls; Aula/class-10 deck, "Hardware intrinsics: guarded, with a fallback"
+> Ref: rules/10_simd-intrinsics.md, Common pitfalls; Aula/class-10 deck, "Hardware intrinsics: guarded, with a fallback", "Pitfalls 1: guards, tails, bounds"
 
 ## assumptions
 
@@ -78,7 +78,7 @@ Q: The standard vector loop loads from wherever the span happens to start, treat
 - Unaligned loads switch off the JIT's vector path, so the loop silently runs scalar code until the address becomes aligned
 <!-- YW5zOjA= -->
 > On modern cores an unaligned vector load is legal and usually as fast as an aligned one; the exception is a load that splits two cache lines, which costs extra. For large streaming kernels that adds up, so they handle a few elements first to reach an aligned address. Alignment never decides whether the vector path runs, and no OS replay is involved.
-> Ref: rules/10_simd-intrinsics.md, Key concepts (Memory access); Kusswurm 2e ch 15
+> Ref: rules/10_simd-intrinsics.md, Key concepts (Memory access); Aula/class-10 deck, "Memory access: loads, alignment, cache lines"; Kusswurm 2e ch 15
 
 Q: `Unsafe.Add(ref r, i)` on a `ref` taken from `MemoryMarshal.GetReference`, and a pointer loop inside `fixed`, both remove bounds checks. What does each still assume, and what does the `ref` form keep?
 - Both keep bounds checks in Debug builds; the `ref` form also needs `AllowUnsafeBlocks` and a pin while the loop runs
@@ -87,18 +87,18 @@ Q: `Unsafe.Add(ref r, i)` on a `ref` taken from `MemoryMarshal.GetReference`, an
 - Both assume the array lives on the LOH; the `ref` form keeps tracking only for arrays, while pointers work on any span
 <!-- YW5zOjE= -->
 > Removing the check means the code, not the runtime, guarantees the index is in range: an out-of-range `Unsafe.Add` or pointer access is memory corruption, not an exception, in every build. The difference is what the GC sees: a managed `ref` is tracked and updated if the object moves, so no pin is needed, while a raw pointer is valid only inside a `fixed` block (or on native memory). Only pointers need `unsafe` and `AllowUnsafeBlocks`.
-> Ref: rules/10_simd-intrinsics.md, Key concepts (Unsafe code); Aula/class-10 deck, "Unsafe code: when bounds checks and copies must go"; Hejlsberg 4e ch 18
+> Ref: rules/10_simd-intrinsics.md, Key concepts (Unsafe code); Aula/class-10 deck, "Unsafe code: what you give up", "Pointers vs managed refs: same loop (this machine)"; Hejlsberg 4e ch 18
 
 ## formal-results
 
-Q: A kernel has arithmetic intensity $I$, its data comes from a memory level of bandwidth $B$, and widening its vectors from 256 to 512 bits raises the compute peak $P_{\text{peak}}$ only. Which statement is correct and complete?
-- Widening always raises the attainable rate in proportion to the lanes, because the bound scales with $P_{\text{peak}}$ alone
-- If $I \cdot B < P_{\text{peak}}$ already, widening leaves $\min(P_{\text{peak}}, I \cdot B)$ unchanged: no gain is predicted
-- If $I \cdot B > P_{\text{peak}}$, widening cannot help, because a compute-bound kernel is limited by the bandwidth term
-- Widening helps only when $I < 1$ op/B, because low-intensity kernels are exactly those limited by the compute peak
+Q: Inside a loop over $i$, one statement stores to `X[a*i + b]` and another loads from `X[c*i + d]`, with integer constants $a, b, c, d$. What does the GCD test state about a dependence between them, and what follows for vectorizing?
+- A dependence exists whenever $a \ne c$, since the store and the load then move through `X` at different strides
+- A dependence needs $\gcd(c, a)$ to divide $d - b$; if it does not, there is none, and the loop may vectorize
+- A dependence needs $\gcd(a, b)$ to divide $\gcd(c, d)$; if it does, the loop can never be vectorized at all
+- A dependence exists only if $a = c$ and $b < d$, since only then does a later iteration read an earlier store
 <!-- YW5zOjE= -->
-> The bound is $\min(P_{\text{peak}}, I \cdot B)$. When the bandwidth term is already the smaller one, raising $P_{\text{peak}}$ moves the term that is not binding, so the predicted rate does not change: the kernel is bandwidth-bound. Only when $I \cdot B > P_{\text{peak}}$ (compute-bound) can wider vectors help, and even then frequency licences may cancel part of it. Low $I$ means bandwidth-bound, not compute-bound.
-> Ref: rules/10_simd-intrinsics.md, Key concepts (Upper bounds; Frequency licences); Aula/class-10 deck, "When SIMD cannot help: arithmetic intensity"; H&P 6e ch 4
+> Store and load touch the same element when $ai + b = cj + d$ for some iterations $i, j$; an integer solution needs $\gcd(c, a) \mid (d - b)$. The test is necessary, not sufficient (it ignores the loop bounds), so a failed divisibility proves independence. H&P's loop with store `B[4*i+5]` and load `B[2*i+4]` has $\gcd(2,4) = 2 \nmid -1$: no dependence. A loop writing `B[i+1]` and reading `B[i]` carries a true dependence at distance 1 and must be restructured first. RyuJIT does none of this analysis; you do it by hand.
+> Ref: rules/10_simd-intrinsics.md, Key concepts (RyuJIT does not auto-vectorize loops); Aula/class-10 deck, "Vectorizability: loop-carried dependences (H&P 6e §4.5)"; H&P 6e §4.5
 
 Q: A vector sum of $n$ elements uses $k \ge 1$ vector accumulators of $W$ lanes each and one horizontal sum at the end. Which statement of how it agrees with the plain scalar loop is correct?
 - For `int` they agree only if no partial sum overflows; for `float` they agree whenever $k = 1$, as one register keeps the order
@@ -107,7 +107,7 @@ Q: A vector sum of $n$ elements uses $k \ge 1$ vector accumulators of $W$ lanes 
 - For `int` they agree with the unchecked scalar loop for every input and every $k$; for `float` they may differ in the last bits
 <!-- YW5zOjM= -->
 > Integer addition wraps modulo $2^{32}$ in every lane, and wrapping addition is associative and commutative, so any grouping gives the unchecked scalar result, overflow included. Floating-point addition is not associative: even with $k = 1$ the $W$ lanes hold $W$ separate partial sums, a different order from the scalar loop, so results differ in the last bits and tests must use a tolerance. A `checked` loop would throw where the vector code wraps.
-> Ref: rules/10_simd-intrinsics.md, Key concepts (Loop anatomy); Aula/class-10 deck, "Breaking the dependency chain: several vector accumulators"
+> Ref: rules/10_simd-intrinsics.md, Key concepts (Loop anatomy); Aula/class-10 deck, "Proposition 3: when reassociation is exact", "Worked example 3: answer and interpretation"
 
 ## empirics
 
@@ -118,7 +118,7 @@ Q: You run `[DisassemblyDiagnoser]` (or `DOTNET_JitDisasm`) on a `Vector256<int>
 - `zmm` registers must appear for the loop to count as vectorized, because `ymm` registers hold scalar values on x64
 <!-- YW5zOjA= -->
 > The listing is the proof that the vector path is what ran: 256-bit work uses `ymm` registers and packed instructions (`vpaddd`, `vmovdqu`, `vpcmpeqb`), while scalar `add`/`addss` in the hot loop means the fallback ran. `xmm` alone is not proof of failure (scalar tails use them), `zmm` is the 512-bit form, and a bounds check left in the hot loop is exactly what `LoadUnsafe` was meant to remove, so its presence is a finding.
-> Ref: rules/10_simd-intrinsics.md, Code patterns; Aula/class-10 deck, "Verify the code the JIT generated"
+> Ref: rules/10_simd-intrinsics.md, Code patterns; Aula/class-10 deck, "Motivation 2: the same sum, eight lanes at a time", "Worked example 1: what the JIT made of it (this machine)"
 
 Q: A kernel has `Vector512`, `Avx2`, `AdvSimd` and scalar paths, and your x64 machine supports AVX-512. How does the course say to show the slower x64 paths are correct, not just the fast one?
 - Run the tests in Debug, where the JIT ignores `IsSupported` and so executes every branch of the dispatch in turn
@@ -127,4 +127,4 @@ Q: A kernel has `Vector512`, `Avx2`, `AdvSimd` and scalar paths, and your x64 ma
 - Add `[DisassemblyDiagnoser]`, because the listing of the fast path also contains the code of every branch removed
 <!-- YW5zOjI= -->
 > The JIT folds `IsSupported`/`IsHardwareAccelerated` to constants for the machine, so on an AVX-512 box the other branches are never compiled and never tested. Turning the ISA off with the environment switches makes the JIT take the next path, which the tests then compare with the scalar reference for every length $0 \ldots 3W$ and unaligned starts. Removed branches do not appear in the listing; the `AdvSimd` path needs an Arm64 run.
-> Ref: rules/10_simd-intrinsics.md, Common pitfalls; Aula/class-10 deck, "Pitfalls"
+> Ref: rules/10_simd-intrinsics.md, Common pitfalls; Aula/class-10 deck, "ISA dispatch: one path per capability, scalar always present", "Testing a vector kernel", "Pitfalls 3: correctness and maintenance"

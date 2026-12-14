@@ -53,5 +53,5 @@ column, the Stopwatch-vs-BenchmarkDotNet comparison and the Amdahl calculation;
 ## Readings
 
 CS:APP 3e 1.9, 5.2; Watson 2e ch 1 (Performance Measurement and Tools); H&P 6e ch 1;
-Alls ch 5; Kokosa 2e ch 3; Fog optimizing_cpp §16, optimizing_assembly §18;
+Alls ch 5; Kokosa 2e ch 3; Fog optimizing_cpp §17, optimizing_assembly §18; Akinshin, *Pro .NET Benchmarking* ch 2-4;
 BenchmarkDotNet docs <https://benchmarkdotnet.org/articles/overview.html>.

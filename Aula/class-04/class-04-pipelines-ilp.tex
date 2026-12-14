@@ -6,12 +6,37 @@
 \date{}
 
 \lstset{language=[Sharp]C}
-\lstdefinelanguage{asmx}{morekeywords={mov,add,inc,cmp,jae,jl,call,vaddsd,vmovsd},sensitive=false,morecomment=[l]{;}}
+\lstdefinelanguage{asmx}{morekeywords={mov,add,sub,inc,dec,cmp,test,xor,lea,jg,jge,jl,jle,jne,je,jae,jb,jmp,jns,ret,call,push,pop,vmovsd,vmovaps,vmulsd,vaddsd,vxorps,movsxd,fld,fsd,addi,bne,stall,vmovsd,movq,addq,cmpq,jne},sensitive=false,morecomment=[l]{;},morecomment=[l]{//}}
+\newcommand{\obs}{\par\vspace{1pt}{\scriptsize\color{gray}Observed: .NET 10.0.1, Windows x64, Intel Core i7-9750H, \texttt{DOTNET\_JitDisasm}, Tier1.}\par}
 
 \begin{document}
 
+% =====================================================================
 \begin{frame}
   \titlepage
+\end{frame}
+
+\begin{frame}{Agenda}
+  \begin{columns}[T]
+    \begin{column}{0.5\textwidth}
+      \begin{enumerate}\small
+        \item Motivation: same $O(n)$, very different speed
+        \item Definitions: latency, throughput, CPE, pipeline, hazards, dependences
+        \item Pipelining: throughput, latency and their limits
+        \item The out-of-order superscalar core
+        \item The two bounds and the number of accumulators
+        \item The CS:APP playbook in C\#, listing by listing
+      \end{enumerate}
+    \end{column}
+    \begin{column}{0.5\textwidth}
+      \begin{enumerate}\small\setcounter{enumi}{6}
+        \item Bounds-check elimination in RyuJIT
+        \item Worked examples (CS:APP ch.~4--5, H\&P ch.~3, list L04)
+        \item Empirical side: CPE with BenchmarkDotNet, clock calibration, statistics, PMU counters, profiling
+        \item Pitfalls, exercises, lab, readings
+      \end{enumerate}
+    \end{column}
+  \end{columns}
 \end{frame}
 
 \begin{frame}{Where this sits}
@@ -37,14 +62,17 @@
 
 \begin{frame}{Learning goals}
   \begin{enumerate}
-    \item Explain pipelining, hazards, and superscalar out-of-order execution at the level of CS:APP 5.7.
-    \item Compute the \textbf{latency bound} and \textbf{throughput bound} of a loop from latency, issue time and capacity.
-    \item Draw the data-flow critical path of a reduction loop.
-    \item Apply loop unrolling, multiple accumulators and reassociation in C\#, and know why the JIT will not do them for FP.
-    \item Recognise when the JIT removes bounds checks, and what to do when it does not.
-    \item Apply the general playbook: hoisting, removing redundant memory references, strength reduction.
+    \item Explain pipelining, hazards and out-of-order superscalar execution well enough to predict a loop's speed.
+    \item Compute a loop's \textbf{latency bound} and \textbf{throughput bound} from latency, issue time and capacity.
+    \item Find the critical path (the loop-carried dependency chain) in C\# and in its disassembly.
+    \item Apply code motion, local accumulators, unrolling, multiple accumulators and reassociation in C\#, and know why the JIT will not do the last two for \texttt{double}.
+    \item Recognise when RyuJIT removes bounds checks, and when \texttt{Unsafe} is justified.
+    \item Measure CPE with BenchmarkDotNet and a clock calibration, and compare it with the prediction.
   \end{enumerate}
 \end{frame}
+
+% =====================================================================
+\section{Motivation}
 
 \begin{frame}{Motivation: the \texttt{combine} family (CS:APP ch.~5)}
   \centering\small
@@ -63,41 +91,268 @@
   \end{tabular}
 
   \medskip
-  Same sum or product of a \texttt{double[]}, same $O(n)$. The lab ports all seven to C\# and measures the CPE of each.
-  The \emph{why} is the content of this class.
+  Same product of a \texttt{double[]}, same $O(n)$, same result up to rounding.
 \end{frame}
 
-\begin{frame}{Pipelining}
-  \centering
-  \begin{tikzpicture}[x=1.0cm,y=0.5cm,st/.style={draw,minimum width=0.95cm,minimum height=0.42cm,font=\tiny,inner sep=0}]
-    \foreach \i in {0,...,4} {
-      \node[font=\scriptsize,left] at (-0.1,-\i) {instr \i};
-      \foreach \s/\c [count=\k from 0] in {IF/accent!15,ID/accent!30,EX/ok!25,MEM/warn!15,WB/gray!20}
-        \node[st,fill=\c] at ({\i+\k+0.5},-\i) {\s};
-    }
-    \foreach \t in {1,...,9} \node[font=\tiny] at ({\t-0.5},0.9) {\t};
-    \node[font=\scriptsize,right] at (9.1,0.9) {cycle};
-  \end{tikzpicture}
-  \begin{itemize}\small
-    \item Each stage works on a different instruction: once full, one instruction \emph{completes} per cycle
-          although each one takes 5 cycles (H\&P App.~C; CS:APP 4.4).
-    \item Throughput is set by the slowest stage; latency by the depth. Deep pipelines raise the clock but make every
-          flush (mispredicted branch, Class 05) more expensive.
-  \end{itemize}
+\begin{frame}{Motivation: measured on the course machine}
+  \centering\small
+  \begin{tabular}{lrrr}
+    \toprule
+    Version & Mean & Ratio & CPE (est.) \\
+    \midrule
+    \texttt{combine1} (calls, field) & 6,835.6 ns & 1.00 & 14.5 \\
+    \texttt{combine4} (local accumulator) & 1,726.3 ns & 0.26 & 3.65 \\
+    \texttt{combine6} ($2\times2$) & 915.2 ns & 0.14 & 1.94 \\
+    $16\times16$ & 573.9 ns & 0.08 & 1.21 \\
+    \bottomrule
+  \end{tabular}
+
+  \smallskip
+  {\scriptsize\color{gray}Measured: BenchmarkDotNet 0.15.8, DefaultJob, .NET 10.0.1, Windows 11, Intel Core i7-9750H; product of 1,000 \texttt{double}s; CPE $=8\,t/t_\text{IntChain}$ (Empirical side).}
+
+  \raggedright\small
+  Same work, $12\times$ apart. The step from \texttt{combine4} to $2\times2$ changes \emph{one register name} in the loop (next section) and halves the time.
 \end{frame}
 
-\begin{frame}{Hazards: when the pipeline cannot advance}
+\begin{frame}{Motivation: the question of this class}
   \begin{itemize}
-    \item \textbf{Data hazard}: an instruction needs a result not yet produced.
-          Forwarding (bypass) hides some; the rest stall. \emph{Loop-carried dependencies are data hazards
-          that repeat every iteration.}
-    \item \textbf{Control hazard}: the next fetch address depends on an unresolved branch $\Rightarrow$ predict and
-          speculate (Class 05).
-    \item \textbf{Structural hazard}: two instructions need the same unit in the same cycle (e.g.\ one divider).
+    \item All versions execute the same number of multiplications. The fastest one executes \emph{more} instructions in total than \texttt{combine4} (extra combining at the end) --- and is several times faster.
+    \item So instruction count is not the cost model. What is?
+    \item Answer of this class: a loop runs at the speed of its \textbf{longest chain of dependent operations}, unless it runs out of \textbf{execution resources} first.
+          Both limits can be computed before you measure.
   \end{itemize}
   \keyidea{The core is a parallel machine. Your loop is fast when it hands the core many
   \emph{independent} operations, and slow when every operation waits for the previous one.}
 \end{frame}
+
+% =====================================================================
+\section{Formal setup}
+
+\begin{frame}{Definitions: latency, throughput, CPE}
+  \begin{description}
+    \item[Latency] of an operation: cycles from when its inputs are ready to when its result is usable by a dependent operation.
+    \item[Throughput] rate at which operations complete in steady state (operations per cycle).
+    \item[CPE] cycles per element (CS:APP 5.2). For a loop over $n$ elements, fit
+          \[ T(n) \approx a + \mathrm{CPE}\cdot n, \]
+          $a$ = fixed overhead (call, setup, tail). CPE is the slope.
+  \end{description}
+  \small Latency and throughput are different questions: pipelined hardware raises throughput without lowering latency.
+  CPE is the unit in which both limits of this class are stated, and in which we measure.
+\end{frame}
+
+\begin{frame}{Definition: pipeline}
+  \textbf{Definition} (CS:APP 4.4; H\&P App.~C). A \emph{pipeline} splits the work of each instruction into $k$ \textbf{stages} separated by
+  \textbf{pipeline registers}. On each clock edge every instruction moves one stage forward, so up to $k$ instructions are in flight.
+  \begin{itemize}
+    \item Clock period $=$ (slowest stage delay) $+$ (register overhead).
+    \item In steady state one instruction \emph{completes} per cycle, although each one takes $k$ cycles.
+  \end{itemize}
+  \centering
+  \begin{tikzpicture}[x=1.0cm,y=0.5cm,st/.style={draw,minimum width=0.95cm,minimum height=0.42cm,font=\tiny,inner sep=0}]
+    \foreach \i in {0,...,3} {
+      \node[font=\scriptsize,left] at (-0.1,-\i) {instr \i};
+      \foreach \s/\c [count=\k from 0] in {IF/accent!15,ID/accent!30,EX/ok!25,MEM/warn!15,WB/gray!20}
+        \node[st,fill=\c] at ({\i+\k+0.5},-\i) {\s};
+    }
+    \foreach \t in {1,...,8} \node[font=\tiny] at ({\t-0.5},0.9) {\t};
+    \node[font=\scriptsize,right] at (8.1,0.9) {cycle};
+  \end{tikzpicture}
+\end{frame}
+
+\begin{frame}{Definition: hazards}
+  \textbf{Definition} (H\&P App.~C.2). A \emph{hazard} is a situation that prevents the next instruction from executing in its designated cycle.
+  \begin{itemize}
+    \item \textbf{Data hazard}: an instruction needs a result not yet produced.
+          Forwarding (bypass) hides some; the rest stall. \emph{Loop-carried dependencies are data hazards that repeat every iteration.}
+    \item \textbf{Control hazard}: the next fetch address depends on an unresolved branch $\Rightarrow$ predict and speculate (Class 05).
+    \item \textbf{Structural hazard}: two instructions need the same unit in the same cycle (e.g.\ one divider).
+  \end{itemize}
+  \small Hazards are why the ideal ``one instruction per cycle per pipeline'' is not reached; most of this class is about data hazards.
+\end{frame}
+
+\begin{frame}{Definition: dependences}
+  \textbf{Definition} (H\&P 3.1). For instructions $i$ before $j$:
+  \begin{itemize}
+    \item \textbf{true (data) dependence}, RAW: $j$ reads a value $i$ writes;
+    \item \textbf{anti-dependence}, WAR: $j$ writes a name $i$ reads;
+    \item \textbf{output dependence}, WAW: both write the same name.
+  \end{itemize}
+  WAR and WAW are \emph{name} dependences: no value flows; renaming the register removes them. Only true dependences constrain an out-of-order core.
+
+  \medskip
+  \textbf{Definition.} A \emph{loop-carried dependence} is a true dependence from iteration $t$ to iteration $t+1$ (e.g.\ \texttt{acc = acc * d[i]}).
+  The \emph{critical path} is the longest chain of true dependences through the whole loop.
+\end{frame}
+
+\begin{frame}{Definition: operation characteristics (CS:APP 5.7.2)}
+  \begin{columns}[T]
+    \begin{column}{0.55\textwidth}
+      \centering\footnotesize
+      \begin{tabular}{lcccccc}
+        \toprule
+        & \multicolumn{3}{c}{Integer} & \multicolumn{3}{c}{Floating point}\\
+        \cmidrule(lr){2-4}\cmidrule(lr){5-7}
+        Operation & $L$ & Issue & $C$ & $L$ & Issue & $C$\\
+        \midrule
+        Addition & 1 & 1 & 4 & 3 & 1 & 1\\
+        Multiplication & 3 & 1 & 1 & 5 & 1 & 2\\
+        Division & 3--30 & 3--30 & 1 & 3--15 & 3--15 & 1\\
+        \bottomrule
+      \end{tabular}
+
+      \scriptsize CS:APP 3e Fig.~5.12, its reference machine (Intel Core i7 Haswell).
+    \end{column}
+    \begin{column}{0.43\textwidth}
+      \small
+      \begin{itemize}
+        \item $L$, \textbf{latency}: cycles until the result is usable.
+        \item \textbf{Issue time}: minimum cycles between two independent operations on one unit (1 = fully pipelined).
+        \item $C$, \textbf{capacity}: number of units that can perform it.
+      \end{itemize}
+    \end{column}
+  \end{columns}
+  \medskip
+  \small Your core differs: the course machine is a Coffee Lake (Skylake family). Take $L$ and $C$ from Fog's \emph{instruction\_tables} or uops.info --- or measure them, as we do below.
+\end{frame}
+
+% =====================================================================
+\section{Pipelining}
+
+\begin{frame}{Proposition: throughput and latency of a pipeline}
+  \textbf{Setting} (CS:APP 4.4.1--4.4.3). Combinational logic of total delay $D$ split into $k$ stages of delays $d_1,\dots,d_k$ ($\sum d_j = D$), each followed by a register of delay $r$.
+
+  \medskip
+  \textbf{Proposition.}
+  \[
+    \text{period} = \max_j d_j + r, \qquad
+    \text{throughput} = \frac{1}{\max_j d_j + r}, \qquad
+    \text{latency} = k\,(\max_j d_j + r).
+  \]
+  \textbf{Derivation.}
+  \begin{enumerate}\small
+    \item All registers share one clock, so the clock cannot tick before the slowest stage's result is stable and stored: $\max_j d_j + r$.
+    \item One instruction leaves the last stage per tick: throughput is the inverse of the period.
+    \item An instruction crosses $k$ stages, one tick each: latency is $k$ periods (not $D + r$).
+  \end{enumerate}
+  \small With uniform stages $d_j = D/k$: throughput $= 1/(D/k + r)$, latency $= D + kr$.
+\end{frame}
+
+\begin{frame}{Corollary: the two limits of pipelining}
+  \begin{columns}[T]
+    \begin{column}{0.5\textwidth}
+      \textbf{Nonuniform partitioning}: the slowest stage sets the clock. Extra registers help only if they cut the maximum.
+
+      \medskip
+      \textbf{Diminishing returns}: as $k\to\infty$,
+      \[ \frac{1}{D/k + r} \;\to\; \frac{1}{r}, \qquad D + kr \to \infty. \]
+      The register overhead caps throughput, and latency keeps growing.
+
+      \medskip\small
+      Software analogue: each extra stage (a call, a copy, a queue hop) adds fixed overhead.
+    \end{column}
+    \begin{column}{0.47\textwidth}
+      \centering
+      \begin{tikzpicture}[x=0.36cm,y=0.075cm]
+        \draw[-{Stealth}] (0,0) -- (16,0) node[right,font=\tiny] {$k$};
+        \draw[-{Stealth}] (0,0) -- (0,55) node[above,font=\tiny] {GIPS};
+        \draw[dashed,warn] (0,50) -- (15,50) node[right,font=\tiny] {50};
+        \draw[thick,accent,domain=1:15,samples=40] plot (\x,{1000*\x/(300+20*\x)});
+        \foreach \k in {1,6,15} \fill[accent] (\k,{1000*\k/(300+20*\k)}) circle (2pt);
+        \node[font=\tiny,right] at (1.2,7) {3.12};
+        \node[font=\tiny,above] at (6,14.3) {14.29};
+        \node[font=\tiny,above] at (15,25) {25.0};
+        \foreach \k in {5,10,15} \node[font=\tiny,below] at (\k,0) {\k};
+      \end{tikzpicture}
+
+      \scriptsize Throughput $1000k/(300+20k)$ GIPS for $D=300$ ps, $r=20$ ps (CS:APP Fig.~4.32 numbers; PP 4.29 below).
+    \end{column}
+  \end{columns}
+\end{frame}
+
+\begin{frame}{Worked example 1 (CS:APP PP 4.28): where to put the registers --- problem}
+  {\footnotesize Source: CS:APP 3e, \S4.4.3, Practice Problem 4.28, pp.~453--454; solution at the chapter end (pp.~525--526). List L04, Q1.}
+
+  \medskip\small
+  Suppose we analyze the combinational logic of Figure 4.32 and determine that it can be separated into a
+  sequence of six blocks, named A to F, having delays of 80, 30, 60, 50, 70, and 10 ps, respectively.
+  We can create pipelined versions of this design by inserting pipeline registers between pairs of these blocks.
+  Assume that a pipeline register has a delay of 20 ps.
+
+  \smallskip
+  \centering
+  \begin{tabular}{|c|c|c|c|c|c|c|}
+    \hline
+    A: 80 & B: 30 & C: 60 & D: 50 & E: 70 & F: 10 & Reg: 20\\
+    \hline
+  \end{tabular}
+
+  \raggedright
+  \begin{enumerate}[A.]
+    \item Inserting a single register gives a two-stage pipeline. Where should it go to maximize throughput? Throughput and latency?
+    \item Where should two registers be inserted (three stages)? Throughput and latency?
+    \item Where should three registers be inserted (four stages)? Throughput and latency?
+    \item What is the minimum number of stages that would yield the maximum achievable throughput? Describe it.
+  \end{enumerate}
+\end{frame}
+
+\begin{frame}{Worked example 1: method, steps, answer}
+  \textbf{Method}: period $=\max(\text{stage sums})+20$ ps; throughput $=1000/\text{period}$ GIPS; latency $=\text{stages}\times\text{period}$.
+
+  \medskip
+  \centering\footnotesize
+  \begin{tabular}{clccc}
+    \toprule
+    Stages & Best split & Period (ps) & Throughput (GIPS) & Latency (ps) \\
+    \midrule
+    2 & A--C (170) $|$ D--F (130) & 190 & 5.26 & 380 \\
+    3 & A--B (110) $|$ C--D (110) $|$ E--F (80) & 130 & 7.69 & 390 \\
+    4 & A (80) $|$ B--C (90) $|$ D (50) $|$ E--F (80) & 110 & 9.09 & 440 \\
+    5 & A $|$ B $|$ C $|$ D $|$ E--F & 100 & 10.00 & 500 \\
+    \bottomrule
+  \end{tabular}
+
+  \medskip\raggedright\small
+  \textbf{D}: block A alone needs 80 ps and cannot be split, so no design beats $80+20=100$ ps; five stages reach it, a sixth only adds latency.
+  \textbf{Answer} as in the book; a brute force over all register placements (\texttt{Listas/check/L04-check.py}) gives the same splits.
+  \textbf{Interpretation}: throughput is set by the worst stage, latency by the count of stages.
+\end{frame}
+
+\begin{frame}{Worked example 2 (CS:APP PP 4.29): diminishing returns}
+  {\footnotesize Source: CS:APP 3e, \S4.4.3, Practice Problem 4.29, pp.~454--455; solution at the chapter end (p.~526). List L04, Q2.}
+
+  \medskip\small
+  Suppose we could take the system of Figure 4.32 (300 ps of logic, 20 ps register) and divide it into an arbitrary number of pipeline stages $k$, each having a delay of $300/k$, and with each pipeline register having a delay of 20 ps.
+  A.~What would be the latency and the throughput of the system, as functions of $k$? B.~What would be the ultimate limit on the throughput?
+
+  \medskip
+  \textbf{Steps.} Each stage takes $300/k+20$ ps, so
+  \[
+    \text{latency}(k)=k\Big(\frac{300}{k}+20\Big)=300+20k\ \text{ps},\qquad
+    \text{throughput}(k)=\frac{1000k}{300+20k}\ \text{GIPS}.
+  \]
+  Checks: $k=1$ gives 3.12 GIPS (Fig.~4.32); $k=6$ gives 14.29 GIPS and 420 ps (Fig.~4.37).
+
+  \textbf{Answer.} As $k\to\infty$ the throughput tends to $1000/20 = 50$ GIPS, while latency grows without bound (the book's answer).
+\end{frame}
+
+\begin{frame}{Worked example 3 (H\&P App.~C): speedup from pipelining}
+  {\footnotesize Source: Hennessy \& Patterson, CA:AQA 6e, Appendix C, Example on p.~C-10 [PDF p.~784]; answer given in the text.}
+
+  \medskip\small
+  \emph{Consider the unpipelined processor in the previous section. Assume that it has a 4 GHz clock (or a 0.5 ns clock cycle) and that it uses four cycles for ALU operations and branches and five cycles for memory operations. Assume that the relative frequencies of these operations are 40\%, 20\%, and 40\%, respectively. Suppose that due to clock skew and setup, pipelining the processor adds 0.1 ns of overhead to the clock. Ignoring any latency impact, how much speedup in the instruction execution rate will we gain from a pipeline?}
+
+  \medskip
+  \textbf{Steps.}
+  \begin{enumerate}
+    \item Unpipelined: $0.5\ \text{ns}\times\big((40\%+20\%)\times4 + 40\%\times5\big) = 0.5 \times 4.4 = 2.2$ ns per instruction.
+    \item Pipelined: one instruction per (slowest stage $+$ overhead) $= 0.5+0.1 = 0.6$ ns.
+    \item Speedup $= 2.2/0.6 \approx 3.7$.
+  \end{enumerate}
+  \textbf{Interpretation}: the fixed 0.1 ns overhead is the $r$ of our proposition; by Amdahl's law it, not the depth, limits the speedup.
+\end{frame}
+
+% =====================================================================
+\section{The out-of-order core}
 
 \begin{frame}{A superscalar out-of-order core (CS:APP 5.7, simplified)}
   \centering
@@ -106,7 +361,7 @@
       arr/.style={-{Stealth},thick}]
     \node[blk,fill=accent!12,minimum width=3.2cm] (fe) at (0,2) {Front end: fetch, branch\\predictor, decode to $\mu$ops};
     \node[blk,fill=accent!20,minimum width=3.2cm] (rn) at (4.4,2) {Rename / allocate\\reorder buffer (ROB)};
-    \node[blk,fill=accent!12,minimum width=2.6cm] (sch) at (8.4,2) {Scheduler\\(reservation stations)};
+    \node[blk,fill=accent!12,minimum width=2.6cm] (sch) at (8.4,2) {Scheduler\\(reservation station)};
     \foreach \u/\x in {ALU/5.6,ALU/6.85,{FP add}/8.1,{FP mul}/9.35,Load/10.6,Store/11.85} \node[blk,fill=ok!15,minimum width=1.1cm,font=\tiny] at (\x,0.3) {\u};
     \node[blk,fill=warn!12,minimum width=3.2cm] (ret) at (0,0.3) {Retirement: commit in\\program order};
     \node[blk,fill=gray!12,minimum width=2.4cm] (l1) at (11.2,2) {L1 data cache};
@@ -119,221 +374,642 @@
     \draw[arr,<->] (l1.east) -| (12.7,0.3) -- (12.42,0.3);
   \end{tikzpicture}
   \begin{itemize}\small
-    \item Many instructions are in flight; each $\mu$op runs as soon as its inputs are ready (data-flow order).
-    \item Register renaming removes false dependencies; the ROB retires in order, so speculation can be undone.
-    \item Several functional units, each \emph{pipelined}: an FP adder can start a new add every cycle.
+    \item Many instructions are in flight; each $\mu$op runs as soon as its inputs are ready (data-flow order), not in program order.
+    \item Several functional units, each \emph{pipelined}: an FP multiplier can start a new multiply every cycle.
+    \item The machine runs ahead across many loop iterations, limited only by true dependences and resources.
   \end{itemize}
 \end{frame}
 
-\begin{frame}{Latency, issue time, capacity --- and the two bounds}
+\begin{frame}[fragile]{Register renaming removes name dependences}
   \begin{columns}[T]
-    \begin{column}{0.52\textwidth}
-      \centering\footnotesize
-      \begin{tabular}{lccc}
-        \toprule
-        Operation & Latency & Issue & Capacity \\
-        \midrule
-        integer add & 1 & 1 & 4 \\
-        integer mul & 3 & 1 & 1 \\
-        FP add & 3 & 1 & 1 \\
-        FP mul & 5 & 1 & 2 \\
-        \bottomrule
-      \end{tabular}
-
-      \scriptsize CS:APP 3e Fig.~5.12, its Intel Haswell reference machine. \textbf{Your core differs}: look it up in Fog's \emph{instruction\_tables}.
+    \begin{column}{0.5\textwidth}
+\begin{lstlisting}[language=asmx]
+; as written (architectural registers)
+vmulsd xmm0, xmm0, [rcx]      ; (1)
+vmovsd xmm1, [rcx+8]          ; (2)
+vmulsd xmm1, xmm1, [rcx+16]   ; (3)
+vmovsd xmm1, [rcx+24]         ; (4) WAW with (3)
+\end{lstlisting}
+\begin{lstlisting}[language=asmx]
+; after renaming (physical registers)
+p7  <- p3 * M[rcx]            ; (1)
+p8  <- M[rcx+8]               ; (2)
+p9  <- p8 * M[rcx+16]         ; (3)
+p10 <- M[rcx+24]              ; (4) independent
+\end{lstlisting}
+      {\scriptsize Illustration (not a JIT listing).}
     \end{column}
-    \begin{column}{0.45\textwidth}
-      \small
-      \textbf{Latency bound}: a chain of dependent ops
-      \[ \text{CPE} \geq L \]
-      \textbf{Throughput bound}: all units busy
-      \[ \text{CPE} \geq \frac{\text{issue time}}{\text{capacity}} \]
-      Loads count too: 2 load units $\Rightarrow$ CPE $\geq 0.5$ per element loaded.
+    \begin{column}{0.48\textwidth}
+      \begin{itemize}\small
+        \item The rename stage maps each \emph{write} of an architectural register to a fresh physical register (H\&P 3.4; Fog MA ch.~11 ``Register renaming'').
+        \item (4) no longer waits for (3): the WAW name dependence is gone. Only RAW chains remain, e.g.\ (2)$\to$(3).
+        \item Consequence: reusing \texttt{xmm1} for unrelated values costs nothing. Reusing \texttt{xmm0} \emph{as an accumulator} does: that is a true dependence.
+        \item Zeroing idioms (\texttt{vxorps x,x,x}) are recognised and break dependences.
+      \end{itemize}
     \end{column}
   \end{columns}
+\end{frame}
+
+\begin{frame}{The reorder buffer and in-order retirement}
+  \begin{itemize}
+    \item Every $\mu$op gets a ROB entry at rename, in program order; it may execute out of order; it \textbf{retires} (updates architectural state) only when all older $\mu$ops have retired.
+    \item Therefore a mispredicted branch or a faulting load can be undone: younger results are simply discarded (speculation, Class 05).
+    \item The ROB size bounds how far the core can run ahead: a long-latency chain (or a cache miss, Class 06) fills it and then the front end stalls.
+    \item The reservation station holds $\mu$ops waiting for operands; when it is full, rename stalls even if the ROB has room.
+  \end{itemize}
+  \keyidea{Out-of-order execution hides latency only if there is independent work within the window. Your loop decides whether there is.}
+\end{frame}
+
+\begin{frame}{The course machine: Coffee Lake (Skylake family)}
+  \begin{columns}[T]
+    \begin{column}{0.56\textwidth}
+      \footnotesize Intel Core i7-9750H, 9th generation Core = Coffee Lake; Fog describes it in the Skylake chapter:
+      \begin{itemize}\scriptsize
+        \item designed for a throughput of 4 instructions (fused $\mu$ops) per clock;
+        \item reorder buffer of 224 entries; reservation station of 97;
+        \item 8 execution ports; FP add, multiply and FMA on \textbf{ports 0 and 1};
+        \item two load ports (2, 3) and one store port (4): 2 reads + 1 write per clock;
+        \item branch misprediction penalty measured at 16--20 clock cycles (Class 05).
+      \end{itemize}
+      {\scriptsize Fog, \emph{The microarchitecture of Intel, AMD and VIA CPUs} (version on disk: 2023-05-26), ch.~11, Table 11.1.}
+    \end{column}
+    \begin{column}{0.41\textwidth}
+      \centering
+      \begin{tikzpicture}[p/.style={draw,minimum width=0.62cm,minimum height=1.6cm,font=\tiny,align=center,inner sep=1pt}]
+        \node[p,fill=ok!20] at (0,0) {P0\\ALU\\FP\\mul\\add};
+        \node[p,fill=ok!20] at (0.68,0) {P1\\ALU\\FP\\mul\\add};
+        \node[p,fill=accent!15] at (1.36,0) {P5\\ALU\\vec};
+        \node[p,fill=accent!15] at (2.04,0) {P6\\ALU\\br};
+        \node[p,fill=warn!15] at (2.72,0) {P2\\load};
+        \node[p,fill=warn!15] at (3.40,0) {P3\\load};
+        \node[p,fill=gray!15] at (4.08,0) {P4\\store};
+        \node[p,fill=gray!15] at (4.76,0) {P7\\st.\\addr};
+      \end{tikzpicture}
+
+      \scriptsize Ports, simplified from Fog Table 11.1.
+    \end{column}
+  \end{columns}
+  \smallskip
+  \footnotesize Two FP multiply/add units: $C=2$ for FP multiply \emph{and} FP add here (CS:APP's Haswell had $C=1$ for FP add). Latencies: measured below.
+\end{frame}
+
+% =====================================================================
+\section{The two bounds}
+
+\begin{frame}{Proposition: the latency bound}
+  \textbf{Proposition} (CS:APP 5.7.2). If each iteration of a loop extends a chain of true dependences by $m$ operations of latency $L$ per element,
+  \[ \mathrm{CPE} \;\ge\; m \cdot L. \]
+  \textbf{Proof.}
+  \begin{enumerate}
+    \item The chain over $n$ elements has $nm$ operations, each of which cannot start before its predecessor's result is ready.
+    \item So the last one finishes no earlier than $nmL$ cycles after the first starts: $T(n) \ge nmL$.
+    \item Dividing by $n$: $\mathrm{CPE} \ge mL$, whatever the number of units, the ROB size or the clock. \hfill$\square$
+  \end{enumerate}
+  \small Example: \texttt{acc *= d[i]} has $m=1$ multiply per element on the chain: $\mathrm{CPE}\ge L_{\times}$.
+  Only changing the \emph{chain} (not the hardware) moves this bound.
+\end{frame}
+
+\begin{frame}{Proposition: the throughput bound}
+  \textbf{Proposition} (CS:APP 5.7.2). If each element needs $u_r$ operations of a kind that $C_r$ units can each start once per issue time $I_r$,
+  \[ \mathrm{CPE} \;\ge\; \max_r \frac{u_r\, I_r}{C_r}. \]
+  \textbf{Proof.} In $T$ cycles resource $r$ can start at most $C_r T / I_r$ operations; it must start $n u_r$; so $T \ge n u_r I_r / C_r$ for every $r$. \hfill$\square$
+
   \medskip
-  \small Example (CS:APP numbers): a \texttt{double} sum with one accumulator is latency-bound at CPE $\approx 3$; the hardware could do 1.
-\end{frame}
-
-\begin{frame}[fragile]{\texttt{combine1}, \texttt{combine2}, \texttt{combine4} in C\#}
-\begin{lstlisting}
-public sealed class Vec
-{
-    private readonly double[] _d;
-    public Vec(double[] d) => _d = d;
-    public int Length => _d.Length;
-    public bool Get(int i, out double v)                  // checked accessor, as in CS:APP
-    { if ((uint)i >= (uint)_d.Length) { v = 0; return false; } v = _d[i]; return true; }
-    public double[] Data => _d;
-}
-
-static void Combine1(Vec v, ref double dest)
-{ dest = 0; for (int i = 0; i < v.Length; i++) { v.Get(i, out var x); dest += x; } }
-
-static void Combine4(Vec v, ref double dest)
-{ double[] d = v.Data; double acc = 0; for (int i = 0; i < d.Length; i++) acc += d[i]; dest = acc; }
-\end{lstlisting}
-  \small
-  Unlike C at \texttt{-O1}, the JIT will probably \textbf{inline} \texttt{Length} and \texttt{Get}: the gap between
-  \texttt{combine1} and \texttt{combine2} may vanish. Check the listing before explaining a number.
-\end{frame}
-
-\begin{frame}[fragile]{\texttt{combine3}: why a \texttt{ref} accumulator is slow}
-\begin{lstlisting}
-static void Combine3(double[] d, ref double dest)
-{
-    dest = 0;
-    for (int i = 0; i < d.Length; i++)
-        dest += d[i];          // load dest, add, store dest -- every iteration
-}
-// legal call that the JIT must respect:
-Combine3(arr, ref arr[^1]);    // dest aliases the last element
-\end{lstlisting}
+  \textbf{Resources that count}:
   \begin{itemize}\small
-    \item \texttt{dest} may \textbf{alias} an element of \texttt{d}; the JIT must keep the load and store in each
-          iteration (memory aliasing, CS:APP 5.1 and 5.6).
-    \item The loop-carried chain now goes through memory: store $\to$ load forwarding adds latency to every element.
-    \item \textbf{Fix}: accumulate in a local (\texttt{combine4}) and write once. The same applies to fields:
-          \texttt{this.\_sum += x} in a loop is a memory chain; copy the field to a local first.
+    \item functional units (FP multipliers, adders);
+    \item \textbf{load ports}: with 2 load units and 1 load per element, $\mathrm{CPE}\ge 0.5$; two loads per element (inner product) give $\ge 1$;
+    \item the front end: about 4 fused $\mu$ops per cycle on this core (loop overhead counts here).
   \end{itemize}
 \end{frame}
 
-\begin{frame}{Data flow: the critical path}
+\begin{frame}{Theorem: how many accumulators}
+  \textbf{Claim.} Split a reduction with an associative operation (latency $L$, capacity $C$, issue 1) into $k$ independent accumulators. Then
+  \[ \mathrm{CPE} \;\ge\; \max\!\Big(\frac{L}{k},\ \frac{1}{C}\Big), \qquad \text{and the throughput bound is reached once } k \ge L\cdot C. \]
+  \textbf{Derivation.}
+  \begin{enumerate}\small
+    \item Each accumulator carries a chain over $n/k$ elements: by the latency bound, $T \ge (n/k)L$, so $\mathrm{CPE}\ge L/k$.
+    \item The units still have to do $n$ operations: $\mathrm{CPE}\ge 1/C$.
+    \item $L/k \le 1/C \iff k \ge LC$ (Little's law: operations in flight $=$ throughput $\times$ latency $= C\cdot L$).
+  \end{enumerate}
+  \small CS:APP's Haswell: FP add $L=3, C=1 \Rightarrow k\ge3$; FP mul $L=5, C=2 \Rightarrow k\ge10$ (CS:APP 5.9.1).
+  Upper limit: registers (16 \texttt{xmm} without AVX-512).
+\end{frame}
+
+\begin{frame}{Data flow: one accumulator vs.\ two}
   \centering
   \begin{tikzpicture}[op/.style={circle,draw,fill=accent!15,inner sep=1pt,font=\scriptsize,minimum size=0.55cm},
                       ld/.style={draw,fill=gray!15,font=\tiny,inner sep=2pt},arr/.style={-{Stealth}}]
     \node[font=\scriptsize] at (1.8,1.0) {one accumulator};
     \foreach \i in {0,...,3} {
       \node[ld] (l\i) at (\i*1.1,0.3) {ld};
-      \node[op] (a\i) at (\i*1.1+0.4,-0.6) {+};
+      \node[op] (a\i) at (\i*1.1+0.4,-0.6) {$\times$};
       \draw[arr] (l\i) -- (a\i);
     }
     \foreach \i/\j in {0/1,1/2,2/3} \draw[arr,very thick,warn] (a\i) -- (a\j);
-    \node[font=\tiny,warn] at (1.8,-1.2) {$n$ adds in sequence: CPE $\geq L$};
+    \node[font=\tiny,warn] at (1.8,-1.2) {$n$ multiplies in sequence: CPE $\geq L$};
 
     \begin{scope}[xshift=6.3cm]
       \node[font=\scriptsize] at (1.8,1.0) {two accumulators};
       \foreach \i in {0,...,3} {
         \node[ld] (m\i) at (\i*1.1,0.3) {ld};
       }
-      \node[op] (b0) at (0.4,-0.6) {+}; \node[op] (b2) at (2.6,-0.6) {+};
-      \node[op,fill=ok!20] (c1) at (1.5,-1.5) {+}; \node[op,fill=ok!20] (c3) at (3.7,-1.5) {+};
+      \node[op] (b0) at (0.4,-0.6) {$\times$}; \node[op] (b2) at (2.6,-0.6) {$\times$};
+      \node[op,fill=ok!20] (c1) at (1.5,-1.5) {$\times$}; \node[op,fill=ok!20] (c3) at (3.7,-1.5) {$\times$};
       \draw[arr] (m0) -- (b0); \draw[arr] (m2) -- (b2); \draw[arr] (m1) -- (c1); \draw[arr] (m3) -- (c3);
       \draw[arr,very thick,warn] (b0) -- (b2); \draw[arr,very thick,ok] (c1) -- (c3);
       \node[font=\tiny,ok!60!black] at (1.9,-2.1) {two chains of $n/2$: CPE $\geq L/2$};
     \end{scope}
   \end{tikzpicture}
   \begin{itemize}\small
-    \item Loads are independent of each other and run ahead; the \textbf{adds through the accumulator} form the chain.
+    \item Loads depend only on the index: they run ahead. The \textbf{operations through the accumulator} form the chain.
     \item The loop runs at the speed of its longest dependency chain, not at the count of its instructions.
   \end{itemize}
 \end{frame}
 
-\begin{frame}[fragile]{\texttt{combine5}: $k\times1$ unrolling}
+\begin{frame}[fragile]{From a listing to its data-flow graph (CS:APP 5.7.3)}
+  \begin{columns}[T]
+    \begin{column}{0.5\textwidth}
+\begin{lstlisting}[language=asmx]
+; K04:Combine4 (Tier1), loop
+G_M000_IG04:
+       vmulsd   xmm0, xmm0, qword ptr [rcx]
+       add      rcx, 8
+       dec      eax
+       jne      SHORT G_M000_IG04
+\end{lstlisting}
+      \obs
+      \small
+      \begin{enumerate}
+        \item Split each instruction into operations: \texttt{load}, \texttt{mul}, \texttt{add}, \texttt{dec}, \texttt{jne}.
+        \item Classify registers: loop-carried (\texttt{xmm0}, \texttt{rcx}, \texttt{eax}) vs.\ temporary.
+        \item Keep only paths from carried register to carried register.
+      \end{enumerate}
+    \end{column}
+    \begin{column}{0.48\textwidth}
+      \centering
+      \begin{tikzpicture}[op/.style={draw,rounded corners,fill=accent!12,font=\scriptsize,minimum width=1.1cm},reg/.style={font=\scriptsize},arr/.style={-{Stealth},thick}]
+        \node[reg] (x0) at (0,0) {\texttt{xmm0}}; \node[reg] (r0) at (2.2,0) {\texttt{rcx}}; \node[reg] (e0) at (4.2,0) {\texttt{eax}};
+        \node[op,fill=gray!15] (ld) at (2.2,-1.1) {load};
+        \node[op,fill=warn!15] (mul) at (0,-2.2) {mul};
+        \node[op] (add) at (3.2,-2.2) {add};
+        \node[op] (dec) at (4.2,-1.1) {dec};
+        \node[reg] (x1) at (0,-3.3) {\texttt{xmm0}}; \node[reg] (r1) at (3.2,-3.3) {\texttt{rcx}}; \node[reg] (e1) at (4.2,-3.3) {\texttt{eax}};
+        \draw[arr] (r0) -- (ld); \draw[arr] (ld) -- (mul); \draw[arr,warn,very thick] (x0) -- (mul); \draw[arr,warn,very thick] (mul) -- (x1);
+        \draw[arr] (r0) -- (add); \draw[arr] (add) -- (r1); \draw[arr] (e0) -- (dec); \draw[arr] (dec) -- (e1);
+      \end{tikzpicture}
+
+      \scriptsize Critical path: \texttt{xmm0} $\to$ mul $\to$ \texttt{xmm0}, one multiply per element; the \texttt{rcx} and \texttt{eax} chains are 1-cycle integer ops.
+    \end{column}
+  \end{columns}
+\end{frame}
+
+% =====================================================================
+\section{The playbook in C\#}
+
+\begin{frame}[fragile]{\texttt{combine1} in C\#: accessors and a field accumulator}
 \begin{lstlisting}
-static double Combine5(double[] d)          // 2 x 1
+sealed class Combiner(double[] data)
 {
-    double acc = 0;
-    int i = 0;
-    for (; i + 1 < d.Length; i += 2)
-        acc = (acc + d[i]) + d[i + 1];        // still ONE chain through acc
-    for (; i < d.Length; i++) acc += d[i];   // tail
+    private readonly double[] _data = data;
+    private double _acc;
+    public double Combine1()
+    {
+        _acc = 1.0;
+        for (int i = 0; i < Length(); i++) _acc *= Get(i);
+        return _acc;
+    }
+    [MethodImpl(MethodImplOptions.NoInlining)] int Length() => _data.Length;
+    [MethodImpl(MethodImplOptions.NoInlining)] double Get(int i) => _data[i];
+}
+\end{lstlisting}
+  \small \texttt{NoInlining} reproduces CS:APP's \texttt{-O1} situation (real calls). Without it the JIT inlines both accessors: next frames show both.
+  Code pattern: \texttt{rules/04\_pipelines-ilp.md}; check program: \texttt{Listas/check/L04/}.
+\end{frame}
+
+\begin{frame}[fragile]{\texttt{combine1}: the listing}
+  \begin{columns}[T]
+    \begin{column}{0.56\textwidth}
+\begin{lstlisting}[language=asmx]
+; Combiner:Combine1():double:this (Tier1), loop
+G_M000_IG03:
+       vmovsd   xmm0, qword ptr [rbx+0x10]   ; load _acc
+       vmovsd   qword ptr [rsp+0x20], xmm0   ; spill: call follows
+       mov      rcx, rbx
+       mov      edx, esi
+       call     [Combiner:Get(int):double:this]
+       vmulsd   xmm0, xmm0, qword ptr [rsp+0x20]
+       vmovsd   qword ptr [rbx+0x10], xmm0   ; store _acc
+       inc      esi
+       mov      rcx, rbx
+       call     [Combiner:Length():int:this]
+       cmp      eax, esi
+       jg       SHORT G_M000_IG03
+\end{lstlisting}
+      \obs
+    \end{column}
+    \begin{column}{0.42\textwidth}
+      \begin{itemize}\small
+        \item \texttt{this} is in \texttt{rbx} (callee-saved: it must survive the calls); \texttt{\_acc} is at \texttt{[rbx+0x10]}.
+        \item Two calls per element; \texttt{xmm0} is caller-saved, so \texttt{\_acc} is spilled to \texttt{[rsp+0x20]} around \texttt{Get}.
+        \item The chain runs through memory: load \texttt{\_acc}, multiply, store \texttt{\_acc}, next iteration loads it again.
+      \end{itemize}
+    \end{column}
+  \end{columns}
+\end{frame}
+
+\begin{frame}[fragile]{The same loop with inlinable accessors (L04 Q8)}
+  \begin{columns}[T]
+    \begin{column}{0.56\textwidth}
+\begin{lstlisting}[language=asmx]
+; Combiner:Combine1Inl():double:this (Tier1), loop
+G_M000_IG03:
+       vmovsd   xmm0, qword ptr [rcx+0x10]   ; load _acc
+       mov      r8, rdx
+       cmp      eax, dword ptr [r8+0x08]     ; bounds check
+       jae      SHORT G_M000_IG06
+       vmulsd   xmm0, xmm0, qword ptr [r8+8*rax+0x10]
+       vmovsd   qword ptr [rcx+0x10], xmm0   ; store _acc
+       inc      eax
+       cmp      dword ptr [rdx+0x08], eax    ; reload Length
+       jg       SHORT G_M000_IG03
+\end{lstlisting}
+      \obs
+    \end{column}
+    \begin{column}{0.42\textwidth}
+      \begin{itemize}\scriptsize
+        \item The calls are gone (inlined), but \texttt{\_acc} still goes to memory every iteration: the JIT does not keep a heap field in a register across this loop.
+        \item The bounds check stays: the bound reaches the loop through an inlined accessor on a field.
+        \item \texttt{Length} is re-read every iteration.
+        \item Chain per element: multiply + store-to-load forwarding.
+      \end{itemize}
+    \end{column}
+  \end{columns}
+  \scriptsize Answers L04 Q8 (a)--(b). Unlike C at \texttt{-O1}, inlining makes much of \texttt{combine1}$\to$\texttt{combine2} vanish; the memory chain does not.
+\end{frame}
+
+\begin{frame}[fragile]{\texttt{combine2}: code motion (CS:APP 5.4)}
+  \begin{columns}[T]
+    \begin{column}{0.45\textwidth}
+\begin{lstlisting}
+public double Combine2()
+{
+    _acc = 1.0;
+    int n = Length();        // hoisted
+    for (int i = 0; i < n; i++)
+        _acc *= Get(i);
+    return _acc;
+}
+\end{lstlisting}
+      \small
+      \textbf{Code motion}: move a computation whose value does not change in the loop out of it.
+      The JIT can hoist only what it can \emph{prove} invariant; a non-inlined call is opaque, so here it is your job.
+    \end{column}
+    \begin{column}{0.53\textwidth}
+\begin{lstlisting}[language=asmx]
+; Combiner:Combine2 (Tier1), loop
+G_M000_IG03:
+       vmovsd   xmm0, qword ptr [rbx+0x10]
+       vmovsd   qword ptr [rsp+0x28], xmm0
+       mov      rcx, rbx
+       mov      edx, edi
+       call     [Combiner:Get(int):double:this]
+       vmulsd   xmm0, xmm0, qword ptr [rsp+0x28]
+       vmovsd   qword ptr [rbx+0x10], xmm0
+       inc      edi
+       cmp      edi, esi                 ; n in esi
+       jl       SHORT G_M000_IG03
+\end{lstlisting}
+      \obs
+      \small One call per element instead of two.
+    \end{column}
+  \end{columns}
+\end{frame}
+
+\begin{frame}[fragile]{\texttt{combine3}: why a \texttt{ref} accumulator is slow}
+  \begin{columns}[T]
+    \begin{column}{0.47\textwidth}
+\begin{lstlisting}
+static void Combine3(double[] d, ref double dest)
+{
+    dest = 1.0;
+    for (int i = 0; i < d.Length; i++)
+        dest *= d[i];
+}
+// legal call the JIT must respect:
+Combine3(arr, ref arr[^1]); // dest aliases d
+\end{lstlisting}
+      \small \texttt{dest} may \textbf{alias} an element of \texttt{d} (CS:APP 5.1, 5.6): every write to \texttt{dest} may change a later \texttt{d[i]}, so the JIT must store and reload each iteration.
+    \end{column}
+    \begin{column}{0.51\textwidth}
+\begin{lstlisting}[language=asmx]
+; K04:Combine3(double[],byref) (Tier1), loop
+G_M000_IG04:
+       vmovsd   xmm0, qword ptr [rdx]    ; load *dest
+       vmulsd   xmm0, xmm0, qword ptr [rcx]
+       vmovsd   qword ptr [rdx], xmm0    ; store *dest
+       add      rcx, 8
+       dec      eax
+       jne      SHORT G_M000_IG04
+\end{lstlisting}
+      \obs
+      \small The loop-carried chain goes through memory: store $\to$ load forwarding adds its latency to every element.
+      \textbf{Fix}: accumulate in a local and write once (\texttt{combine4}). Same for fields: copy \texttt{this.\_sum} to a local first.
+    \end{column}
+  \end{columns}
+\end{frame}
+
+\begin{frame}[fragile]{\texttt{combine4}: the latency-bound baseline}
+  \begin{columns}[T]
+    \begin{column}{0.45\textwidth}
+\begin{lstlisting}
+static double Combine4(double[] d)
+{
+    double acc = 1.0;
+    for (int i = 0; i < d.Length; i++)
+        acc *= d[i];
     return acc;
 }
 \end{lstlisting}
-  \begin{itemize}\small
-    \item Halves the loop overhead (index increment, compare, branch) per element.
-    \item Does \textbf{not} break the chain: there are still $n$ dependent adds. For an FP sum it stays at the latency bound
-          (CS:APP Fig.~5.20).
-    \item Helps when overhead, not latency, dominates (e.g.\ integer add with latency 1).
-    \item The JIT does not generally unroll such loops for you; unroll by hand only where you measured a gain.
-  \end{itemize}
-\end{frame}
-
-\begin{frame}[fragile]{\texttt{combine6}: $k\times k$ --- multiple accumulators}
-\begin{lstlisting}
-static double Combine6(double[] d)          // 2 x 2
-{
-    double a0 = 0, a1 = 0;
-    int i = 0;
-    for (; i + 1 < d.Length; i += 2)
-    {
-        a0 += d[i];                          // chain 0: even elements
-        a1 += d[i + 1];                      // chain 1: odd elements
-    }
-    for (; i < d.Length; i++) a0 += d[i];
-    return a0 + a1;                          // combine at the end
-}
-\end{lstlisting}
-  \begin{itemize}\small
-    \item Two independent chains $\Rightarrow$ two adds in flight $\Rightarrow$ latency bound halves.
-    \item Changes the order of FP additions: the result may differ in the last bits. Decide if that is acceptable.
-    \item \texttt{d[i + 1]} may keep a bounds check: read the listing (frame ``When the check stays'').
-  \end{itemize}
-\end{frame}
-
-\begin{frame}{How many accumulators?}
-  \begin{itemize}
-    \item To saturate an operation you need enough independent operations in flight to cover its latency on every unit:
-          \[ k \;\geq\; C \cdot L \qquad (\text{CS:APP 5.9.1}) \]
-    \item CS:APP's Haswell numbers: FP add $C=1, L=3 \Rightarrow k\geq3$; FP mul $C=2, L=5 \Rightarrow k\geq10$.
-    \item Upper limit: registers. x64 has 16 \texttt{xmm} registers (32 with AVX-512); too many accumulators
-          spill to the stack and the loop gets slower (CS:APP 5.11.1, \emph{register spilling}).
-    \item Beyond the throughput bound only SIMD helps: one instruction, several elements (Class 10).
-  \end{itemize}
-  \pitfall{Using the data size that fits DRAM, not L1. A loop that streams from memory is bandwidth-bound,
-  and accumulators will show no gain. Size the lab arrays to stay in L1/L2.}
-\end{frame}
-
-\begin{frame}[fragile]{\texttt{combine7}: $k\times1a$ --- reassociation}
-\begin{lstlisting}
-for (; i + 1 < d.Length; i += 2)
-    acc = acc + (d[i] + d[i + 1]);   // the inner add does not depend on acc
-\end{lstlisting}
-  \begin{itemize}\small
-    \item Only one add per two elements is on the critical path: about the same effect as two accumulators
-          (CS:APP Fig.~5.29).
-    \item For integers addition is associative, so the transformation is exact.
-    \item For \texttt{double}, $(a+b)+c \neq a+(b+c)$: the JIT will never reassociate for you
-          (there is no ``fast-math'' mode in RyuJIT). Every ILP or SIMD reordering of an FP reduction is a numerical
-          decision \emph{you} make.
-  \end{itemize}
-  \keyidea{Compilers preserve program semantics. Breaking a dependency chain that the semantics
-  require is the programmer's job --- with the numerical consequences in view.}
-\end{frame}
-
-\begin{frame}[fragile]{Bounds-check elimination (BCE)}
-  \begin{columns}[T]
-    \begin{column}{0.5\textwidth}
-\begin{lstlisting}
-// no check: the loop bound IS the length
-for (int i = 0; i < a.Length; i++) s += a[i];
-foreach (var x in span) s += x;
-
-// check, or a cloned loop guarded by an
-// up-front test: n is unrelated to a.Length
-for (int i = 0; i < n; i++) s += a[i];
-
-// fix: slice once, loop over the slice
-ReadOnlySpan<double> v = a.AsSpan(0, n);
-for (int i = 0; i < v.Length; i++) s += v[i];
-\end{lstlisting}
-    \end{column}
-    \begin{column}{0.47\textwidth}
 \begin{lstlisting}[language=asmx]
-; what a remaining check looks like
-LOOP: cmp   edx, r8d        ; i vs Length
-      jae   SHORT FAIL      ; unsigned!
-      vaddsd xmm0, xmm0, qword ptr [rcx+8*rdx+0x10]
-      ...
-FAIL: call  CORINFO_HELP_RNGCHKFAIL
+; K04:Combine4 (Tier1), 32 bytes, loop
+G_M000_IG04:
+       vmulsd   xmm0, xmm0, qword ptr [rcx]
+       add      rcx, 8
+       dec      eax
+       jne      SHORT G_M000_IG04
+\end{lstlisting}
+      \obs
+    \end{column}
+    \begin{column}{0.53\textwidth}
+      \begin{itemize}\small
+        \item Steps applied: code motion, no calls, no memory reference for the accumulator (CS:APP 5.4--5.6).
+        \item One load+multiply, one pointer bump, one counted branch: no bounds check.
+        \item Prediction: latency bound, $\mathrm{CPE} = L_{\times}$; the throughput bound ($1/C = 0.5$) is far away.
+        \item The measured CPE of this loop is therefore a \emph{measurement of $L_\times$} on your core (Empirical side).
+      \end{itemize}
+    \end{column}
+  \end{columns}
+\end{frame}
+
+\begin{frame}[fragile]{\texttt{combine5}: $2\times1$ unrolling}
+  \begin{columns}[T]
+    \begin{column}{0.45\textwidth}
+\begin{lstlisting}
+double acc = 1.0; int i = 0;
+for (; i < d.Length - 1; i += 2)
+    acc = (acc * d[i]) * d[i + 1];
+for (; i < d.Length; i++)       // tail
+    acc *= d[i];
 \end{lstlisting}
       \small
       \begin{itemize}
-        \item A check is a compare and a never-taken branch: cheap alone, but it adds $\mu$ops,
-              and can block other loop optimisations.
-        \item The slice checks \texttt{n} once, outside the loop.
+        \item Halves loop overhead per element.
+        \item Does \textbf{not} break the chain: still $n$ dependent multiplies (CS:APP Fig.~5.20).
       \end{itemize}
+    \end{column}
+    \begin{column}{0.53\textwidth}
+\begin{lstlisting}[language=asmx]
+; K04:Combine5 (Tier1), main loop
+G_M000_IG03:
+       mov      r10d, eax
+       vmulsd   xmm0, xmm0, qword ptr [rcx+8*r10+0x10]
+       lea      r10d, [rax+0x01]
+       vmulsd   xmm0, xmm0, qword ptr [rcx+8*r10+0x10]
+       add      eax, 2
+       cmp      r8d, eax
+       jg       SHORT G_M000_IG03
+\end{lstlisting}
+      \obs
+      \small Both multiplies write \texttt{xmm0}: one chain, two links per iteration. No bounds checks: \texttt{i < d.Length - 1} proves \texttt{i + 1} in range.
+    \end{column}
+  \end{columns}
+\end{frame}
+
+\begin{frame}[fragile]{\texttt{combine6}: $2\times2$ --- two accumulators}
+  \begin{columns}[T]
+    \begin{column}{0.45\textwidth}
+\begin{lstlisting}
+double a0 = 1.0, a1 = 1.0; int i = 0;
+for (; i < d.Length - 1; i += 2)
+{
+    a0 *= d[i];       // chain 0: even
+    a1 *= d[i + 1];   // chain 1: odd
+}
+for (; i < d.Length; i++) a0 *= d[i];
+return a0 * a1;
+\end{lstlisting}
+    \end{column}
+    \begin{column}{0.53\textwidth}
+\begin{lstlisting}[language=asmx]
+; K04:Combine6 (Tier1), main loop
+G_M000_IG03:
+       mov      r10d, eax
+       vmulsd   xmm1, xmm1, qword ptr [rcx+8*r10+0x10]
+       lea      r10d, [rax+0x01]
+       vmulsd   xmm0, xmm0, qword ptr [rcx+8*r10+0x10]
+       add      eax, 2
+       cmp      r8d, eax
+       jg       SHORT G_M000_IG03
+\end{lstlisting}
+      \obs
+    \end{column}
+  \end{columns}
+  \begin{itemize}\small
+    \item Same instruction count as \texttt{combine5}; the only difference is \texttt{xmm1} vs.\ \texttt{xmm0} as destination. Two independent chains: bound $L/2$.
+    \item Changes the order of FP multiplications: the result may differ in the last bits (Q10 below).
+  \end{itemize}
+\end{frame}
+
+\begin{frame}[fragile]{\texttt{combine7}: $2\times1a$ --- reassociation}
+  \begin{columns}[T]
+    \begin{column}{0.45\textwidth}
+\begin{lstlisting}
+for (; i < d.Length - 1; i += 2)
+    acc = acc * (d[i] * d[i + 1]);
+\end{lstlisting}
+      \scriptsize
+      \begin{itemize}
+        \item \texttt{d[i] * d[i+1]} does not depend on \texttt{acc}: it is computed off the chain.
+        \item One multiply per two elements on the critical path: bound $L/2$, like two accumulators (CS:APP Fig.~5.29).
+      \end{itemize}
+    \end{column}
+    \begin{column}{0.53\textwidth}
+\begin{lstlisting}[language=asmx]
+; K04:Combine7 (Tier1), main loop
+G_M000_IG03:
+       mov      r10d, eax
+       vmovsd   xmm1, qword ptr [rcx+8*r10+0x10]
+       lea      r10d, [rax+0x01]
+       vmulsd   xmm1, xmm1, qword ptr [rcx+8*r10+0x10]
+       vmulsd   xmm0, xmm1, xmm0       ; the chain
+       add      eax, 2
+       cmp      r8d, eax
+       jg       SHORT G_M000_IG03
+\end{lstlisting}
+      \obs
+    \end{column}
+  \end{columns}
+  \keyidea{\small For \texttt{double}, $(a\cdot b)\cdot c \ne a\cdot(b\cdot c)$ in general. RyuJIT preserves the order you wrote (no ``fast-math'' mode): every reordering of an FP reduction is a numerical decision \emph{you} make.}
+\end{frame}
+
+\begin{frame}[fragile]{$4\times4$: four accumulators}
+  \begin{columns}[T]
+    \begin{column}{0.44\textwidth}
+\begin{lstlisting}
+ReadOnlySpan<double> d = arr;
+double a0 = 1, a1 = 1, a2 = 1, a3 = 1;
+int i = 0;
+for (; i <= d.Length - 4; i += 4)
+{ a0 *= d[i];     a1 *= d[i + 1];
+  a2 *= d[i + 2]; a3 *= d[i + 3]; }
+for (; i < d.Length; i++) a0 *= d[i];
+return (a0 * a1) * (a2 * a3);
+\end{lstlisting}
+    \end{column}
+    \begin{column}{0.54\textwidth}
+\begin{lstlisting}[language=asmx]
+; K04:Combine4x4 (Tier1), main loop
+G_M000_IG05:
+       mov      r10d, ecx
+       vmulsd   xmm1, xmm1, qword ptr [rax+8*r10]
+       lea      r10d, [rcx+0x01]
+       vmulsd   xmm2, xmm2, qword ptr [rax+8*r10]
+       lea      r10d, [rcx+0x02]
+       vmulsd   xmm3, xmm3, qword ptr [rax+8*r10]
+       lea      r10d, [rcx+0x03]
+       vmulsd   xmm0, xmm0, qword ptr [rax+8*r10]
+       add      ecx, 4
+       cmp      ecx, r8d
+       jle      SHORT G_M000_IG05
+\end{lstlisting}
+      \obs
+    \end{column}
+  \end{columns}
+  \small Four chains, no bounds checks (the span's own \texttt{Length} bounds \texttt{i + 3}). The \texttt{lea} index arithmetic is off the critical path.
+  Bound: $\max(L/4,\ 1/C)$.
+\end{frame}
+
+\begin{frame}[fragile]{Register limits: 16 accumulators fit, 20 spill}
+  \begin{columns}[T]
+    \begin{column}{0.5\textwidth}
+\begin{lstlisting}[language=asmx]
+; K04:Combine20 (Tier1), loop excerpt
+       vmulsd   xmm14, xmm14, qword ptr [rax+8*r10]
+       lea      r10d, [rcx+0x0E]
+       vmulsd   xmm15, xmm15, qword ptr [rax+8*r10]
+       vmovsd   qword ptr [rsp+0x28], xmm15  ; spill
+       lea      r10d, [rcx+0x0F]
+       vmovsd   xmm15, qword ptr [rsp+0x20]  ; reload
+       vmulsd   xmm15, xmm15, qword ptr [rax+8*r10]
+       vmovsd   qword ptr [rsp+0x20], xmm15  ; spill
+       ...
+\end{lstlisting}
+      \obs
+    \end{column}
+    \begin{column}{0.48\textwidth}
+      \begin{itemize}\small
+        \item \textbf{16 accumulators}: observed \emph{no} spill. The loads fold into \texttt{vmulsd}'s memory operand, so \texttt{xmm0--15} hold exactly the 16 accumulators.
+              The price is in the prologue: Windows treats \texttt{xmm6--15} as callee-saved, so ten \texttt{vmovaps} saves and restores.
+        \item \textbf{20 accumulators}: accumulators live in stack slots; each one adds a store and a reload to its chain (CS:APP 5.11.1).
+        \item Note: this is the behaviour list L04 Q7(c) describes --- no spills at 16, spills at 20 --- on this JIT and ISA.
+      \end{itemize}
+    \end{column}
+  \end{columns}
+\end{frame}
+
+\begin{frame}{The numerical side of reassociation (L04 Q10)}
+  \textbf{(a)} Sum $\{10^{16}, 1, -10^{16}, 1\}$ in \texttt{double}:
+  \begin{itemize}\small
+    \item left to right: $10^{16}+1$ rounds to $10^{16}$ (spacing of \texttt{double} at $10^{16}$ is 2), $-10^{16}$ gives 0, $+1$ gives \textbf{1};
+    \item two accumulators (even, odd): $(10^{16}-10^{16}) + (1+1) = $ \textbf{2}.
+  \end{itemize}
+  Observed: \texttt{sequential=1 two-accumulator=2} (\texttt{Listas/check/L04/}).
+
+  \medskip
+  \textbf{(b)} Product of 10,001 values near 1: \texttt{combine4} equals \texttt{combine1} bitwise; $4\times4$ gives \texttt{0.9767633918032651}, $2\times1a$ gives \texttt{0.9767633918032701}, against \texttt{0.976763391803264}.
+
+  \medskip
+  \textbf{Test rule}: compare reassociated FP results with a relative tolerance, $|r-r_\text{ref}|\le\varepsilon\,|r_\text{ref}|$ (the check uses $\varepsilon=10^{-12}$);
+  wrapping integer arithmetic is associative, so \texttt{int} versions are compared with \texttt{==}.
+\end{frame}
+
+% ---------------------------------------------------------------------
+\section{Bounds checks}
+
+\begin{frame}[fragile]{Bounds-check elimination (BCE): the rule}
+  \textbf{Rule.} The JIT removes the check on \texttt{a[i]} when it can prove $0 \le i < \texttt{a.Length}$ from facts about the \emph{same} array or span:
+  \begin{itemize}\small
+    \item \texttt{for (int i = 0; i < a.Length; i++) \ldots a[i]} and \texttt{foreach} over an array or span;
+    \item \texttt{i < a.Length - 1} $\Rightarrow$ \texttt{a[i + 1]} in range (observed on .NET 10);
+    \item after an explicit \texttt{if ((uint)i >= (uint)a.Length)} guard, or after slicing a span to the length you loop over.
+  \end{itemize}
+  When the proof needs a fact about \emph{another} value (\texttt{n}, a second array, a reversed bound), .NET 10 often \textbf{clones} the loop: one up-front test selects a check-free copy.
+\begin{lstlisting}[language=asmx]
+; what a remaining check looks like
+       cmp      eax, dword ptr [r8+0x08]   ; i vs Length, unsigned
+       jae      SHORT G_M000_IG06          ; -> call CORINFO_HELP_RNGCHKFAIL
+\end{lstlisting}
+\end{frame}
+
+\begin{frame}[fragile]{Worked example 4 (L04 Q9): which loops keep their check? --- problem}
+  {\footnotesize Source: list L04, Question 9 (original exercise on bounds-check elimination).}
+\begin{lstlisting}
+int BceLength(int[] a)  { int s = 0; for (int i = 0; i < a.Length; i++) s += a[i]; return s; }
+int BceParam(int[] a, int n) { int s = 0; for (int i = 0; i < n; i++) s += a[i]; return s; }
+int BceNext(int[] a)    { int s = a[0]; for (int i = 0; i < a.Length - 1; i++) s += a[i + 1]; return s; }
+int BceTwo(int[] a, int[] b) { int s = 0; for (int i = 0; i < a.Length; i++) s += a[i] + b[i]; return s; }
+int BceSlice(ReadOnlySpan<int> s, int n)
+    { s = s[..n]; int t = 0; for (int i = 0; i < s.Length; i++) t += s[i]; return t; }
+int BceReverse(int[] a) { int s = 0; for (int i = a.Length - 1; i >= 0; i--) s += a[i]; return s; }
+\end{lstlisting}
+  \small For each method, predict whether the loop body contains a bounds check (a \texttt{cmp}/\texttt{jae} pair that jumps to a call of \texttt{CORINFO\_HELP\_RNGCHKFAIL}), then explain.
+
+  \textbf{Method}: same-array proof $\Rightarrow$ no check; fact about another value $\Rightarrow$ look for cloning; data-dependent index $\Rightarrow$ check stays.
+\end{frame}
+
+\begin{frame}{Worked example 4: answer and interpretation}
+  \centering\small
+  \begin{tabular}{lll}
+    \toprule
+    Method & Observed (.NET 10, FullOpts) & Why \\
+    \midrule
+    \texttt{BceLength} & no check & bound is \texttt{a.Length} \\
+    \texttt{BceSlice} & one check at \texttt{s[..n]}, none in loop & loop bound is the slice's length \\
+    \texttt{BceNext} & one check for \texttt{a[0]}, none in loop & $i<\mathit{len}-1 \Rightarrow i+1<\mathit{len}$ \\
+    \texttt{BceParam} & cloned: guard \texttt{n <= a.Length} & needs a fact about \texttt{n} \\
+    \texttt{BceTwo} & cloned: guard \texttt{b.Length >= a.Length} & needs a fact about \texttt{b} \\
+    \texttt{BceReverse} & cloned & reversed bound \\
+    \bottomrule
+  \end{tabular}
+
+  \medskip\raggedright\small
+  \textbf{Answer}: no per-element check on the hot path in any of the six (list L04 Q9).
+  \textbf{Interpretation}: a check stays on the hot path only when no loop-invariant fact can prove the index, e.g.\ \texttt{a[idx[i]]}.
+  Older runtimes and Tier0 differ: read the Tier1/FullOpts listing of \emph{your} runtime.
+\end{frame}
+
+\begin{frame}[fragile]{Pitfall observed: \texttt{array[..n]} copies}
+  \begin{columns}[T]
+    \begin{column}{0.47\textwidth}
+\begin{lstlisting}
+// intended: "view the first n elements"
+double[] vs = v[..u.Length];      // ARRAY range
+// what was meant:
+ReadOnlySpan<double> vs2 = v.AsSpan(0, u.Length);
+\end{lstlisting}
+      \small A range on an \textbf{array} creates a new array (\texttt{RuntimeHelpers.GetSubArray}); on a \textbf{span} it is a free slice.
+    \end{column}
+    \begin{column}{0.51\textwidth}
+\begin{lstlisting}[language=asmx]
+; K04:InnerArr (Tier1): calls in the listing
+       call     CORINFO_HELP_NEWARR_1_PTR
+       call     [System.SpanHelpers:Memmove(byref,byref,nuint)]
+       ...
+       call     [System.Array:CreateInstanceFromArrayType(...)]
+\end{lstlisting}
+      \obs
+      \small The first draft of this deck's inner-product kernel did exactly this: an allocation and an 8 KB copy per call, found by reading the listing, not by timing.
     \end{column}
   \end{columns}
 \end{frame}
@@ -342,88 +1018,635 @@ FAIL: call  CORINFO_HELP_RNGCHKFAIL
   \begin{enumerate}\small
     \item Restructure so the loop condition uses the indexed span's own \texttt{Length} (slice first).
     \item For two arrays, slice both to the same length and loop over one; confirm in the listing.
-    \item Index from the end or with \texttt{i + 1}? Check the listing --- the JIT may keep one check per access.
+    \item Hoist a guard that implies the bound (\texttt{if ((uint)n > (uint)a.Length) throw \ldots;}) and check that the JIT used it.
     \item Last resort, measured and reviewed: no checks at all.
   \end{enumerate}
 \begin{lstlisting}
 // No bounds checks. YOU guarantee 0 <= i < a.Length; a bug here is memory corruption.
 ref double r0 = ref MemoryMarshal.GetArrayDataReference(a);
-double acc = 0;
+double acc = 1.0;
 for (int i = 0; i < n; i++)
-    acc += Unsafe.Add(ref r0, i);
+    acc *= Unsafe.Add(ref r0, i);
 \end{lstlisting}
-  \pitfall{Removing checks rarely changes the CPE of a latency-bound loop: fix the dependency chain first,
-  then see if checks still matter.}
+  \pitfall{Removing checks rarely changes the CPE of a latency-bound loop (the check is off the chain): fix the dependency chain first.}
 \end{frame}
 
 \begin{frame}{The general playbook (Bentley rules, CS:APP 5.4--5.6) in C\#}
   \begin{itemize}\small
     \item \textbf{Hoist loop invariants}: \texttt{list.Count}, property getters, \texttt{Math.Sqrt(constant)} --- read once into a local.
     \item \textbf{Remove redundant memory references}: accumulate in locals, not fields, \texttt{ref} parameters or array slots.
-    \item \textbf{Avoid calls the JIT cannot inline} in the inner loop: interface calls, delegates, LINQ lambdas.
-    \item \textbf{Strength reduction}: index arithmetic $i\cdot n + j$ updated incrementally; multiply instead of divide by a constant reciprocal (if precision allows).
+    \item \textbf{Avoid calls the JIT cannot inline} in the inner loop: interface calls, delegates, LINQ lambdas (Class 03).
+    \item \textbf{Strength reduction}: index arithmetic updated incrementally (the JIT's walking pointers); multiply by a reciprocal instead of dividing (if precision allows).
     \item \textbf{Precompute} tables for expensive pure functions (but mind the cache: Class 06).
-    \item \textbf{Use \texttt{Span<T>} and \texttt{ref} locals} to give the JIT simple, analysable loops.
+    \item \textbf{Use \texttt{Span<T>}} to give the JIT simple, analysable loops.
   \end{itemize}
   \small MIT 6.172 L2 lists these as rules for \emph{work}; CS:APP 5.7--5.9 add the rules for \emph{parallelism}.
 \end{frame}
 
-\begin{frame}{Pitfalls}
+% =====================================================================
+\section{More worked examples}
+
+\begin{frame}[fragile]{Worked example 5 (CS:APP PP 5.5 / 5.6): polynomials --- problem}
+  {\footnotesize Source: CS:APP 3e, \S5.7, Practice Problems 5.5 and 5.6, pp.~566--567; solutions at the chapter end (p.~611). List L04, Q3.}
+  \begin{columns}[T]
+    \begin{column}{0.5\textwidth}
+\begin{lstlisting}[language=C]
+double poly(double a[], double x, long degree)
+{
+    long i;
+    double result = a[0];
+    double xpwr = x; /* Equals x^i at start of loop */
+    for (i = 1; i <= degree; i++) {
+        result += a[i] * xpwr;
+        xpwr = x * xpwr;
+    }
+    return result;
+}
+\end{lstlisting}
+    \end{column}
+    \begin{column}{0.48\textwidth}
+\begin{lstlisting}[language=C]
+/* Apply Horner's method */
+double polyh(double a[], double x, long degree)
+{
+    long i;
+    double result = a[degree];
+    for (i = degree-1; i >= 0; i--)
+        result = a[i] + x*result;
+    return result;
+}
+\end{lstlisting}
+    \end{column}
+  \end{columns}
+  \scriptsize
+  5.5: for degree $n$, how many additions and multiplications? We measure CPE 5.00 on the reference machine (Fig.~5.12): explain from the dependencies of lines 7--8.
+  5.6: same count for \texttt{polyh}; we measure CPE 8.00: explain from line 7. Explain how \texttt{poly} can run faster, even though it requires more operations.
+\end{frame}
+
+\begin{frame}{Worked example 5: steps and answer}
+  \begin{columns}[T]
+    \begin{column}{0.5\textwidth}
+      \centering
+      \begin{tikzpicture}[op/.style={circle,draw,inner sep=1pt,font=\tiny,minimum size=0.5cm},arr/.style={-{Stealth}}]
+        \node[font=\scriptsize] at (1.4,1.0) {\texttt{poly}: two chains};
+        \foreach \i in {0,1,2} {
+          \node[op,fill=warn!15] (m\i) at (\i*1.3,0.2) {$\times$};
+          \node[op,fill=gray!15] (p\i) at (\i*1.3+0.5,-0.7) {$\times$};
+          \node[op,fill=accent!15] (s\i) at (\i*1.3+0.5,-1.6) {$+$};
+          \draw[arr] (m\i) -- (p\i); \draw[arr] (p\i) -- (s\i);
+        }
+        \foreach \i/\j in {0/1,1/2} {\draw[arr,very thick,warn] (m\i) -- (m\j); \draw[arr,thick,accent] (s\i) -- (s\j);}
+        \node[font=\tiny,warn] at (1.4,-2.2) {critical: \texttt{xpwr} multiply, 5 cycles};
+      \end{tikzpicture}
+
+      \begin{tikzpicture}[op/.style={circle,draw,inner sep=1pt,font=\tiny,minimum size=0.5cm},arr/.style={-{Stealth}}]
+        \node[font=\scriptsize] at (1.4,0.6) {\texttt{polyh}: one chain};
+        \foreach \i in {0,1,2} {
+          \node[op,fill=warn!15] (h\i) at (\i*1.3,0) {$\times$};
+          \node[op,fill=accent!15] (g\i) at (\i*1.3+0.6,0) {$+$};
+          \draw[arr,very thick,warn] (h\i) -- (g\i);
+        }
+        \foreach \i/\j in {0/1,1/2} \draw[arr,very thick,warn] (g\i) -- (h\j);
+        \node[font=\tiny,warn] at (1.4,-0.6) {multiply then add: $5+3=8$ cycles};
+      \end{tikzpicture}
+    \end{column}
+    \begin{column}{0.48\textwidth}
+      \begin{itemize}\small
+        \item 5.5 A: $n$ additions, $2n$ multiplications.
+        \item 5.5 B: chains \texttt{xpwr = x*xpwr} (5 cycles) and \texttt{result +=} (3 cycles) run in parallel; \texttt{a[i]*xpwr} hangs off the first. Longest: CPE $=5$.
+        \item 5.6 A: $n$ and $n$.
+        \item 5.6 B: \texttt{result} is multiplied then added before the next iteration: CPE $=5+3=8$.
+        \item 5.6 C: \texttt{poly}'s extra multiply is off the critical path; the OoO core executes it for free.
+      \end{itemize}
+      \small\textbf{Answer} as in the book. Fewer operations lose to a shorter critical path.
+    \end{column}
+  \end{columns}
+\end{frame}
+
+\begin{frame}[fragile]{Worked example 5: the same experiment on Coffee Lake}
+  \begin{columns}[T]
+    \begin{column}{0.52\textwidth}
+\begin{lstlisting}[language=asmx]
+; K04:Poly (Tier1), loop
+       vmulsd   xmm3, xmm2, qword ptr [rcx+8*rdx+0x10]
+       vaddsd   xmm0, xmm3, xmm0      ; result chain
+       vmulsd   xmm2, xmm1, xmm2      ; xpwr chain
+       inc      edx
+       cmp      eax, edx
+       jg       SHORT G_M000_IG03
+; K04:PolyH (Tier1), fast loop (cloned)
+       mov      eax, edx
+       vmulsd   xmm0, xmm1, xmm0      ; x*result
+       vaddsd   xmm0, xmm0, qword ptr [rcx+8*rax+0x10]
+       dec      edx
+       jns      SHORT G_M000_IG04
+\end{lstlisting}
+      \obs
+    \end{column}
+    \begin{column}{0.46\textwidth}
+      \small
+      \centering\scriptsize
+      \begin{tabular}{lrrr}
+        \toprule
+        & Mean & CPE & CS:APP (Haswell) \\
+        \midrule
+        \texttt{Poly} & 2,134.3 ns & 4.52 & 5.00 \\
+        \texttt{PolyH} & 3,623.8 ns & 7.67 & 8.00 \\
+        \bottomrule
+      \end{tabular}
+
+      {\scriptsize\color{gray}Measured as in the Empirical side (BDN, i7-9750H, $n=1000$).}
+
+      \raggedright\small
+      \begin{itemize}\scriptsize
+        \item Same ranking as the book: the version with \emph{more} multiplies is faster.
+        \item \texttt{Poly}: bound = multiply latency ($\approx$ \texttt{combine4}'s 3.65); measured 4.52. The port bound (3 FP ops on 2 ports = 1.5) is far lower; a plausible reason is that the chain multiply competes for ports 0/1 with the off-chain ops and is not always issued first (hypothesis: check with per-port counters).
+        \item \texttt{PolyH}: multiply + add on one chain $\approx 3.65 + 3.41 \approx 7.1$; measured 7.67.
+      \end{itemize}
+    \end{column}
+  \end{columns}
+\end{frame}
+
+\begin{frame}[fragile]{Worked example 6 (CS:APP PP 5.8): five parenthesisations --- problem}
+  {\footnotesize Source: CS:APP 3e, \S5.9.2, Practice Problem 5.8, pp.~581--582; solution at the chapter end (p.~612). List L04, Q4.}
+
+  \begin{columns}[T]
+    \begin{column}{0.5\textwidth}
+\begin{lstlisting}[language=C]
+double aprod(double a[], long n)
+{
+    long i;
+    double x, y, z;
+    double r = 1;
+    for (i = 0; i < n-2; i+= 3) {
+        x = a[i]; y = a[i+1]; z = a[i+2];
+        r = r * x * y * z; /* Product computation */
+    }
+    for (; i < n; i++)
+        r *= a[i];
+    return r;
+}
+\end{lstlisting}
+    \end{column}
+    \begin{column}{0.48\textwidth}
+\begin{lstlisting}[language=C]
+r = ((r * x) * y) * z; /* A1 */
+r = (r * (x * y)) * z; /* A2 */
+r = r * ((x * y) * z); /* A3 */
+r = r * (x * (y * z)); /* A4 */
+r = (r * x) * (y * z); /* A5 */
+\end{lstlisting}
+      \small Assume we run these functions on a machine where floating-point multiplication has a latency of 5 clock cycles. Determine the lower bound on the CPE set by the data dependencies of the multiplication.
+      (Hint: draw a data-flow representation of how \texttt{r} is computed on every iteration.)
+    \end{column}
+  \end{columns}
+\end{frame}
+
+\begin{frame}{Worked example 6: steps, answer, interpretation}
+  \begin{columns}[T]
+    \begin{column}{0.5\textwidth}
+      \centering
+      \begin{tikzpicture}[op/.style={circle,draw,inner sep=1pt,font=\tiny,minimum size=0.45cm},v/.style={font=\scriptsize},arr/.style={-{Stealth}}]
+        \node[font=\scriptsize] at (1,1.2) {A1: $P=3$};
+        \node[v] (r) at (0,0.6) {$r$}; \node[v] (x) at (0.8,0.6) {$x$}; \node[v] (y) at (1.4,0.6) {$y$}; \node[v] (z) at (2.0,0.6) {$z$};
+        \node[op,fill=warn!15] (m1) at (0.4,-0.1) {$\times$}; \node[op,fill=warn!15] (m2) at (0.9,-0.8) {$\times$}; \node[op,fill=warn!15] (m3) at (1.4,-1.5) {$\times$};
+        \draw[arr,warn,thick] (r) -- (m1); \draw[arr] (x) -- (m1); \draw[arr,warn,thick] (m1) -- (m2); \draw[arr] (y) -- (m2); \draw[arr,warn,thick] (m2) -- (m3); \draw[arr] (z) -- (m3);
+        \begin{scope}[xshift=3.3cm]
+          \node[font=\scriptsize] at (1,1.2) {A3: $P=1$};
+          \node[v] (r) at (0,0.6) {$r$}; \node[v] (x) at (0.8,0.6) {$x$}; \node[v] (y) at (1.4,0.6) {$y$}; \node[v] (z) at (2.0,0.6) {$z$};
+          \node[op,fill=gray!15] (n1) at (1.1,-0.1) {$\times$}; \node[op,fill=gray!15] (n2) at (1.5,-0.8) {$\times$}; \node[op,fill=warn!15] (n3) at (0.6,-1.5) {$\times$};
+          \draw[arr] (x) -- (n1); \draw[arr] (y) -- (n1); \draw[arr] (n1) -- (n2); \draw[arr] (z) -- (n2); \draw[arr] (n2) -- (n3); \draw[arr,warn,thick] (r) -- (n3);
+        \end{scope}
+      \end{tikzpicture}
+    \end{column}
+    \begin{column}{0.48\textwidth}
+      \small
+      $P$ = multiplies on the path from old \texttt{r} to new \texttt{r}; one iteration handles 3 elements; bound $=5P/3$.
+      \begin{itemize}
+        \item A1: $P=3$ $\Rightarrow$ CPE $\ge 5.00$.
+        \item A2, A5: $P=2$ $\Rightarrow$ $3.33$.
+        \item A3, A4: $P=1$ $\Rightarrow$ $1.67$.
+      \end{itemize}
+      \textbf{Answer} as in the book's solution.
+
+      \textbf{Interpretation}: parentheses alone move the bound by $3\times$, with no extra accumulators. For \texttt{double}, only you may write them; C\# evaluates \texttt{r * x * y * z} as A1.
+    \end{column}
+  \end{columns}
+\end{frame}
+
+\begin{frame}[fragile]{Worked example 7 (CS:APP HW 5.13--5.15): inner product --- problem}
+  {\footnotesize Source: CS:APP 3e, Homework Problems 5.13--5.15, pp.~606--607; no answer in the book (2nd-ed.\ Instructor's Manual solves the same exercises for one load unit). List L04, Q5--Q6.}
+  \begin{columns}[T]
+    \begin{column}{0.5\textwidth}
+\begin{lstlisting}[language=asmx]
+   Inner loop of inner4. data_t = double, OP = *
+   udata in %rbp, vdata in %rax, sum in %xmm0
+   i in %rcx, limit in %rbx
+1 .L15:
+2   vmovsd 0(%rbp,%rcx,8), %xmm1
+3   vmulsd (%rax,%rcx,8), %xmm1, %xmm1
+4   vaddsd %xmm1, %xmm0, %xmm0
+5   addq   $1, %rcx
+6   cmpq   %rbx, %rcx
+7   jne    .L15
+\end{lstlisting}
+    \end{column}
+    \begin{column}{0.48\textwidth}
+      \scriptsize \texttt{inner4} computes \texttt{sum = sum + udata[i] * vdata[i]}; measured CPEs: 1.50 (integer), 3.00 (FP).
+      \begin{enumerate}[A.]
+        \item (5.13) Diagram the operations and the critical path.
+        \item (5.13) Lower bound on CPE for \texttt{double}? (C) for integers? (D) How can FP reach 3.00 though multiply takes 5?
+        \item (5.14) With $6\times1$ unrolling: CPE 1.07 (int), still 3.01 (FP). Why can no scalar version go below 1.00 on Haswell? Why did FP not improve?
+        \item (5.15) With $6\times6$: 1.06 and 1.01. What limits it to 1.00?
+      \end{enumerate}
+    \end{column}
+  \end{columns}
+\end{frame}
+
+\begin{frame}{Worked example 7: steps and answer}
+  \begin{enumerate}\small
+    \item Operations: two loads and a \texttt{mul} depend only on \texttt{\%rcx}; the \texttt{add} reads and writes \texttt{\%xmm0}. Loop-carried: \texttt{\%xmm0} (FP add) and \texttt{\%rcx} (integer add).
+    \item B: critical path is one FP add per element: CPE $\ge L_+ = 3.00$. C: integer, CPE $\ge 1.00$; the measured 1.50 means another resource binds.
+    \item D: the multiply of iteration $i$ needs only \texttt{\%rcx}, not \texttt{sum}: off the critical path, and the pipelined multiplier starts one per cycle.
+    \item 5.14: every element needs \textbf{two loads}; two load units give at most two per cycle $\Rightarrow$ CPE $\ge 1.00$ for any scalar version. With one accumulator, the six adds per iteration are still one chain: FP stays at $L_+=3$.
+    \item 5.15: six accumulators make the add bound $3/6 = 0.5$; the load bound (1.00) now binds.
+  \end{enumerate}
+  \small\textbf{Answer}: 3.00, 1.00, multiply off the path; loads bind at 1.00; latency bound unchanged by $6\times1$.
+  Agrees with the 2nd-ed.\ manual's reasoning, adapted from one load unit to Haswell's two (list L04).
+  \textbf{Interpretation}: once the chain is broken, count ports --- here the load ports.
+\end{frame}
+
+\begin{frame}[fragile]{Worked example 8 (H\&P 3.2): unrolling and scheduling --- problem}
+  {\footnotesize Source: Hennessy \& Patterson, CA:AQA 6e, \S3.2 ``Basic Pipeline Scheduling and Loop Unrolling'', Examples on pp.~178--180 [PDF pp.~210--212]; answers in the text.}
+
+  \begin{columns}[T]
+    \begin{column}{0.45\textwidth}
+\begin{lstlisting}[language=C]
+for (i=999; i>=0; i=i-1)
+    x[i] = x[i] + s;
+\end{lstlisting}
+\begin{lstlisting}[language=asmx]
+Loop: fld     f0,0(x1)    //f0=array element
+      fadd.d  f4,f0,f2    //add scalar in f2
+      fsd     f4,0(x1)    //store result
+      addi    x1,x1,-8    //decrement pointer
+      bne     x1,x2,Loop  //branch x1!=x2
+\end{lstlisting}
+    \end{column}
+    \begin{column}{0.53\textwidth}
+      \centering\scriptsize
+      \begin{tabular}{llc}
+        \toprule
+        Producing & Using & Latency \\
+        \midrule
+        FP ALU op & another FP ALU op & 3 \\
+        FP ALU op & store double & 2 \\
+        load double & FP ALU op & 1 \\
+        load double & store double & 0 \\
+        \bottomrule
+      \end{tabular}
+
+      \raggedright\small
+      Fig.~3.2: intervening cycles needed to avoid a stall (5-stage integer pipeline, one issue per cycle).
+      \begin{enumerate}
+        \item Show the loop scheduled and unscheduled, with stalls.
+        \item Unroll four times (no register reuse), then schedule it. Cycles per element?
+      \end{enumerate}
+    \end{column}
+  \end{columns}
+\end{frame}
+
+\begin{frame}[fragile]{Worked example 8: steps (with two corrections to the book)}
+  \begin{columns}[T]
+    \begin{column}{0.48\textwidth}
+      \begin{enumerate}\small
+        \item Unscheduled: \texttt{fld}, stall, \texttt{fadd.d}, stall, stall, \texttt{fsd}, \texttt{addi}, \texttt{bne}: 8 cycles.
+              \textbf{Correction}: the text says ``nine cycles'', but its own listing issues in cycles 1--8 and the book later says ``8 cycles per element before any unrolling''.
+        \item Scheduled: move \texttt{addi} after \texttt{fld}: 7 cycles (two stalls before \texttt{fsd}).
+        \item Unrolled $\times4$, unscheduled: 14 issue cycles $+ 4\cdot1$ (\texttt{fld}) $+ 4\cdot2$ (\texttt{fadd.d}) $= 26$: 6.5 per element.
+        \item Unrolled and scheduled: 14 cycles, \textbf{3.5 per element}, no stalls.
+      \end{enumerate}
+    \end{column}
+    \begin{column}{0.5\textwidth}
+\begin{lstlisting}[language=asmx]
+Loop: fld     f0,0(x1)
+      fld     f6,-8(x1)
+      fld     f10,-16(x1)   // book: f0 (clobbers)
+      fld     f14,-24(x1)
+      fadd.d  f4,f0,f2
+      fadd.d  f8,f6,f2
+      fadd.d  f12,f10,f2
+      fadd.d  f16,f14,f2
+      fsd     f4,0(x1)
+      fsd     f8,-8(x1)
+      fsd     f12,-16(x1)   // book: 16(x1)
+      fsd     f16,-24(x1)   // book: 8(x1)
+      addi    x1,x1,-32
+      bne     x1,x2,Loop
+\end{lstlisting}
+      \scriptsize\textbf{Correction 2}: the book's scheduled loop loads two elements into \texttt{f0} before using either, and gives offsets 16 and 8 although \texttt{addi} comes after the stores.
+    \end{column}
+  \end{columns}
+\end{frame}
+
+\begin{frame}{Worked example 8: interpretation for an out-of-order core}
   \begin{itemize}
-    \item Unrolling without extra accumulators and expecting the latency bound to move.
-    \item More accumulators than registers: spills make it slower.
-    \item Arrays that do not fit in cache: you measure memory bandwidth, not the core.
-    \item Forgetting the scalar tail loop (wrong result when $n$ is odd).
-    \item Expecting bit-identical FP results after reassociation.
-    \item Removing bounds checks with \texttt{Unsafe} before fixing the real bottleneck.
-    \item Comparing with CS:APP's CPE values: different core, different numbers.
+    \item H\&P's pipeline is \emph{statically} scheduled: the compiler must separate dependent instructions, and unrolling gives it independent work to interleave.
+    \item An out-of-order core does that interleaving in hardware, across iterations, within the ROB. So on our machine the JIT's plain loop already overlaps iterations: \texttt{x[i] + s} has \emph{no} loop-carried dependence.
+    \item What hardware cannot do is break a \textbf{true} loop-carried chain (\texttt{acc *= d[i]}). That still needs the programmer: multiple accumulators or reassociation.
+    \item H\&P's three limits of unrolling hold unchanged: diminishing overhead savings, code size, and \textbf{register pressure} (the 20-accumulator spill above).
   \end{itemize}
 \end{frame}
 
+\begin{frame}{Worked example 9 (L04 Q7): how many accumulators?}
+  {\footnotesize Source: list L04, Question 7 (original exercise on the number of accumulators; CS:APP 5.9.1).}
+  \begin{enumerate}[(a)]\small
+    \item An operation has latency $L=4$ and the core can start $C=2$ per cycle. How many accumulators reach the throughput bound, and what CPE then?
+    \item Same for a \texttt{double} multiply and a \texttt{double} add on the CS:APP reference machine (Fig.~5.12).
+    \item A colleague uses 16 \texttt{double} accumulators ``to be safe''. Without AVX-512, what happens, and what would you see in the disassembly?
+  \end{enumerate}
+  \pause
+  \begin{block}{Steps and answer}\small
+    (a) $k \ge LC = 8$; CPE $=1/C=0.5$ (with $k=4$: $L/k = 1$).
+    (b) FP multiply $L=5, C=2$: $k\ge10$, CPE $0.5$. FP add $L=3, C=1$: $k\ge3$, CPE 1.
+    (c) \textbf{Observed on .NET 10} (as in the list's answer): 16 fit exactly (folded loads), with ten \texttt{xmm6--15} saves in the prologue; spills (\texttt{vmovsd [rsp+\ldots]} in the loop) appear at 20.
+    Either way, beyond $LC$ accumulators there is nothing to gain.
+  \end{block}
+\end{frame}
+
+% =====================================================================
+\section{Empirical side}
+
+\begin{frame}{Measuring CPE: the method}
+  \begin{enumerate}
+    \item \textbf{Size}: 1,000 \texttt{double}s = 8 KB, inside the 32 kB L1 data cache (Fog MA ch.~11), so the core, not memory, is measured (Class 06).
+    \item \textbf{Harness}: BenchmarkDotNet, one benchmark per version, \texttt{combine1} as baseline; Release, Tier1 after warm-up.
+    \item \textbf{Clock}: the problem. Turbo makes $f$ unknown, and $\mathrm{CPE} = t\cdot f/n$ needs it.
+    \item \textbf{Calibration}: benchmark a loop with a known number of cycles in the same run:
+          \texttt{IntChain} does 8 dependent 1-cycle integer operations per iteration (alternating \texttt{add}/\texttt{xor}), 1,000 iterations $\Rightarrow$ 8,000 cycles. Then
+          \[ f \approx \frac{8000}{t_\text{chain}}, \qquad \mathrm{CPE}_X \approx \frac{8\, t_X}{t_\text{chain}}\quad(n = 1000). \]
+    \item \textbf{Caveats}: includes the fixed overhead $a$ (call, tail; small at $n=1000$); assumes the same frequency during both benchmarks.
+  \end{enumerate}
+\end{frame}
+
+\begin{frame}[fragile]{The calibration loop, checked in the listing}
+  \begin{columns}[T]
+    \begin{column}{0.45\textwidth}
+\begin{lstlisting}
+static long IntChain(int n, long y)
+{
+    long x = 0;
+    for (int i = 0; i < n; i++)
+    { x += y; x ^= i; x += y; x ^= i;
+      x += y; x ^= i; x += y; x ^= i; }
+    return x;
+}
+\end{lstlisting}
+      \small The \texttt{xor} with \texttt{i} stops the JIT from folding the four \texttt{x += y} into one \texttt{x += 4*y}.
+    \end{column}
+    \begin{column}{0.53\textwidth}
+\begin{lstlisting}[language=asmx]
+; K04:IntChain (Tier1), loop
+G_M000_IG03:
+       add      rax, rdx
+       movsxd   r10, r8d          ; off the chain
+       xor      rax, r10
+       add      rax, rdx
+       xor      rax, r10
+       add      rax, rdx
+       xor      rax, r10
+       add      rax, rdx
+       xor      rax, r10
+       inc      r8d
+       cmp      r8d, ecx
+       jl       SHORT G_M000_IG03
+\end{lstlisting}
+      \obs
+      \small Chain: 8 dependent 1-cycle ops on \texttt{rax}. Total 12 instructions $\approx$ 3 cycles of front-end work: the chain (8) binds.
+    \end{column}
+  \end{columns}
+\end{frame}
+
+\begin{frame}{Measured: the \texttt{combine} family on the course machine}
+  \centering\scriptsize
+  \begin{tabular}{lrrrrl}
+    \toprule
+    Version & Mean (ns) & StdDev (ns) & Ratio & CPE & Predicted bound \\
+    \midrule
+    \texttt{combine1} & 6,835.6 & 648.97 & 1.01 & 14.47 & calls + memory chain \\
+    \texttt{Combine1Inl} & 4,244.3 & 169.51 & 0.63 & 8.98 & memory chain \\
+    \texttt{combine2} & 7,218.2 & 130.61 & 1.07 & 15.28 & calls + memory chain \\
+    \texttt{combine3} (\texttt{ref}) & 4,178.3 & 67.63 & 0.62 & 8.84 & memory chain \\
+    \texttt{combine4} & 1,726.3 & 20.44 & 0.26 & 3.65 & $L_\times$ \\
+    \texttt{combine5} $2\times1$ & 1,764.3 & 23.73 & 0.26 & 3.73 & $L_\times$ \\
+    \texttt{combine6} $2\times2$ & 915.2 & 14.50 & 0.14 & 1.94 & $L_\times/2$ \\
+    \texttt{combine7} $2\times1a$ & 915.2 & 12.06 & 0.14 & 1.94 & $L_\times/2$ \\
+    $4\times4$ & 697.0 & 61.29 & 0.10 & 1.48 & $\max(L_\times/4, 0.5)$ \\
+    $8\times8$ & 609.5 & 79.04 & 0.09 & 1.29 & $0.5$ \\
+    $16\times16$ & 573.9 & 63.09 & 0.08 & 1.21 & $0.5$ \\
+    $20\times20$ (spills) & 722.6 & 74.50 & 0.11 & 1.53 & $0.5$ + spill traffic \\
+    sum: \texttt{combine4} & 1,613.1 & 41.63 & 0.24 & 3.41 & $L_+$ \\
+    sum: $4\times4$ & 659.7 & 77.13 & 0.10 & 1.40 & $\max(L_+/4, 0.5)$ \\
+    \texttt{IntChain} (calibration) & 3,779.7 & 41.36 & 0.56 & 8.00 & 8 by construction \\
+    \bottomrule
+  \end{tabular}
+
+  \smallskip
+  {\scriptsize\color{gray}Measured: BenchmarkDotNet 0.15.8, DefaultJob, .NET 10.0.1, Windows 11, Intel Core i7-9750H; product of 1,000 \texttt{double}s; CPE $=8\,t/t_\text{IntChain}$ (Empirical side).}
+
+  \raggedright\scriptsize Implied clock $f\approx 8000/3779.7\ \text{ns}\approx 2.12$ GHz (below the 2.6 GHz nominal: if the calibration holds, this run was not at turbo). Ratio is per run vs.\ \texttt{combine1}.
+\end{frame}
+
+\begin{frame}{Reading the measurement against the bounds}
+  \begin{itemize}\small
+    \item \textbf{\texttt{combine4} $\approx$ 3.65, sum $\approx$ 3.41}: one chain; these numbers \emph{are} the measured FP multiply/add latency of this core plus overhead --- about 4 cycles, close to Fog's/uops.info's values for the Skylake family (look them up; we did not have the table on disk).
+    \item \textbf{$2\times1$ = \texttt{combine4}} (3.73 vs.\ 3.65): unrolling alone does nothing to the chain.
+    \item \textbf{$2\times2$ = $2\times1a$ = 1.94}: exactly half: two chains, or one chain at half length.
+    \item \textbf{$4\times4$ to $16\times16$}: 1.48 $\to$ 1.21, still above the 0.5 bound of two FP ports. Per element the loop also has index \texttt{lea}/\texttt{mov} work and the fixed call/tail cost $a$; and these rows have 9--13\% StdDev, i.e.\ a noisy, frequency-varying run. The bound is a floor, not a forecast.
+    \item \textbf{$20\times20$ slower than $16\times16$} (1.53 vs.\ 1.21): the spill traffic of the listing, measured.
+    \item \textbf{\texttt{combine1} vs.\ \texttt{combine2}}: no gain from hoisting here (15.28 vs.\ 14.47, \texttt{combine1}'s StdDev is 649 ns): the per-element \texttt{Get} call and the memory chain dominate. \texttt{Combine1Inl} and \texttt{combine3} ($\approx$ 9) show the cost of the store-forwarded memory chain alone.
+  \end{itemize}
+\end{frame}
+
+\begin{frame}{Statistics and threats for CPE experiments}
+  \begin{itemize}\small
+    \item Report \textbf{Ratio} (vs.\ \texttt{combine1}) and the derived CPE, with the CPU and runtime. Error (99.9\% CI half-width) and StdDev come from BDN's per-iteration samples; a CV above a few percent means the effect is not resolved.
+    \item \textbf{Frequency}: turbo varies with temperature and load; the calibration benchmark runs at a different moment from the others. Check its spread too.
+    \item \textbf{Code alignment}: the listings show \texttt{align [n bytes]} before loops; small loops can still shift by a few percent between builds.
+    \item \textbf{Data size}: beyond L1/L2 you measure memory bandwidth and accumulators stop helping (Class 06).
+    \item \textbf{Denormals and special values} slow FP units down: the test data are kept near 1.0.
+    \item \textbf{Result check}: assert every variant agrees with \texttt{combine4} within a relative tolerance --- a fast wrong answer is not a result.
+  \end{itemize}
+\end{frame}
+
+\begin{frame}{PMU counters: confirming the bound}
+  \begin{itemize}
+    \item The bound says \emph{why}; counters confirm it:
+      \begin{itemize}\small
+        \item \textbf{cycles} and \textbf{instructions retired} $\Rightarrow$ IPC. A latency-bound \texttt{combine4} has low IPC (4 instructions per $L$ cycles); $4\times4$ raises it.
+        \item \textbf{$\mu$ops per port} (Intel events such as \texttt{UOPS\_DISPATCHED\_PORT.PORT\_0}): ports 0 and 1 near one $\mu$op per cycle each means the FP units are saturated.
+        \item \textbf{resource stalls} (ROB/RS full) when a long chain fills the window.
+      \end{itemize}
+    \item Tools: BDN \texttt{[HardwareCounters(\ldots)]} (Windows: ETW, run elevated); \texttt{perf stat -e cycles,instructions} on Linux; Intel VTune; the Top-down method (Bakhvalov's book) classifies cycles as front-end bound, bad speculation, back-end bound, retiring.
+    \item Not run for this deck (no elevated session); the lab asks for IPC of \texttt{combine4} vs.\ $4\times4$ where available.
+  \end{itemize}
+\end{frame}
+
+\begin{frame}{Profiling first, then the playbook}
+  \begin{enumerate}
+    \item Profile the application (PerfView, \texttt{dotnet-trace}, \texttt{perf}) and find the hot loop: Amdahl decides whether it is worth it.
+    \item Read the loop's Tier1 listing (\texttt{[DisassemblyDiagnoser]}): calls? memory chain? bounds checks?
+    \item Write the critical path and the throughput bound on paper, with $L$ and $C$ for your core.
+    \item Apply one transformation; assert the result; measure the ratio.
+    \item Stop when measured CPE is near the larger bound --- or move to SIMD (Class 10), which raises the throughput bound itself.
+  \end{enumerate}
+  \pitfall{Micro-tuning a loop that takes 2\% of the run. The profile comes first.}
+\end{frame}
+
+% =====================================================================
+\section{Pitfalls}
+
+\begin{frame}{Pitfalls (1/3): transformations that do not do what you think}
+  \begin{itemize}
+    \item Unrolling without extra accumulators and expecting the latency bound to move (\texttt{combine5}).
+    \item More accumulators than registers: spills add a store and a reload to each spilled chain.
+    \item More accumulators than $L\cdot C$: code growth, no gain.
+    \item Removing bounds checks with \texttt{Unsafe} before fixing the real bottleneck (the chain).
+  \end{itemize}
+\end{frame}
+
+\begin{frame}{Pitfalls (2/3): numbers you cannot trust}
+  \begin{itemize}
+    \item Arrays that do not fit in cache: you measure memory bandwidth, not the core.
+    \item Converting time to CPE with the nominal clock (2.6 GHz here) while the core runs at turbo frequency.
+    \item Comparing with CS:APP's CPE values: different core, different latencies and port counts.
+    \item Using textbook $C=1$ for FP add on a core that has two FP add units (Skylake family).
+  \end{itemize}
+\end{frame}
+
+\begin{frame}{Pitfalls (3/3): correctness}
+  \begin{itemize}
+    \item Forgetting the scalar tail loop: wrong result when $n$ is not a multiple of $k$.
+    \item Expecting bit-identical FP results after reassociation or multiple accumulators.
+    \item Accumulating into a field or a \texttt{ref} parameter ``to save a copy'': a store per iteration on the critical path.
+    \item \texttt{array[..n]} where a span slice was meant: an allocation and a copy per call.
+  \end{itemize}
+  \pitfall{A ``faster'' version that computes a different result. Assert equality (\texttt{int}) or a relative tolerance (\texttt{double}) in the benchmark's setup.}
+\end{frame}
+
+% =====================================================================
+\section{In-class exercises}
+
+\begin{frame}{Exercise 1}
+  A loop computes \texttt{acc = acc * d[i] + d[i]} over a \texttt{double[]} (separate multiply and add, no FMA).
+  With CS:APP's latencies ($L_\times=5$, $L_+=3$), what is the latency bound? How would you halve it?
+  \pause
+  \begin{block}{Answer}
+    Both operations are on the chain through \texttt{acc}: $\mathrm{CPE}\ge 5+3 = 8$ (like Horner).
+    It is not a plain reduction, so ``more accumulators'' needs algebra: step two elements at a time,
+    $\texttt{acc}_{i+2} = \texttt{acc}_i\cdot(d_i d_{i+1}) + (d_i d_{i+1} + d_{i+1})$.
+    The parenthesised terms are off the chain, which keeps one multiply and one add per \emph{two} elements: CPE $\ge 4$, with different rounding.
+  \end{block}
+\end{frame}
+
+\begin{frame}{Exercise 2}
+  An integer sum over an \texttt{int[]} in L1 has CPE about 1 with one accumulator. Will four accumulators help? Use CS:APP's integer add ($L=1$, $C=4$) and two load ports.
+  \pause
+  \begin{block}{Answer}
+    Latency bound $L=1$; with $k$ accumulators $1/k$. Throughput bounds: adders $1/4$, loads $1/2$ (one load per element, two ports), front end $\approx$ 4 fused $\mu$ops per cycle.
+    So four accumulators can approach 0.5 (load-bound), a $2\times$ gain at most; beyond that only SIMD helps (Class 10).
+  \end{block}
+\end{frame}
+
+\begin{frame}{Exercise 3}
+  A pipeline has stages of 60, 40, 80 and 50 ps and 10 ps registers. What are its period, throughput and latency? Where would one extra register help most?
+  \pause
+  \begin{block}{Answer}
+    Period $= 80 + 10 = 90$ ps; throughput $1000/90 \approx 11.1$ GIPS; latency $4\times90 = 360$ ps.
+    Split the 80 ps stage (if it can be split): e.g.\ into 40 + 40, the maximum becomes 60, period 70 ps, $\approx$ 14.3 GIPS, latency $5\times70 = 350$ ps.
+  \end{block}
+\end{frame}
+
+\begin{frame}[fragile]{Exercise 4}
+  Which line keeps the multiply chain in memory, and how do you fix it?
+\begin{lstlisting}
+sealed class Stats { double _prod = 1; double[] _d;
+  public void Accumulate() { foreach (var x in _d) _prod *= x; } }
+\end{lstlisting}
+  \pause
+  \begin{block}{Answer}
+    \texttt{\_prod *= x}: a heap field, so (as in \texttt{Combine1Inl}) the JIT loads and stores it every iteration and the chain includes store-to-load forwarding.
+    Fix: \texttt{double p = \_prod; foreach (var x in \_d) p *= x; \_prod = p;} --- then consider multiple accumulators.
+  \end{block}
+\end{frame}
+
+\begin{frame}{Exercise 5}
+  On the course machine, the measured CPE of \texttt{combine4} (product) is the FP multiply latency. Predict the CPE of $2\times2$, $4\times4$ and $8\times8$, given two FP multiply ports.
+  \pause
+  \begin{block}{Answer}
+    With $L_\times$ the measured \texttt{combine4} CPE and $C=2$: $2\times2 \to \max(L/2, 0.5)$; $4\times4 \to \max(L/4, 0.5)$; $8\times8 \to 0.5$ once $8 \ge 2L$.
+    Then compare with the measured table: the loads (one per element, two ports) and front end bound near 0.5 as well, and overhead per iteration shows up at small CPE.
+  \end{block}
+\end{frame}
+
+% =====================================================================
+\section{Wrap-up}
+
 \begin{frame}{Lab brief}
   \labbox{\textbf{Labs/lab-04-pipelines-ilp/}\\[2pt]
-  Port CS:APP's \texttt{combine1} $\to$ \texttt{combine7} (sum and product of \texttt{double[]}) to C\#.
-  Use an array size that fits in L1/L2; compute CPE from the measured time and your core's clock
-  (or from cycle counters).
+  Port CS:APP's \texttt{combine1} $\to$ \texttt{combine7} (sum and product of \texttt{double[]}) to C\#, plus $k\times k$ for $k=4,8$.
+  Size $N$ to stay in L1; convert each mean to CPE ($t\cdot f/N$, stating how you fixed or measured $f$).
   \begin{itemize}\small
-    \item \textbf{Target}: measured CPE within $1.5\times$ of the throughput bound predicted from Fog's instruction tables;
-          the $4\times4$ unrolled version $\geq 3\times$ \texttt{combine1}.
-    \item Annotate each version's listing: where is the chain, where are the checks?
-    \item Report all results as ratios vs.\ \texttt{combine1}, with the CPU model.
+    \item \textbf{Target}: best CPE within $1.5\times$ of the throughput bound predicted from Fog's instruction tables; $4\times4 \ge 3\times$ faster than \texttt{combine1}.
+    \item Predict each CPE from the bounds before measuring; annotate each listing (chain, checks).
+    \item Compare every variant with \texttt{combine4} using a relative tolerance.
+    \item Report: version, Ratio, measured CPE, predicted CPE, bound that applies --- with the CPU model.
   \end{itemize}}
 \end{frame}
 
 \begin{frame}{Readings}
   \begin{itemize}\small
     \reading{CS:APP 3e, 4.4 \emph{General Principles of Pipelining}}{core}
-    \reading{CS:APP 3e, 5.1--5.12 (compiler limits, modern processors, unrolling, parallelism, limiting factors, memory performance)}{core}
+    \reading{CS:APP 3e, 5.1--5.12 (compiler limits through memory performance)}{core}
     \reading{H\&P, CA:AQA 6e, ch.~3 \emph{Instruction-Level Parallelism} + App.~C \emph{Pipelining}}{architecture}
     \reading{Stallings, COA 8e, ch.~12 \emph{Processor Structure and Function}, ch.~14 \emph{ILP and Superscalar Processors}}{architecture}
-    \reading{Fog, \emph{microarchitecture} (pipeline of your core) and \emph{instruction\_tables}}{reference}
-    \reading{Bakhvalov, \emph{Performance Analysis and Tuning on Modern CPUs} 2e (free; not in \texttt{Livros/})}{optional}
+    \reading{Fog, \emph{microarchitecture} \S2 (out-of-order execution) + your core's chapter (Skylake: ch.~11)}{reference}
+    \reading{Fog, \emph{optimizing\_cpp} \S12 (out of order execution); \emph{instruction\_tables} (latency, throughput per core)}{reference}
+    \reading{Bakhvalov, \emph{Performance Analysis and Tuning on Modern CPUs} 2e, ch.~3 and 9 (\S9.1)}{optional}
   \end{itemize}
 \end{frame}
 
 \begin{frame}{Self-check questions}
-  \begin{enumerate}
-    \item With CS:APP's numbers, what are the latency and throughput bounds for an FP product? For an integer sum?
-    \item Why does $2\times1$ unrolling not improve an FP sum, while $2\times2$ does?
-    \item Why must the JIT keep the load and store in \texttt{combine3}? Give the aliasing call.
-    \item How many accumulators would saturate an operation with $L=4$ and $C=2$?
-    \item Why will RyuJIT not turn \texttt{combine4} into \texttt{combine7} for \texttt{double}? Would it be allowed for \texttt{long}?
-    \item Which of these loops keeps a bounds check: \texttt{i < a.Length}, \texttt{i < n}, slice-then-loop?
-    \item When does removing bounds checks not change the CPE at all?
+  \begin{enumerate}\small
+    \item Define latency bound and throughput bound, and give the CPE each predicts for a \texttt{double} multiply on your CPU.
+    \item Why does unrolling \texttt{combine4} by 2 with a single accumulator barely change its CPE for \texttt{double} multiply?
+    \item With $L=4$ and $C=2$, how many accumulators reach the throughput bound, and what happens with 16? With 20?
+    \item Why can't the JIT keep \texttt{\_acc} in a register in \texttt{Combine1}, even when \texttt{Get} is inlined?
+    \item Which floating-point code may give different results after reassociation, and how do you test it?
+    \item List three loop shapes where RyuJIT removes the bounds check and one where it clones the loop.
+    \item Pick three Bentley rules and give a C\# example of each.
+    \item What evidence in the disassembly shows that a $k\times k$ version is spilling registers?
   \end{enumerate}
 \end{frame}
 
 \begin{frame}{Summary}
   \begin{itemize}
-    \item Modern cores are pipelined, superscalar and out of order: they run independent operations in parallel.
-    \item Two bounds: latency (longest dependency chain) and throughput (units $\times$ issue rate, loads included).
-    \item Local accumulators remove memory chains; multiple accumulators and reassociation shorten the critical path; $k \geq C\cdot L$.
-    \item The JIT preserves FP semantics: reordering is your decision.
-    \item Loop over the span's own length to get bounds checks removed; \texttt{Unsafe} only as a measured last resort.
+    \item Pipelines raise throughput, not latency; the slowest stage and the register overhead cap them.
+    \item Out-of-order superscalar cores run independent operations in parallel; renaming removes name dependences, never true ones.
+    \item Two bounds: latency ($m\cdot L$ along the loop-carried chain) and throughput (operations / units, loads and front end included); $k \ge L\cdot C$ accumulators reach the second.
+    \item The C\# playbook: locals not fields/\texttt{ref}, inlinable or no calls, span-length loops (no checks), then multiple accumulators or reassociation --- your numerical decision.
+    \item Measure CPE with a calibrated clock and compare it with the bound; let counters and profiles tell you which bound you hit.
   \end{itemize}
+\end{frame}
+
+\begin{frame}{Next class}
+  \textbf{Class 05 --- Branch prediction}
+  \begin{itemize}
+    \item The pipeline keeps fetching past branches it has not resolved: a wrong guess throws away up to a ROB's worth of work (16--20 cycles on this core, Fog).
+    \item Sorted vs.\ unsorted data, \texttt{cmov} vs.\ branches (Class 03's \texttt{Max}), lookup tables, and the cost of exceptions.
+    \item The indirect calls of Class 03 meet the indirect-branch predictor.
+  \end{itemize}
+  \small Before class: CS:APP 3.6.6 and 5.11.2; Fog \emph{microarchitecture} \S3 (branch prediction).
 \end{frame}
 
 \end{document}

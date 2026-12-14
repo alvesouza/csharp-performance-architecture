@@ -1,0 +1,283 @@
+Class 07, Data-Oriented Layout and Value Types. Part 3 of 5: value-type semantics, data-oriented layouts and padding on purpose.
+
+Part seven. Value-type semantics.
+
+This part covers nine frames: struct or class; the value-type family in C sharp; copies, and why where a struct is held matters; defensive copies with in parameters and members that are not readonly; the defensive copy in the machine code; boxing, the hidden allocation; boxing in the machine code; equality, hashing and the record struct; and fixed-size buffers inside a struct with the InlineArray attribute.
+
+Struct or class?
+
+The frame has two columns.
+
+Choose a struct when four things hold. It is a small value, and the dot NET design guidelines suggest under 16 bytes as a rule of thumb, or it is stored in large arrays. It has value semantics, meaning no identity, and ideally it is immutable, which is Wagner item 3. It is rarely boxed. And default, the all-zeros value, is a valid value, which is Wagner item 5.
+
+Choose a class when any of four things holds. It has identity, or it is shared and mutated through several references. It is large and passed around a lot, so the copies would dominate. It takes part in polymorphism through virtual methods. Or its lifetime is long and independent.
+
+One sentence under the columns. Large structs are fine in arrays when you access them by ref: the cost is copying, not storing. That is Wagner item 4 and Kokosa chapter four.
+
+The value-type family in C sharp.
+
+The frame has a table of five kinds. For each: what it adds, and what to use it for.
+
+A plain struct adds value semantics and inline storage. Use it for small mutable values in arrays, with ref access.
+
+A readonly struct makes all its fields readonly, and so there are no defensive copies. Use it for immutable values: vectors, money, keys.
+
+A record struct gets a generated IEquatable of itself, a generated GetHashCode and a generated ToString. Use it for dictionary keys and value objects.
+
+A ref struct is stack-only: it cannot be boxed, it cannot be a field of a class, and it cannot be captured. Use it for views over memory, such as Span of T, which is class 08.
+
+The InlineArray attribute with a count N gives N elements stored inline, indexable as a span. Use it for fixed-size buffers inside a struct.
+
+The modifiers combine. A readonly record struct called Key with two int components, A and B, is the default choice for a composite key.
+
+Copies: where a struct is held matters.
+
+The frame's code is a sequence of five experiments with a ParticleS array called arr.
+
+First. Read element 0 into a local variable p, then set p dot X to 1. This modifies a copy. The array element's X is unchanged and prints 0.
+
+Second. Set arr of 0, dot X, to 1, directly. An array element is a variable, so the element itself now has X equal to 1.
+
+Third. Take a ref local to element 0 and add 1 to its X through that ref. No copy: the update lands in the array.
+
+Fourth. Make a List of ParticleS. Trying to add 1 to the X of list element i, through the indexer, does not compile: it is compiler error CS1612, because the indexer returns a value, a copy, and modifying a temporary copy would be meaningless.
+
+Fifth. Ask CollectionsMarshal dot AsSpan for a span over the list. That span is a view of the list's backing array. Then iterate over the span by ref and do the update, X plus equals Vx times dt, in place, with no copies. The trap: do not add to or remove from the list while you hold the span, because the backing array may be replaced, and your span would then point at the old one.
+
+Observed on dot NET 10 on the course machine, with the L07 check program: after the read-into-p-and-modify experiment, the element still reads 0; after the span loop, both list elements are updated.
+
+And one more copy that is easy to miss: a foreach over a struct array with a plain loop variable copies each element into that variable. For large structs, use ref iteration.
+
+Defensive copies: in parameters and members that are not readonly.
+
+The frame declares two structs and two methods.
+
+The first struct is Vec3: three doubles, X, Y and Z, and a method Len that returns the square root of X squared plus Y squared plus Z squared. The struct is not readonly, and neither is Len.
+
+The second struct is RVec3: the same three fields, all readonly, the struct itself marked readonly, and the same Len.
+
+Method A takes a Vec3 as an in parameter and calls Len on it. The compiler must copy the value first, because Len might mutate it, and an in parameter promises not to be mutated.
+
+Method B takes an RVec3 as an in parameter and calls Len. No copy: a readonly struct cannot mutate itself.
+
+The rule. In passes a read-only reference. Calling a member that is not readonly on it forces a hidden copy into a temporary. That is Kokosa chapter thirteen and Wagner item 3.
+
+The same rule applies to readonly fields of struct type.
+
+The fix: make the struct readonly, or mark the members that do not mutate as readonly, for example a public readonly double Len.
+
+It is a matter of semantics too, not only of speed. List L07, question 9, calls an Inc method that increments a counter, through an in parameter, and the program prints 0 and 0: the increment went into the copy.
+
+The defensive copy in the machine code.
+
+The frame shows two short listings, from DOTNET JitDisasm, on dot NET 10.0.1, x64, fully optimised, from a probe in the course-build scratch folder.
+
+The left listing is for a method called LenInNI, which takes a Vec3 as an in parameter and calls LenNI on it. LenNI is marked NoInlining, and the struct is not readonly. The order of operations.
+
+First, reserve 56 bytes of stack.
+
+Second, copy the struct. One 16-byte vector move loads the first 16 bytes from the caller's reference, and a second vector move stores them into a stack slot. Then an 8-byte scalar load and store copies the remaining 8 bytes, the field at offset 16.
+
+Third, compute the address of the stack copy and put it in the argument register.
+
+Fourth, load the address of LenNI and call it.
+
+So 24 bytes are copied to the stack, 16 plus 8, and then the copy's address is passed, not the original's.
+
+The right listing is for LenInRONI: the same body, but for the readonly struct RVec3. The order of operations: reserve 40 bytes of stack, load the address of LenNI, call it. Three instructions. The caller's reference, which arrived in the first argument register, is passed straight through.
+
+One more measured observation. When Len is small enough to inline, the JIT of dot NET 10 removed the copy in this probe: both versions compiled to the same 10 instructions. Do not rely on it. Large members and calls that are not inlined keep the copy.
+
+Boxing: the hidden allocation.
+
+The frame's code has five lines.
+
+Assigning 42 to an object: a box.
+
+Assigning 42 to the generic interface IComparable of int: a box, because a struct is seen through an interface.
+
+Creating a List of an interface called IShape and putting into it a new CircleS with radius 1: CircleS is a struct, so it is boxed when it goes into the list.
+
+A method CmpI that takes an IComparable of int and an int, and calls CompareTo: the caller boxes the first argument.
+
+A generic method CmpG of T, constrained so that T implements IComparable of T, which calls CompareTo on its two T arguments: no box.
+
+Three remarks. Non-generic collections, such as ArrayList and Hashtable, object parameters, params object arrays, and non-generic interfaces all box.
+
+Generic methods constrained to an interface are compiled separately for each value type, and the call becomes a constrained call: direct, inlinable, with no allocation. That was class 03.
+
+Find boxing with the MemoryDiagnoser attribute of BenchmarkDotNet, where the Allocated column is greater than zero; with allocation profilers; or by looking for the box instruction in the IL.
+
+Boxing in the machine code.
+
+The frame shows two listings, from DOTNET JitDisasm, dot NET 10.0.1, x64, fully optimised.
+
+The left one is CmpBoxed, which takes two ints a and b and calls CmpI, the interface version. The order of operations.
+
+First, save two registers on the stack and reserve 40 bytes of stack.
+
+Second, move a and b into the two saved registers, so they survive the coming call.
+
+Third, load the method-table pointer of Int32 as the argument, and call the allocation helper, CORINFO HELP NEWSFAST. This allocates the box.
+
+Fourth, store a into the box, at offset 8, right after the method-table pointer.
+
+Fifth, pass the box as the first argument and b as the second, load the address of CmpI, and call it.
+
+The right one is CmpGeneric, which takes two ints and calls CmpG, the constrained generic version. The order of operations, six instructions.
+
+Compare a with b. Set a byte register to 1 if a is greater, and zero-extend it to a full register, so the result is 1 or 0. Load minus 1 into a spare register. Then a conditional move, c-mov-l: if a was less than b, replace the result with minus 1. Return.
+
+So the result is 1, 0 or minus 1, and two observations follow. The generic version inlined int dot CompareTo completely: no call, no allocation, no branch. The interface version allocates a 24-byte box per call, measured on the course machine, and calls through an interface.
+
+Equality, hashing and the record struct.
+
+The frame's code declares three key types.
+
+The slow key, KeyPlain: a plain struct with two ints, A and B, and nothing else. As a dictionary key it falls back to ValueType dot Equals and ValueType dot GetHashCode: boxing, and maybe reflection.
+
+The fast key, KeyB: a readonly struct that implements IEquatable of KeyB. It has two readonly ints, A and B, and a constructor that sets them. Its strongly typed Equals compares A with the other's A and B with the other's B. It also overrides the object version of Equals, which checks that the argument is a KeyB and then calls the typed Equals. And it overrides GetHashCode with HashCode dot Combine of A and B. No boxing in a Dictionary keyed by KeyB.
+
+Or let the compiler generate all of that: a readonly record struct KeyRec with two int components, A and B, in one line.
+
+Measured per Dictionary lookup, on dot NET 10 on the course machine: KeyPlain allocates 72 bytes; KeyRec allocates 0 bytes. That is list L07, question 8.
+
+Fixed-size buffers inside a struct: the InlineArray attribute.
+
+The frame's code does this. It declares a public struct Int8 with the InlineArray attribute and a count of 8, holding one private int field. The runtime turns that one field into 8 ints stored inline.
+
+Then it declares a struct SmallPath with an int Count and an Int8 called Nodes. There is no separate int array object, and no pointer.
+
+Then it creates a SmallPath, stores 42 into element 0 of Nodes, and takes a span of int over Nodes: the buffer is indexable as a span.
+
+Measured with Unsafe dot SizeOf on dot NET 10 on the course machine: Int8 is 32 bytes, and SmallPath is 36. One value, no extra object.
+
+Since C sharp 12 and dot NET 8, a struct with one field and the InlineArray attribute with count N becomes N consecutive elements, of any type, without unsafe code.
+
+The older alternative is a fixed int buffer of 8 elements inside an unsafe struct. It allows primitive element types only. That is Hejlsberg, The C sharp Programming Language, chapter eighteen.
+
+Checklist for part seven. You should be able to give the four reasons for a struct and the four for a class, and name the five members of the value-type family with what each is for. You should be able to say which of the five copy experiments mutate the array and which mutate a copy, and how CollectionsMarshal dot AsSpan fixes the list case. You should be able to explain the defensive copy, describe the 24-byte copy in the listing, and give the two fixes. You should be able to list what boxes, describe the box in the machine code and the branch-free generic version, and quote the 72 bytes against 0 bytes per dictionary lookup. And you should be able to say what InlineArray gives you: 32 bytes for 8 inline ints, 36 for SmallPath, no extra object.
+
+Part eight. Array of structs, struct of arrays, and data-oriented design.
+
+This part covers seven frames: array of structs against struct of arrays; the three layouts in code; what the JIT emits for the struct-of-arrays loop, which is loop cloning; hot and cold splitting; existential processing, from Fabian chapter three; component-based objects and the entity component system, from Fabian chapter four; and indices instead of references.
+
+Array of structs against struct of arrays.
+
+The frame draws both layouts.
+
+The top drawing is an array of structs: a Particle array whose elements have eight fields, X, Y, Z, VX, VY, VZ, M for mass, and Id. Two particles are drawn side by side, which is one 64-byte line. In each particle the fields the update uses are highlighted: X, Y, VX and VY. The others, Z, VZ, M and Id, are grey. The brace under the line says: one 64-byte line equals 2 particles, and the update uses 16 of each 32 bytes.
+
+The bottom drawing is a struct of arrays: one array per field. Four rows are drawn, the X array, the Y array, the VX array and the VY array, each fully highlighted. The note beside them says: every byte loaded is used; unit stride; ready for SIMD, which is class 10.
+
+The rule. The array of structs is right when an operation uses most fields of one entity. The struct of arrays is right when it uses few fields of many entities.
+
+In between sit two hybrids. One is A o S o A, an array of structs of arrays: blocks of, say, 8 entities, each block stored field by field. The other is hot and cold splitting, coming shortly.
+
+The three layouts in code.
+
+The frame declares the three types of the lab. ParticleC, a sealed class with four floats, X, Y, Vx and Vy: header plus method-table pointer plus 16 bytes. ParticleS, a struct with the same four floats: 16 bytes, contiguous. And ParticlesSoA, a sealed class with a primary constructor taking n, which holds four readonly float arrays, X, Y, Vx and Vy, each of length n.
+
+Then the routine StepSoA, which takes a ParticlesSoA and dt. The order of operations. Take a span over the X array and a read-only span over the Vx array. Loop i from 0 to the length of the X span, and add Vx of i times dt to X of i: stride 1. Then take a span over Y and a read-only span over Vy, and run the same loop for Y.
+
+The note under the code. Using a span of float over the arrays gives a hoisted length and bounds checks the JIT can remove, as the next frame shows, and nothing is allocated per frame.
+
+What the JIT emits for the struct-of-arrays loop: loop cloning.
+
+The problem. There are two spans, of possibly different lengths. The loop runs to the length of x, so vx of i is not provably in range. The JIT answers by cloning the loop: it emits two copies of it.
+
+The listing is an excerpt of DOTNET JitDisasm, dot NET 10.0.1, x64, fully optimised, for the one-field version, x of i plus equals vx of i times dt. The order of operations.
+
+First, test whether the length of x is zero or negative, and if so skip everything.
+
+Second, the one test that chooses the copy: compare the length of x with the length of vx, and if x is longer, jump to the checked loop.
+
+Third, clear the running offset and fall into the fast loop.
+
+The fast loop, per element: compute the address of x of i; load it; multiply vx of i by dt; add; store x of i back; add 4 to the running offset, a pointer bump by the size of one float; decrement the counter; jump back if not zero. No bounds check.
+
+The slow copy, not shown in full, checks each time that the index is below the length of vx, and calls the range-check-failure helper, CORINFO HELP RNGCHKFAIL, if it is not.
+
+With equal lengths, only the fast loop ever runs.
+
+Hot and cold splitting.
+
+The frame's code declares two types. Motion, a struct with four floats, X, Y, VX and VY: the hot part, used every frame. And Info, a sealed class with a Name string, initialised to the empty string, and a DateTime called Spawned: the cold part, used only by the user interface. Then two arrays, a Motion array and an Info array, where the same index means the same entity.
+
+Four remarks. Keep rarely used fields out of the arrays the hot loop streams: the hot struct shrinks, and rho rises, by Definition six.
+
+The cold part can stay a class, with identity, strings and rare access. The hot part becomes dense values.
+
+The index i links the two halves. No pointer from hot to cold is needed inside the hot loop.
+
+The rule from Fabian chapter eight: measure which fields each transform touches, then group by transform, not by entity.
+
+Existential processing, from Fabian chapter three.
+
+The frame compares two designs in two columns.
+
+The first design: a flag in every entity. A bool called IsBurning is tested in every iteration. The loop length is the number of entities, not the amount of work. It is a data-dependent branch, which was class 05, and it leaves dead bytes in every line.
+
+The second design: existence as membership. Keep an int array called burning, which lists the entities that are burning. The loop runs over exactly the work, with no branch. A change of state becomes a move from one array to another.
+
+The frame draws an example. Eight flags: 0, 1, 0, 0, 1, 0, 0, 1. Entities 1, 4 and 7 are burning. The burning index array holds just 1, 4 and 7. The flag loop makes 8 iterations, 5 of them wasted. The index loop makes 3 iterations, none wasted.
+
+The rules file gives the same idea with a different example: separate arrays for alive and dead entities, instead of a bool IsAlive checked in every iteration, which removes a branch and dead bytes. It marks Fabian chapter three as optional reading.
+
+Component-based objects and the entity component system, from Fabian chapter four.
+
+The frame draws a row of entities, numbered 0 to 5: an entity is just an index. Under it, a Position array with p0 to p5, one per entity. Then a Velocity array with v0 to v5. Then a Health array that holds only three entries: health for entities 1, 3 and 4. To the right, a box called MoveSystem, which loops over the Position and Velocity arrays only.
+
+Three points. An entity is an index; each component type lives in its own dense array; and a system loops over the arrays it needs.
+
+Optional components, such as Health, are stored only for the entities that have them. That is existential processing again.
+
+This is the struct of arrays at the level of components. Inside one component, the fields can still be laid out as an array of structs.
+
+Indices instead of references.
+
+Four reasons.
+
+An int handle is 4 bytes; a reference is 8. Arrays of indices are half the traffic.
+
+The garbage collector does not trace an int. A struct array without references is never scanned for pointers, which is class 09.
+
+Indices survive compaction and serialization. References are meaningless outside the process.
+
+Indices make relations explicit, as Fabian chapter two says: a parent array, a sorted key array, a join.
+
+The pitfall of the frame. An index can dangle just like a pointer. When entities are removed with swap-and-pop, meaning the last element is moved into the hole, update or invalidate the indices that referred to the moved element. Generation counters are the usual fix.
+
+Checklist for part eight. You should be able to say when the array of structs is right and when the struct of arrays is right, and name the two hybrids. You should be able to describe the StepSoA routine and explain loop cloning: one up-front length test, a fast copy with no bounds check and a 4-byte pointer bump, a slow checked copy. You should be able to apply hot and cold splitting, explain existential processing with the 8 against 3 iterations example, describe an entity component system, and give the four reasons for indices plus the dangling-index trap.
+
+Part nine. Padding on purpose: PaddedLong.
+
+This part covers two frames: the PaddedLong type, which is used again in classes 11 and 12, and why the value sits at offset 64 and not at 0, with measurements.
+
+Padding on purpose.
+
+The frame's code declares one counter per thread, each value alone on its cache line. The struct is PaddedLong. It carries StructLayout with LayoutKind dot Explicit and Size equal to 128, and holds one long, Value, at field offset 64. Then it allocates an array of PaddedLong with one slot per processor, from Environment dot ProcessorCount, and each worker t increments the Value of its own slot t.
+
+The goal: no two threads' hot values in one 64-byte line. Sharing a line between threads that write is false sharing, which is class 11.
+
+Why Size equal to 128. The stride is then 128 bytes, so two slots never share a line, nor an aligned pair of 128 bytes. Intel's adjacent-line prefetcher fetches lines in pairs, and some Arm64 cores use 128-byte lines. That is the reason given in the rules file of unit 11.
+
+Why field offset 64: the next frame. The same layout is used in the rules files of units 11 and 12, in lists L11 and L12, and in decks 11 and 12. The unit 11 rules file reports that offset 0 measured about 2.7 times slower than offset 64, with four threads, on dot NET 10.
+
+Why offset 64 and not 0, measured.
+
+The frame draws two arrays of PaddedLong on a ruler marked plus 0, plus 64, plus 128, plus 192 and plus 256, where the offsets are counted from element 0. Walk both.
+
+With offset 0. Before element 0 sit the method-table pointer and, just before element 0, the array length. Slot 0's value sits at plus 0, immediately after the length, followed by 120 bytes of padding. Slot 1's value sits at plus 128, followed by its padding.
+
+With offset 64. The method-table pointer and the length are in the same place. Slot 0 starts with 64 bytes of padding, then its value at plus 64, then 56 bytes of padding. Slot 1 starts at plus 128 with 64 bytes of padding, then its value at plus 192, then padding.
+
+Three measured facts and their meaning.
+
+Measured with Unsafe dot ByteOffset on dot NET 10 on the course machine: from the array's length field to slot 0's value, 8 bytes with offset 0, and 72 bytes with offset 64. Both arrays of 4 slots are 536 bytes, with a stride of 128.
+
+With offset 0, slot 0 shares a line with the array length, and with the method-table pointer. Every thread reads the length, for the bounds check of its own slot. So thread 0's writes invalidate everybody's copy of that line.
+
+With offset 64, the value has at least 56 bytes of padding on each side. An 8-byte value aligned to 8 sits in a line that extends at most 56 bytes on either side of it. So the line holds the value and padding only: it is isolated from its neighbours, from the array header, and from the next object on the heap.
+
+Checklist for part nine. You should be able to describe PaddedLong, explain why the size is 128 and why the value sits at 64, quote the measured distances of 8 and 72 bytes and the 536-byte array, and explain how offset 0 makes every thread's bounds check collide with thread 0's writes.

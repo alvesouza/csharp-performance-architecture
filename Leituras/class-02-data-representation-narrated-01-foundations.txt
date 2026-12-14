@@ -1,0 +1,507 @@
+Class 02, Data Representation and Bit-Level Tricks. Part 1 of 6: the opening, the prerequisites, the motivation and the formal setup.
+
+Class 02. Data Representation and Bit-Level Tricks. A narrated listening version, deep edition.
+
+High-Performance C sharp through Computer Architecture. A self-study course.
+
+How to listen.
+
+This is the deep spoken version of class 02. Class 02 is one of the three foundational classes of the course, so this narration is longer and more detailed than the slides. It is built from the rebuilt class 02 slide deck, all eighty-seven frames of it, from the unit rules file for data representation, from exercise list L02 and its solutions, and from chapter 2 of the course's primary book, Computer Systems: A Programmer's Perspective, third edition, by Bryant and O'Hallaron, published in 2015. This narration calls that book CS APP. Where the deck and the rules file disagree, the narration follows the deck and mentions the rules-file variant once.
+
+What makes this edition deep. Before the class proper, a part called what you need first rebuilds in words every definition the deck assumes. Then every key definition and result of the deck gets at least one extra worked example beyond the deck, built from small numbers, with every step said aloud. Most extra examples are practice problems from CS APP chapter 2, with the book's printed page; the rest are labelled as illustrations, not from the book. After each result comes a discussion: why each assumption is needed and what breaks without it, the intuition, the common confusions, a what-if variation, and where the result is used later in the course. For each of the class's three models, the integer model, the floating-point model and the cost model, the five foundations are said explicitly: the formal problem, the conditions, the assumptions and what each buys, the formal statement, and how it is tested. And every part ends with think-aloud checks: two or three questions, a pause, then the answer with its reasoning.
+
+There are twelve teaching parts. Part one is what you need first. Part two places the class in the course. Part three is the motivation: bits plus context. Part four is the formal setup: bit vectors, byte order, the integer encodings, the bit-level operators, and the fields of an IEEE 754 number. Part five is the core theory for integers, with seven propositions and their proofs, each followed by the real machine code the JIT emits for it. Part six is the core theory for floating point, with three more propositions, conversions, decimal and Half. Part seven is bit hacks and the BitOperations class, read from real JIT output. Part eight is the eight worked examples of the deck. Part nine is the empirical side: two real BenchmarkDotNet runs and how to read them. Part ten is pitfalls and misconceptions. Part eleven is the four in-class exercises. Part twelve is the wrap-up: the lab, the readings, the self-check questions, the summary and the next class.
+
+Then come seven support parts, which are where listening beats reading: a pitfall review, a spoken formula sheet, the implementation routines, the reading route and exercises, a self-test, a glossary, and the whole topic in five lines.
+
+The file is long, close to five hours at 150 words per minute, so it is also available as six separate tracks. Track one holds the opening and parts one to four: the prerequisites, the motivation and the formal setup. Track two holds part five, the integer theory. Track three holds part six, floating point. Track four holds parts seven and eight, bit hacks and the worked examples. Track five holds parts nine to twelve: the measurements, pitfalls, exercises and wrap-up. Track six holds the support parts.
+
+Four conventions. First, every formula is spoken in words, the way you would dictate it to someone writing on a board, and then its meaning is said. Second, no code is ever read aloud. C sharp, C, and assembly listings are described as the order of operations they perform: what goes in, what happens in sequence, and the one trap. Instruction names are said as words when the instruction is the point, for example "a population count instruction, pop-count", or "a shift arithmetic right, sar". Third, every table is walked as a spoken enumeration. Fourth, bit patterns and hexadecimal constants are spoken digit by digit, for example "the bit pattern one, zero, one, one", or "hex C 0 D 0 0 0 0 0".
+
+One scope rule governs the whole course: every performance claim is a ratio against a baseline, measured in the same run, on a CPU you name. Absolute nanoseconds from someone else's machine are not evidence.
+
+When this narration quotes machine code or a measured value, it names the machine and the runtime with it. Every assembly listing in this class is real JIT disassembly output at Tier 1, from dot NET 10.0.1, on x64, on the course's reference machine, the Intel Core i7-9750H, a Coffee Lake laptop part, with offset comments and labels trimmed. Values marked as observed were printed by running the code on dot NET 10, mostly by the checks of exercise list L02. Numbers that come from a textbook are said to come from there. Every number added in this deep edition that is not quoted from a source was computed by a small script kept with the course build files, and none of them is a measurement.
+
+Part one. What you need first.
+
+This part is not in the deck. The deck assumes you already know ten things, and this part rebuilds each one in words, with a small example, so that nothing later rests on a definition you have not heard. The ten are: positional notation and binary; hexadecimal; the powers of two worth knowing by heart; bits, bytes and words; modular arithmetic; floor, ceiling and rounding toward zero; the Boolean operations and masks; registers, instructions and flags; what the JIT and its Tier-1 code are, and how a BenchmarkDotNet table is read; and binary fractions, with relative and absolute error.
+
+One. Positional notation and binary.
+
+In ordinary decimal notation, the number 173 means 1 hundred, plus 7 tens, plus 3 ones. Each position carries a weight, and the weights are powers of ten: ten to the zero is one, ten to the one is ten, ten to the two is a hundred. The digit says how many of that weight you take.
+
+Binary is the same idea with base two. The weights are powers of two: 1, 2, 4, 8, 16, 32, 64, 128, and so on, doubling each time. Each digit, called a bit, is either zero or one, so each weight is either taken once or not at all.
+
+To convert 173 to binary, an illustration, not from the book, subtract the largest power of two that fits, and repeat. The largest power of two not above 173 is 128. 173 minus 128 leaves 45. The next weight, 64, does not fit in 45, so that bit is zero. 32 fits: 45 minus 32 leaves 13. 16 does not fit: zero. 8 fits: 13 minus 8 leaves 5. 4 fits: 5 minus 4 leaves 1. 2 does not fit: zero. 1 fits: 1 minus 1 leaves zero. Reading the bits from the weight 128 down to the weight 1, you get one, zero, one, zero, one, one, zero, one. That is 173 in binary.
+
+Check it: 128 plus 32 plus 8 plus 4 plus 1 is 173. The whole class is built on this one move: a pattern of bits means the sum of the weights of its set bits, and the only question is which weights.
+
+Two. Hexadecimal.
+
+Long binary strings are hard to read, so programmers group them in fours. Four bits have sixteen possible patterns, from zero, zero, zero, zero up to one, one, one, one, which is the value 15. One hexadecimal digit names each pattern: the digits 0 to 9 for the values zero to nine, then the letters A, B, C, D, E and F for ten, eleven, twelve, thirteen, fourteen and fifteen.
+
+Take 173 again. Its bits are one, zero, one, zero, then one, one, zero, one. The first group, one, zero, one, zero, is 8 plus 2, which is 10, the hex digit A. The second group, one, one, zero, one, is 8 plus 4 plus 1, which is 13, the hex digit D. So 173 is hex A D.
+
+Going the other way is just as mechanical. The deck's favourite constant, hex C 0 D 0, begins with C, which is 12, the bits one, one, zero, zero. Then 0, the bits zero, zero, zero, zero. Then D, 13, the bits one, one, zero, one. Then 0 again. You never need to convert a hex constant to decimal to know its bits: each digit is its own four bits.
+
+Three. The powers of two worth knowing by heart.
+
+Eight of them come up again and again in this class. 2 to the 8 is 256: the number of values of a byte. 2 to the 10 is 1,024, a little more than a thousand. 2 to the 16 is 65,536: the number of values of a short. 2 to the 20 is 1,048,576, a little more than a million: the size of the lab's array of words. 2 to the 24 is 16,777,216: the last point where a float still holds every integer, as part six proves. 2 to the 31 is 2,147,483,648: one more than the largest int. 2 to the 32 is 4,294,967,296: the number of values of an int or a uint. And 2 to the 53 is 9,007,199,254,740,992: the double's version of 2 to the 24.
+
+Four. Bits, bytes and words.
+
+A byte is 8 bits; a word, here, is the width of an operation, 32 bits for an int and 64 for a long or a pointer. Bits are numbered from the right, starting at zero: bit zero, weight one, is the least significant bit, and bit w minus one, weight 2 to the w minus one, is the most significant, or top, bit. For an int, the top bit is bit 31.
+
+Five. Modular arithmetic.
+
+On a twelve-hour clock, 7 o'clock plus 8 hours is 3 o'clock, not 15. You add normally and then keep only the remainder after dividing by 12. That remainder is called the residue, and the operation is called reduction modulo 12. 7 plus 8 is 15, and 15 modulo 12 is 3.
+
+A fixed-width register is a clock with 2 to the w positions. An 8-bit register has 256 positions. Add 250 and 10: the true sum is 260, and 260 modulo 256 is 4. The register shows 4. Nothing is lost by accident; the top bit of the true sum simply has nowhere to go.
+
+Two numbers are called congruent modulo m when they leave the same residue, that is, when their difference is a multiple of m. So minus 1 is congruent to 255 modulo 256, because their difference, 256, is a multiple of 256.
+
+The one property of modular arithmetic that this whole class leans on: reduction respects addition, subtraction and multiplication. You can reduce before the operation, after it, or at any step in between, and the final residue is the same. That is why a processor can add or multiply two numbers using only their low bits and still get the correct low bits of the answer. Part five turns this into the statement that signed and unsigned addition are the same circuit.
+
+Six. Floor, ceiling and rounding toward zero.
+
+The floor of a real number is the largest integer not above it. The ceiling is the smallest integer not below it. The floor of 3.5 is 3 and its ceiling is 4. The floor of minus 3.5 is minus 4, and its ceiling is minus 3. Notice that on negative numbers the floor moves away from zero.
+
+Rounding toward zero simply drops the fractional part: 3.5 becomes 3, and minus 3.5 becomes minus 3. For positive numbers rounding toward zero is the floor; for negative numbers it is the ceiling.
+
+Integer division in C sharp, as in C, rounds toward zero. 7 divided by 2 is 3. Minus 7 divided by 2 is minus 3, not minus 4. The floor of minus 7 over 2 would be minus 4. Keep this difference in mind, because part five shows that a right shift computes the floor, while the division operator wants rounding toward zero, and the gap between the two is exactly why the JIT emits five instructions for a signed division by 16 instead of one.
+
+Seven. Boolean operations and masks.
+
+There are four Boolean operations on single bits. AND gives one only when both inputs are one. OR gives one when at least one input is one. Exclusive OR, written XOR and said "ex-or", gives one when the inputs differ. NOT flips a bit.
+
+Applied to whole words, each operation works on every bit position independently. Take the 4-bit patterns one, one, zero, zero and one, zero, one, zero, an illustration, not from the book. AND gives one, zero, zero, zero: only the leftmost position has ones in both. OR gives one, one, one, zero. XOR gives zero, one, one, zero. NOT of one, one, zero, zero is zero, zero, one, one.
+
+A mask is a constant used with one of these operations to act on selected bits. Three rules cover almost every mask you will meet. AND with a one keeps a bit and AND with a zero clears it, so AND with a mask selects bits. OR with a one sets a bit. XOR with a one flips a bit. CS APP's practice problem 2.12, on printed page 91, with its solution on page 182, drills exactly this, and part four works it.
+
+Eight. Registers, instructions and flags.
+
+The processor computes in registers. On x64 there are sixteen general-purpose 64-bit registers, such as r a x and r c x, whose low 32 bits are named e a x and e c x; floating-point values live in the x m m registers. Class 03 covers them in depth; here you need three facts.
+
+First, an instruction takes its operands from registers or memory, computes, and writes its result to a register or memory. It does not know whether the bits are signed, unsigned, a character or a float. The instruction itself encodes the interpretation.
+
+Second, arithmetic instructions also set status bits called flags. Four matter here. The zero flag says the result was zero. The sign flag copies the result's top bit. The carry flag says the true unsigned result did not fit, that a bit was carried out of the top. The overflow flag says the true signed result did not fit.
+
+Third, conditional jumps, conditional sets and conditional moves read those flags. Some conditions are meant for signed comparisons, such as jump if less, jl, and jump if greater. Others are meant for unsigned comparisons, such as jump if below, jb, jump if above or equal, jae, and set if below or equal, setbe. The same compare instruction feeds both kinds; the choice of condition decides whether the bits were read as signed or unsigned. Part five shows the JIT using this to write a range check with one compare.
+
+Nine. The JIT, Tier-1 code, and a BenchmarkDotNet table.
+
+This is a recap of class 01. At run time, the JIT, the just-in-time compiler, turns each method into machine code for the actual processor: first quick Tier-0 code, then, once the method is hot, optimised Tier-1 code. Every listing in this class is Tier 1. The DOTNET JitDisasm environment variable, or BenchmarkDotNet's DisassemblyDiagnoser attribute, prints it.
+
+A BenchmarkDotNet results table has one row per benchmark method. Mean is the average time per operation. StdDev is the standard deviation of the per-iteration times. Ratio is the method's time relative to the method marked as baseline, so a Ratio of 0.25 means four times faster than the baseline, and RatioSD is the spread of that ratio. The coefficient of variation, CV, is StdDev divided by Mean, said as a per cent: a CV of 2 per cent means a tight measurement, and a CV of 20 per cent means a noisy one. The course's rule is that the Ratio, with its spread, is the result, and the absolute Mean is a property of one machine.
+
+Ten. Binary fractions, and relative against absolute error.
+
+Digits to the right of a binary point have weights one half, one quarter, one eighth, and so on. So the binary fraction zero point one, zero, one is one half plus one eighth, which is 0.625.
+
+CS APP practice problem 2.45, on printed page 147, with its solution on page 193, asks you to fill in a table of fractions, their binary forms, and their decimals. The book's rule for doing it fast: a fraction x over 2 to the k is written by taking the binary digits of x and putting the binary point k places from the right. Three of its answers: three quarters is zero point one, one, which is 0.75. Twenty-five sixteenths: 25 is one, one, zero, zero, one in binary, and with the point four places from the right that is one point one, zero, zero, one, which is 1.5625. And forty-seven eighths: 47 is one, zero, one, one, one, one, and with the point three places from the right that is one, zero, one point one, one, one, which is 5.875.
+
+The consequence that matters for the whole floating-point part: only fractions whose denominator is a power of two have a finite binary expansion. One tenth has the factor 5 in its denominator, so in binary it never ends: zero point zero, zero, zero, one, one, zero, zero, one, one, and the group zero, zero, one, one repeating forever. Any finite format must cut it somewhere, and the cut is an error. Worked example 5, the Patriot missile clock, is that error multiplied by three and a half million.
+
+Finally, two kinds of error. The absolute error is the distance between the computed value and the true value. The relative error is that distance divided by the size of the true value. If a sum should be one million and comes out as 1,087,937, an illustration that will reappear in worked example 8, the absolute error is 87,937 and the relative error is 87,937 divided by one million, about 0.088, or 8.8 per cent. Floating point controls relative error per operation; long computations can still pile up a large absolute error.
+
+Think-aloud checks for part one.
+
+Question one. What is the hex form of the byte whose bits are one, one, one, one, zero, zero, zero, zero, and what is its unsigned value?
+
+Pause here and answer before you go on.
+
+Split it into two groups of four. One, one, one, one is 15, the hex digit F. Zero, zero, zero, zero is the hex digit 0. So the byte is hex F 0. Its unsigned value is 15 times 16, plus zero, which is 240. You can also add the weights: 128 plus 64 plus 32 plus 16 is 240.
+
+Question two. In an 8-bit register, what is 200 plus 100, and which flag tells you the result is not the true sum?
+
+Pause here and answer before you go on.
+
+The true sum is 300. Reduce modulo 256: 300 minus 256 is 44, so the register holds 44. Read as unsigned numbers, the true result did not fit, so a bit was carried out of the top, and the carry flag is set. Part five proves that for unsigned addition the same fact shows up as the result being smaller than either operand: 44 is less than 200.
+
+Part two. Where this class sits.
+
+This part covers the title frame, the agenda, the frame called where this sits, and the learning goals.
+
+The class title is Data Representation and Bit-Level Tricks. The course is High-Performance C sharp through Computer Architecture.
+
+The agenda has eight items. One, motivation: bits plus context. Two, the formal setup: bit vectors, byte order, encodings, and the IEEE fields. Three, core theory for integers: conversion, addition, overflow, division by constants, and range checks. Four, core theory for floating point: spacing, rounding, associativity, and conversions. Five, bit hacks and the BitOperations class, read from real JIT output. Six, worked examples, from chapter 2 of the book by Bryant and O'Hallaron and from exercise list L02. Seven, the empirical side: benchmarking bit-level code. Eight, pitfalls, in-class exercises, the lab, readings, and a summary.
+
+Where this sits. The previous class, class 01, was measurement: BenchmarkDotNet, ratios against a baseline, and reading JIT listings.
+
+This class asks what the bits in an int, a float or a decimal mean, and which operations on them are cheap.
+
+The next class, class 03, is the machine code the JIT emits, in depth.
+
+The model-course lectures behind this class are four. CMU 15-213, lecture 2, Bits, Bytes, and Integers, which covers sections 2.1 to 2.3 of the book Computer Systems: A Programmer's Perspective, third edition, by Bryant and O'Hallaron. This narration calls that book CS APP. Second, Cornell CS 3410, fall 2025, weeks 1 and 2: Numbers, and Float, with the Minifloat assignment. Third, MIT 6.172, fall 2018, lecture 3, Bit Hacks. Fourth, the data representation unit of Harvard CS 61.
+
+The learning goals. By the end of this class you can do six things.
+
+One. Decode a bit pattern as an unsigned value, a two's-complement value and an IEEE 754 value, and convert by hand.
+
+Two. Predict C sharp overflow behaviour in unchecked and checked contexts, and its cost.
+
+Three. Use shifts, masks and the unsigned-compare trick correctly, including C sharp's masking of the shift count.
+
+Four. Explain from the JIT's output why division by a constant, and unsigned arithmetic, can be cheaper than signed arithmetic.
+
+Five. Use the class System dot Numerics dot BitOperations, and find the single instruction each of its methods compiles to.
+
+Six. Choose between Half, float, double and decimal on cost and on correctness.
+
+The unit rules file states the goals in slightly different words, and adds two points the deck spreads over the class: replace branches and loops with mask arithmetic and BitOperations intrinsics where it pays, and read the JIT's output to confirm that a bit operation became a single instruction, such as pop-count, the leading-zero count lzcnt, the trailing-zero count tzcnt, or the rotate left rol. Both are covered in this narration.
+
+Checklist for part two. You should be able to name the class before and after this one, the four model-course lectures, and the six goals: decode, predict overflow, shift and mask correctly, explain cheap division, find the single instruction, and choose the numeric type.
+
+Think-aloud checks for part two.
+
+Question one. This class sits between measurement and machine code. Why does it come before machine code and not after?
+
+Pause here and answer before you go on.
+
+Because every listing in class 03 manipulates bits whose meaning is fixed by this class. A shift arithmetic right, an unsigned compare, a conditional move after a test: you cannot read why the JIT chose them until you know what the bits mean and which operations are cheap on them. Class 01 gave the measuring stick; class 02 gives the vocabulary; class 03 reads the sentences.
+
+Question two. Which of the six learning goals is as much about correctness as about speed?
+
+Pause here and answer before you go on.
+
+Goal two, predicting overflow, and goal six, choosing a numeric type: a sum that wraps silently, or a float that cannot hold an amount to the cent, is wrong however fast it is.
+
+Part three. Motivation.
+
+This part covers three frames: bits plus context equals information; one 32-bit pattern, three values; and the type decides the cost.
+
+Bits plus context equals information.
+
+The frame shows a table of C sharp types, with their size in bytes and the hardware's view of them. Walk it from small to large.
+
+byte and sbyte take 1 byte. The hardware sees them in an integer register, in its low 8 bits.
+
+short and ushort take 2 bytes, in an integer register.
+
+int and uint take 4 bytes, and use 32-bit integer operations.
+
+long and ulong take 8 bytes, and use 64-bit integer operations.
+
+nint and nuint take 4 or 8 bytes: they are pointer-sized.
+
+Half takes 2 bytes. It is a storage format; its maths is done through float.
+
+float and double take 4 and 8 bytes, and use the scalar floating-point instructions of SSE and AVX.
+
+decimal takes 16 bytes, and its arithmetic is done in software.
+
+Three points follow from the table.
+
+First, the CPU has no idea what a byte means. The instruction decides.
+
+Second, C sharp picks the instruction from the static type. Division on int emits the signed divide, idiv. Division on uint emits the unsigned divide, div.
+
+Third, width matters twice: once for range and precision, and once for how many values fit in a cache line or a SIMD register.
+
+One 32-bit pattern, three values.
+
+Take the 32-bit pattern hex C 0 D 0 0 0 0 0. In binary it begins one, one, zero, zero; then zero, zero, zero, zero; then one, one, zero, one; then zero, zero, zero, zero; and every remaining bit is zero.
+
+Read those same bits three ways. Read as a uint, the value is 3,234,856,960. Read as an int, the value is minus 1,060,110,336. Read as a float, the value is minus 6.5. These values were computed by the deck's script deck numbers dot py; the float encoding is question 10, part a, of exercise list L02, and you will work it out yourself in worked example 8.
+
+The code on the frame is a one-line C sharp method, SingleBits, that takes a float and returns BitConverter dot SingleToInt32Bits of it: the float's bits handed back as an int.
+
+The real Tier-1 listing for it, on the i7-9750H under dot NET 10, is two instructions. A vmovd copies the 32 bits from the floating-point register x m m 0 into the integer register e a x, and then the method returns.
+
+Reinterpreting costs one register move. The bits do not change; only the instructions that will read them change.
+
+The type decides the cost.
+
+This frame is a table of C sharp expressions, the x64 code the JIT emitted for each on this machine, and why. The instruction counts come from the real Tier-1 listings shown later in the class. Walk the rows.
+
+uint x divided by 16 becomes a single logical shift right, shr, two instructions in total with the move. Why: a logical shift is exact for unsigned values.
+
+int x divided by 16 becomes a shift arithmetic right, an and, an add, and another shift arithmetic right: five instructions with the move. Why: the result must round toward zero.
+
+uint x divided by 7 becomes a mulx, a multiply by a magic constant. Why: there is no divide instruction at all.
+
+int x divided by y, a variable, becomes cdq followed by idiv. Why: the divisor is unknown, so the hardware divider runs.
+
+BitOperations dot PopCount becomes one pop-count instruction. Why: it is an intrinsic.
+
+A naive popcount loop becomes 64 iterations of 6 instructions. Why: there is no intrinsic.
+
+Adding two Half values, a plus b, becomes 80 instructions, with none of the processor's F16C conversion instructions used. Why: the conversion is done in software.
+
+Adding two decimal values becomes a call to the routine DecCalc dot DecAddSub. Why: decimal arithmetic is software.
+
+The key idea of the frame: knowing the representation lets you predict the instruction; the listing confirms it; the benchmark measures it.
+
+A deeper look at the three readings, step by step.
+
+The deck states the three values of hex C 0 D 0 0 0 0 0. Here is how each is obtained, so that you can do it for any pattern. This is an illustration, not from the book, but every number was computed and agrees with the deck.
+
+The unsigned reading. Only four bits are set: bits 31 and 30 from the leading hex C, and bits 23, 22 and 20 from the hex D, which sits in the third hex position. The weights are 2 to the 31, which is 2,147,483,648; 2 to the 30, which is 1,073,741,824; 2 to the 23, which is 8,388,608; 2 to the 22, which is 4,194,304; and 2 to the 20, which is 1,048,576. Their sum is 3,234,856,960, the uint value on the frame.
+
+The signed reading. In two's complement, defined formally in part four, the top bit has negative weight. The quick way: if the top bit is set, subtract 2 to the 32 from the unsigned value. 3,234,856,960 minus 4,294,967,296 is minus 1,060,110,336, the int value on the frame.
+
+The float reading. In IEEE 754 single precision, the top bit is the sign, the next 8 bits are a biased exponent, and the last 23 bits are a fraction. Here the sign bit is one, so the value is negative. The exponent bits are one, zero, zero, zero, zero, zero, zero, one, which is 129; subtract the bias 127 and the exponent is 2. The fraction bits begin one, zero, one, and the implied leading one makes the significand one point one, zero, one in binary, which is 1.625. So the value is minus 1.625 times 2 to the 2, which is minus 6.5. Worked example 8 runs this in the other direction.
+
+Three readings, one pattern, and the move from one reading to another costs nothing but the choice of instruction. The SingleBits listing makes the point physically: the only work is moving 32 bits from a floating-point register to an integer register.
+
+Why the type decides the cost: the discussion.
+
+The cost table is the class's thesis in miniature, and it rests on one assumption: that the JIT translates an operation on a static type into a fixed instruction pattern for that type. Under that assumption, knowing the representation predicts the instruction, and the instruction predicts the cost.
+
+What breaks without the assumption. If the type were only known at run time, as with a value boxed into an object, the machine code would first have to discover the type and then branch to the right operation. That is a dispatch, not an instruction, and class 03 shows what it costs. The table's predictions hold because C sharp's primitive types are static.
+
+A common confusion is to read the table as a ranking of types, "int is fast, decimal is slow". It ranks operations on types: uint divided by 16 and int divided by 16 differ by three instructions although both are 32-bit integers. The rule is about the pair, operation and type.
+
+A what-if. Change the divisor of uint x divided by 16 to a value read from a configuration file. The JIT can no longer see that it is a power of two, so the single shift becomes the hardware divide. Same type, same source operator, different instruction, because what the JIT knows at compile time changed.
+
+Where this is used later. Class 03 reads the full listings, with registers and calling conventions. Class 04 turns instruction counts into cycles, using latency and throughput. Class 05 measures what a mispredicted branch costs, which decides whether the branch-free versions in part seven pay. And class 10 multiplies the width argument: a 256-bit vector register holds eight floats or four doubles, so the choice of type also fixes how many lanes run in parallel.
+
+The five foundations of the cost model.
+
+This class has three models, and each gets its five foundations said explicitly. The first is the cost model behind the table.
+
+The formal problem: given a C sharp expression and the static types of its operands, predict the machine instructions the JIT emits and, from them, the relative cost of the expression against an alternative.
+
+The conditions for a valid prediction: the listing you reason from must be the Tier-1 code for the same runtime and the same CPU features, and the benchmark that checks it must measure the same code, not an inlined or vectorised variant of it.
+
+The assumptions, and what each buys. Static types buy a fixed instruction choice. Constants visible to the JIT buy the cheap forms: a shift instead of a divide, a magic multiply instead of a divide. CPU feature detection, for example the population-count feature, buys single-instruction intrinsics. And a steady state, after tiering, buys a listing that is stable enough to reason about.
+
+The formal statement: the expected ratio of two expressions is predicted, to first order, by their instruction sequences on the named CPU; the listing confirms the instruction, and the benchmark measures the ratio.
+
+How it is tested empirically: print the listing with the DOTNET JitDisasm variable or the DisassemblyDiagnoser, write down the predicted ranking, then run a BenchmarkDotNet comparison against a baseline in the same run and check whether the ratios, with their spread, agree. Part nine does exactly this with two real runs.
+
+Checklist for part three. You should be able to say why the CPU cannot know what a byte means, and what decides it. You should be able to give the three readings of hex C 0 D 0 0 0 0 0: 3,234,856,960 as uint, minus 1,060,110,336 as int, and minus 6.5 as float. And you should be able to recite, row by row, the instruction each expression on the cost table becomes, from the single shr for unsigned divide by 16 to the software call for decimal addition.
+
+Think-aloud checks for part three.
+
+Question one. The 32-bit pattern hex 8 0 0 0 0 0 0 0 has only its top bit set. What is it as a uint and as an int?
+
+Pause here and answer before you go on.
+
+As a uint, it is the single weight 2 to the 31, which is 2,147,483,648. As an int, the top bit has weight minus 2 to the 31, so it is minus 2,147,483,648, which is int dot MinValue. The rule "subtract 2 to the 32 when the top bit is set" gives the same thing: 2,147,483,648 minus 4,294,967,296.
+
+Question two. Why does reinterpreting a float as an int cost one register move, while converting a float to an int costs several instructions?
+
+Pause here and answer before you go on.
+
+Reinterpreting keeps the bits and only changes which instructions will read them, so the only work is moving the bits from a floating-point register to an integer register. Converting changes the bits: minus 6.5 converted to an int is minus 6, whose pattern is completely different from hex C 0 D 0 0 0 0 0. The conversion needs a convert instruction, and in dot NET also the checks for NaN and out-of-range values that part six reads.
+
+Question three. In the cost table, which row would change if the divisor 7 became a method parameter?
+
+Pause here and answer before you go on.
+
+The uint divided by 7 row. The magic-multiply sequence depends on the JIT knowing the divisor when it compiles the method; with a parameter, it falls back to the hardware divide, like the int x divided by y row.
+
+Part four. Formal setup.
+
+This part covers seven frames: bit vectors, words and hexadecimal; byte ordering; the definition of the unsigned encoding; the definition of the two's-complement encoding; the bit-level operators and shifts in C sharp; the IEEE 754 fields; and the three classes of floating-point values.
+
+Bit vectors, words and hexadecimal.
+
+A w-bit bit vector, written x with an arrow over it, is the list of bits x sub w minus one, down through x sub 1 and x sub 0, where each x sub i is either zero or one. The bit x sub w minus one is the most significant bit.
+
+C sharp fixes the widths. byte is 8 bits, short is 16, int is 32, long is 64. nint is 32 or 64, the pointer size. Unlike C, an int in C sharp is always 32 bits.
+
+Hexadecimal groups 4 bits per digit. Hex C 0 D 0 0 0 0 0 is one, one, zero, zero; zero, zero, zero, zero; one, one, zero, one; zero, zero, zero, zero; and so on. C sharp allows digit separators inside a literal, so the 64-bit mask of alternating bits can be written as four groups of hex 5 5 5 5, separated by underscores, with the suffix U L.
+
+Literal suffixes choose the type. The literal 1 is an int. 1 with the suffix L is a long. 1 with the suffix u is a uint. 1 with the suffix U L is a ulong. The suffix changes which shift and which multiply run.
+
+The sources: CS APP, sections 2.1.1 to 2.1.2, pages 72 to 78; and Hejlsberg and others, The C sharp Programming Language, fourth edition, chapter 4, Types.
+
+An extra worked example on masks: CS APP, third edition, practice problem 2.12, printed page 91, with the solution in the book on pages 182 to 183.
+
+The problem asks for expressions in a variable x, valid for any word size of at least 8 bits, that produce three values. The book shows the results for x equal to hex 8 7 6 5 4 3 2 1 on 32 bits.
+
+Part A: the least significant byte of x, with all other bits set to zero. The book's answer is x AND hex F F. Why: hex F F is eight ones at the bottom and zeros above, and AND with a one keeps a bit while AND with a zero clears it. On the example, the result is hex 2 1, that is, hex 0 0 0 0 0 0 2 1.
+
+Part B: all but the least significant byte of x complemented, with the least significant byte unchanged. The answer is x XOR NOT hex F F. Why: NOT hex F F is a mask with zeros in the low byte and ones everywhere above, and XOR with a one flips a bit while XOR with a zero keeps it. On the example: hex 8 7 6 5 4 3 flipped becomes hex 7 8 9 A B C, and the low byte 2 1 stays, giving hex 7 8 9 A B C 2 1.
+
+Part C: the least significant byte set to all ones, the rest unchanged. The answer is x OR hex F F, which gives hex 8 7 6 5 4 3 F F on the example.
+
+The book's remark: NOT hex F F works for any word size, while hex F F F F F F 0 0 only works for 32 bits. In C sharp the widths are fixed, but the literal's type still matters, so write a mask with the suffix of the type you operate on.
+
+Byte ordering.
+
+The frame draws the int hex 0 1 2 3 4 5 6 7 stored at address hex 1 0 0, in four consecutive byte cells at addresses hex 1 0 0, 1 0 1, 1 0 2 and 1 0 3.
+
+In the little-endian row, the cells hold, in address order, the bytes 6 7, then 4 5, then 2 3, then 0 1. The least significant byte comes first.
+
+In the big-endian row, the cells hold 0 1, then 2 3, then 4 5, then 6 7. The most significant byte comes first.
+
+Three points. x86-64, and Arm64 as dot NET runs it, are little endian: least significant byte first. Network protocols and many file formats are big endian. And byte order matters only when bytes are viewed as a larger value: in input and output, or when you reinterpret a span of bytes with MemoryMarshal dot Cast.
+
+The sources: CS APP, section 2.1.3, page 78 onward, and the Endianness paragraph of the unit rules file.
+
+An extra worked example: CS APP, third edition, practice problem 2.5, printed page 84, with the solution in the book on pages 180 to 181.
+
+An int a holds hex 1 2 3 4 5 6 7 8. A helper prints the bytes at a's address, starting from the lowest address, for a length of 1, then 2, then 3 bytes. What does it print on a little-endian machine, and on a big-endian one?
+
+Reason it out. The least significant byte of the value is hex 7 8 and the most significant is hex 1 2. Little endian stores the least significant byte at the lowest address, so the printout starts with 7 8: for one byte, 7 8; for two bytes, 7 8 then 5 6; for three bytes, 7 8, 5 6, 3 4. Big endian stores the most significant byte first: 1 2; then 1 2, 3 4; then 1 2, 3 4, 5 6. That is the book's answer.
+
+Why this matters in C sharp. You never see byte order while you stay inside typed values: an int is an int, and adding to it does not care how its bytes sit in memory. Byte order becomes visible exactly when you change the view: reading an int out of a byte array from a file or a socket, or reinterpreting a span of bytes as a span of ints with MemoryMarshal dot Cast. Then the same four bytes give two different ints depending on the order you assume.
+
+An illustration, not from the book: the four bytes hex 0 1, 2 3, 4 5, 6 7, read as a big-endian int, are hex 0 1 2 3 4 5 6 7, which is 19,088,743. Read as a little-endian int, the same bytes are hex 6 7 4 5 2 3 0 1, which is 1,732,584,193. Part seven shows that the BinaryPrimitives class gets the big-endian reading with a single movbe instruction, so being explicit about the order costs nothing.
+
+Where this returns: class 13, on input and output, reads network and file formats, which are mostly big endian, and class 07 reinterprets arrays of structs as bytes.
+
+Definition: the unsigned encoding.
+
+The function B 2 U, binary to unsigned, of width w, applied to the bit vector x, is defined as the sum, for i from zero to w minus one, of x sub i times 2 to the i. Each bit contributes its own power of two.
+
+The largest unsigned value, U Max sub w, is the sum of all those powers of two, from 2 to the zero up to 2 to the w minus one, which equals 2 to the w, minus one.
+
+Example: B 2 U of width 4, applied to the bit pattern one, zero, one, one, is 8 plus 2 plus 1, which is 11.
+
+The range is from zero to 2 to the w minus one. For a byte, zero to 255. For a uint, zero to 4,294,967,295.
+
+Every bit pattern means exactly one value, and every value in range has exactly one pattern. That is proved in the next part.
+
+The source: CS APP, section 2.2.2, equation 2.1, page 98.
+
+An extra example and the discussion of the unsigned encoding.
+
+An illustration, not from the book: the byte hex 9 C. Its bits are one, zero, zero, one, then one, one, zero, zero. The set bits are bit 7, bit 4, bit 3 and bit 2, with weights 128, 16, 8 and 4. B 2 U gives 128 plus 16 plus 8 plus 4, which is 156.
+
+Why U Max is 2 to the w minus one. Add one to the all-ones pattern: every bit carries, all w bits become zero, and the carry lands in position w, which is 2 to the w. So all ones is one less than 2 to the w. For a byte, 255; for a uint, 4,294,967,295; for a ulong, 2 to the 64 minus one.
+
+The assumption hidden in the definition is that the width w is fixed. Remove it and B 2 U is just ordinary binary, with no maximum and no overflow. Everything interesting in this class, wrap-around, the asymmetric range, the range-check trick, comes from the width being fixed and the top carry being dropped.
+
+Definition: the two's-complement encoding.
+
+The function B 2 T, binary to two's complement, of width w, applied to x, is defined as minus x sub w minus one times 2 to the w minus one, plus the sum, for i from zero to w minus two, of x sub i times 2 to the i.
+
+The smallest value, T Min sub w, is minus 2 to the w minus one. The largest, T Max sub w, is 2 to the w minus one, minus one.
+
+The frame draws an 8-bit example. The bits are one, one, one, one, one, zero, one, one. Under them are the weights: minus 2 to the 7 for the top bit, highlighted, then 2 to the 6, 2 to the 5, 2 to the 4, 2 to the 3, 2 to the 2, 2 to the 1, and 2 to the 0.
+
+Add up the weights of the set bits: minus 128, plus 64, plus 32, plus 16, plus 8, plus zero, plus 2, plus 1. That is minus 5, as an sbyte. The same bits read as a byte are 251.
+
+Two observations. The top bit has negative weight; every other weight is the same as in B 2 U. And the range is asymmetric: int dot MinValue, which is minus 2 to the 31, has no positive counterpart.
+
+An extra example, and why the top bit is negative.
+
+The same byte, hex 9 C, read as an sbyte. The top bit now weighs minus 128 instead of plus 128, so the value is minus 128, plus 16, plus 8, plus 4, which is minus 100. Check with the quick rule from part three: the unsigned value 156 minus 256 is minus 100. Both agree, as Proposition 2 in part five will prove they must.
+
+Why give the top bit a negative weight at all? There were two older alternatives. Sign-magnitude uses the top bit only as a sign and the other bits as the size. Ones' complement negates by flipping every bit. Both have two patterns for zero, a plus zero and a minus zero, and both need a different adder for signed numbers. Two's complement has a single zero, and, because its values are just the unsigned values shifted by 2 to the w for the upper half, the ordinary unsigned adder already produces the right bits. That one property is why every modern processor uses it, and part five turns it into a proof.
+
+The price of a single zero is the asymmetry. There are 2 to the w patterns; one of them is zero; the other 2 to the w minus one cannot split evenly into positives and negatives, because that number is odd. Two's complement gives the extra pattern to the negatives, so T Min has no positive partner. For an sbyte the range is minus 128 to 127; for an int, minus 2,147,483,648 to 2,147,483,647. Every special case of Math dot Abs, of negation and of division in part five comes from this one leftover pattern.
+
+Definition: the bit-level operators and shifts in C sharp.
+
+The four bitwise operators are AND, OR, exclusive OR, and NOT. Each acts on every bit position independently. This is Boolean algebra on bit vectors.
+
+Shift left of x by k: zeros enter at the right. The result equals x times 2 to the k, modulo 2 to the w.
+
+Shift right of x by k is arithmetic on signed types: copies of the sign bit enter at the left. It is logical on unsigned types: zeros enter at the left.
+
+C sharp 11 added the unsigned shift right operator, written as three greater-than signs, which is a logical shift on any integer type, signed included.
+
+Count masking. The shift count actually used is k AND 31 for 32-bit operands, and k AND 63 for 64-bit operands. So 1 shifted left by 32 equals 1, and 1 shifted left by 33 equals 2.
+
+The pitfall on this frame: C leaves a shift by w or more bits undefined. C sharp defines it, by masking. Same source text, different rules. Do not port bit tricks between the two languages without checking.
+
+The sources: CS APP, sections 2.1.6 to 2.1.9; Hejlsberg and others, fourth edition, chapter 4; and the paragraph Shifts in C sharp of the rules file.
+
+Extra examples on shifts, and the discussion.
+
+These are illustrations, not from the book; every value was computed.
+
+An arithmetic shift copies the sign in. The sbyte minus 16 is the pattern one, one, one, one, zero, zero, zero, zero. Shifted right arithmetically by 2, two copies of the sign bit enter from the left: one, one, one, one, one, one, zero, zero, which is minus 4. A logical shift brings zeros in. The byte 240 has the same pattern, and shifted right logically by 2 it becomes zero, zero, one, one, one, one, zero, zero, which is 60. Same bits in, same shift count, different results, because the type chose the instruction.
+
+Shifting a one into the top bit. The int 1 shifted left by 31 is the pattern with only bit 31 set, which reads as minus 2,147,483,648, int dot MinValue. Shift left is multiplication by 2 to the k modulo 2 to the w, and the product landed on the negative half of the circle.
+
+Count masking in action. The int 1 shifted left by 37: the count is reduced to 37 AND 31, which is 5, so the result is 1 shifted left by 5, which is 32, not zero. The unsigned shift right operator on minus 1, which is thirty-two ones, by 28: zeros enter, and only the bottom four ones survive, which is 15.
+
+Why mask the count instead of defining a shift by 32 as zero? Because x86 shift instructions themselves only look at the low 5 bits of the count for a 32-bit operand. If C sharp had defined a shift by 32 or more as zero, the JIT would need an extra compare and select around every variable shift. Defining it as the hardware does makes every variable shift one instruction, as the listings in part five show. The cost of that choice is the surprise: 1 shifted left by 32 is 1.
+
+A what-if. Change the operand type from int to long and the mask changes from 31 to 63, so the long 1 shifted left by 33 is a real 2 to the 33, which is 8,589,934,592, as observed in list L02, question 7. The suffix on a literal, L or not, therefore changes not only the width but the masking rule.
+
+Where shifts return: in part five as the fast path for division by powers of two, in part seven inside every bit hack, in class 08 to split an address into page number and offset, and in class 10, where vector shifts follow their own rules per lane.
+
+Definition: the IEEE 754 fields.
+
+The frame draws three bars, one per format. Each bar has a 1-bit sign field, s, then an exponent field, e, then a fraction field, f.
+
+For float: 1 sign bit, an 8-bit exponent, and a 23-bit fraction.
+
+For double: 1 sign bit, an 11-bit exponent, and a 52-bit fraction.
+
+For Half: 1 sign bit, a 5-bit exponent, and a 10-bit fraction.
+
+The value represented is V equals minus one to the power s, times M, times 2 to the E. The bias is 2 to the k minus one, minus one, where k is the number of exponent bits. That gives a bias of 127 for k equal to 8, 1023 for k equal to 11, and 15 for k equal to 5.
+
+Write k for the number of exponent bits and n for the number of fraction bits. M is the significand and E is the exponent; both are decoded from the fields as described next.
+
+The source: CS APP, section 2.4.2, figure 2.32, page 148.
+
+An extra worked example: decoding a float by hand. An illustration, not from the book.
+
+Take the float 10.0. Its pattern is hex 4 1 2 0 0 0 0 0. Split it into fields. The leading hex 4 is zero, one, zero, zero, and the next hex 1 is zero, zero, zero, one. The first bit, zero, is the sign: positive. The next 8 bits, one, zero, zero, zero, zero, zero, one, zero, are the exponent field e, which is 130. The remaining 23 bits begin with the rest of the hex 2, so the fraction begins zero, one and then all zeros: f is one quarter.
+
+The field e is neither all zeros nor all ones, so the value is normalised. E equals e minus the bias, 130 minus 127, which is 3. M equals one plus f, which is 1.25. The value is 1.25 times 2 to the 3, which is 10. It checks.
+
+One more, as a landmark worth remembering: the float 1.0 is hex 3 F 8 0 0 0 0 0. Sign zero; the exponent field is 127, so E is zero; the fraction is zero, so M is one. Every float near 1 has an exponent field of 127 or 126, which is why so many float constants in listings start with hex 3 F.
+
+Why a biased exponent and not a two's-complement one? Because with the bias, the exponent field of positive floats grows with the value, and the fraction fills the low bits. So, for positive floats, ordering the bit patterns as unsigned integers orders the values. Comparisons, sorting and the nearest-neighbour steps of part six can then use integer machinery on the bit patterns.
+
+Definition: the three classes of values.
+
+The frame is a table with four rows: the class, the condition on the exponent field e, the exponent E, and the significand M.
+
+Normalised values: the exponent field e is strictly between zero and 2 to the k minus one. Then E equals e minus the bias, and M equals one plus f. There is an implied leading 1.
+
+Denormalised values: the exponent field e is zero. Then E equals one minus the bias, and M equals f. There is no implied leading 1.
+
+Infinity: the exponent field is all ones and the fraction f is zero. That gives plus or minus infinity.
+
+NaN, not a number: the exponent field is all ones and the fraction f is not zero.
+
+Here f means the fraction bits read as a binary fraction, zero point f sub n minus one down to f sub zero, a value at least zero and below one.
+
+Denormals give two zeros, plus zero and minus zero, and they give gradual underflow: evenly spaced values near zero.
+
+Why is E equal to one minus the bias for denormals, and not minus the bias? Because it makes the step from the largest denormal to the smallest normal seamless.
+
+NaN compares false with everything, itself included. double dot NaN compared for equality with double dot NaN is false.
+
+The source: CS APP, section 2.4.2, figure 2.33, pages 148 to 151.
+
+An extra worked example: a whole floating-point format on one page. CS APP, third edition, practice problem 2.47, printed page 153, with the solution in the book on pages 194 to 195.
+
+The format has 5 bits: one sign bit, k equal to 2 exponent bits, and n equal to 2 fraction bits. The bias is 2 to the one, minus one, which is 1. The problem asks you to enumerate every nonnegative value. Here is the walk.
+
+Exponent field zero: denormalised. E is one minus the bias, which is zero, so 2 to the E is 1, and M is f with no implied one. The four fraction patterns give f equal to zero, one quarter, one half and three quarters. So the values are 0, 0.25, 0.5 and 0.75.
+
+Exponent field one: normalised. E is 1 minus 1, zero, and M is one plus f. The values are 1, 1.25, 1.5 and 1.75.
+
+Exponent field two: E is 1, the weight is 2, and the values are 2 times 1, 1.25, 1.5 and 1.75, which is 2, 2.5, 3 and 3.5.
+
+Exponent field three, all ones: fraction zero is plus infinity, and the other three fractions are NaN.
+
+So the whole nonnegative range is twelve finite values, 0, 0.25, 0.5, 0.75, 1, 1.25, 1.5, 1.75, 2, 2.5, 3 and 3.5, then infinity and NaN. The book's note is the point to hear: look at the transition from 0.75, the largest denormal, to 1.0, the smallest normal. The step is 0.25, the same step as among the denormals. That seamless step exists only because the denormal exponent is one minus the bias, not minus the bias. Had the denormals used E equal to minus the bias, minus 1 here, their values would be 0, 0.125, 0.25 and 0.375, and there would be a gap from 0.375 to 1.
+
+The same landmarks for float, computed: the smallest positive normal float is 2 to the minus 126, about 1.18 times ten to the minus 38; the smallest positive denormal is 2 to the minus 149, about 1.4 times ten to the minus 45.
+
+The rules file also points, for this frame's topic, to Akinshin's Pro dot NET Benchmarking, chapter 7, section Arithmetic, which treats denormalized numbers as a benchmarking hazard in their own right. This narration gives no number for that, because the deck measured none.
+
+Checklist for part four. You should be able to state that a C sharp int is always 32 bits, and which literal suffix gives which type. You should be able to say how hex 0 1 2 3 4 5 6 7 is laid out in memory on a little-endian machine. You should be able to dictate the definitions of B 2 U and B 2 T, with U Max, T Min and T Max, and decode the 8-bit pattern one, one, one, one, one, zero, one, one as minus 5 or 251. You should be able to state C sharp's shift-count masking and give 1 shifted left by 32 and by 33. And you should be able to give the field widths and biases of float, double and Half, and decode each class of floating-point value.
+
+Think-aloud checks for part four.
+
+Question one. The sbyte pattern one, zero, zero, zero, zero, zero, zero, one. What is it as a byte and as an sbyte?
+
+Pause here and answer before you go on.
+
+As a byte, the weights are 128 and 1, so 129. As an sbyte, the top bit weighs minus 128, so minus 128 plus 1, which is minus 127. And 129 minus 256 is minus 127, which agrees.
+
+Question two. What does the expression x AND NOT hex 7 do to an int x, and why?
+
+Pause here and answer before you go on.
+
+NOT hex 7 is a mask with zeros in the three lowest bits and ones above. AND with it keeps every bit except the low three, which it clears. So it rounds x down to a multiple of 8, toward minus infinity for negative x. That is the alignment idiom. Its sibling, AND with a power of two minus one, keeps the remainder instead, and class 12's ring buffer uses it to wrap an index.
+
+Question three. In the 5-bit float format of CS APP problem 2.47, what is the largest finite value, and what pattern encodes it?
+
+Pause here and answer before you go on.
+
+The largest finite value uses the largest exponent field that is not all ones, which is 2, so E is 1, and all fraction bits set, so M is 1.75. The value is 3.5, with sign zero, exponent bits one, zero, and fraction bits one, one. Proposition 8 in part six gives the general formula: 2 minus 2 to the minus n, times 2 to the bias, which here is 1.75 times 2, again 3.5.

@@ -6,23 +6,55 @@
 \date{}
 \lstset{language=[Sharp]C,morekeywords={var,async,await,ref,readonly,stackalloc,nint,nuint,unmanaged,record,init,scoped,when,is,not}}
 \newcommand{\cs}[1]{\texttt{#1}}
+\lstdefinestyle{asm}{language=[x86masm]Assembler,morekeywords={vzeroupper,popcnt,movsxd}}
 
 \begin{document}
 
 \frame{\titlepage}
+
+% ===============================================================
+\begin{frame}{Agenda}
+\begin{columns}[T]
+\begin{column}{0.48\textwidth}\small
+\begin{enumerate}
+  \item Motivation: two GC problems you can measure
+  \item Formal setup: objects, roots, reachability, generations, budgets, heaps
+  \item The mechanism, layer by layer
+  \begin{itemize}\footnotesize
+    \item suspension and safe points
+    \item mark, card tables and the write barrier
+    \item plan: plugs, gaps, bricks, pinning
+    \item sweep, compact, LOH/POH
+    \item finalization
+    \item background GC, flavours, DATAS, latency modes
+  \end{itemize}
+\end{enumerate}
+\end{column}
+\begin{column}{0.48\textwidth}\small
+\begin{enumerate}\setcounter{enumi}{3}
+  \item Worked examples (List L09, Q4--Q9)
+  \item Code: allocation and latency APIs, what the JIT emits
+  \item Empirical side: counters, traces, GCStats, BenchmarkDotNet, statistics
+  \item Pitfalls and misconceptions
+  \item In-class exercises
+  \item Lab, readings, self-check, summary
+\end{enumerate}
+\end{column}
+\end{columns}
+\end{frame}
 
 % ---------------------------------------------------------------
 \begin{frame}{Where this sits}
 \begin{itemize}
   \item \textbf{Previous:} Class 08 --- virtual memory, allocators and allocation-free C\# (avoid the bytes).
   \item \textbf{This class:} the bytes you do allocate --- how the .NET GC finds garbage, what a collection costs, and the knobs that change it.
-  \item \textbf{Next:} Class 10 --- SIMD, hardware intrinsics and unsafe code.
+  \item \textbf{Next:} Class 10 --- SIMD, hardware intrinsics and unsafe code (which also pins memory: today's pinning story matters there).
 \end{itemize}
 \medskip
 \textbf{Model-course mapping}
 \begin{itemize}
   \item No university lecture covers the .NET GC itself. Closest: CMU 15-213 L14 \emph{Dynamic Memory Allocation: Advanced} (CS:APP 9.10 Garbage Collection) and MIT 6.172 L11 \emph{Storage Allocation}.
-  \item The runtime-level model comes from Kokosa et al.\ (chs.~7--12), Maoni Stephens' \emph{mem-doc} and the Book of the Runtime (\cs{garbage-collection.md}).
+  \item The runtime-level model comes from Kokosa et al.\ 2e (chs.~5, 7--12, 15), Maoni Stephens' \emph{mem-doc} and the Book of the Runtime (\cs{garbage-collection.md}).
 \end{itemize}
 \end{frame}
 
@@ -30,17 +62,132 @@
 \begin{frame}{Learning goals}
 By the end of this class you can:
 \begin{enumerate}
-  \item Explain reachability from roots and the mark, plan, sweep/compact phases.
-  \item State the generational hypothesis and predict which objects get promoted.
-  \item Explain why old-to-young references need a card table and a write barrier.
+  \item Define roots, reachability and the condemned generation, and explain why tracing frees cycles.
+  \item Walk one collection: suspend, mark, plan, sweep or compact (relocate), resume.
+  \item Explain card tables and the write barrier, and read the barrier call in JIT output.
   \item Place an allocation on the right heap: SOH gen0/1/2, LOH ($\geq 85{,}000$ B), POH.
+  \item Predict GC rates and copy volumes from allocation rate, budgets and survival.
   \item Choose between Workstation, Server and DATAS, and bound the heap in a container.
-  \item Diagnose a GC problem with \cs{dotnet-counters}, \cs{dotnet-trace} and PerfView GCStats, and fix it with lifetime and layout changes rather than \cs{GC.Collect()}.
+  \item Diagnose with \cs{dotnet-counters}, \cs{dotnet-trace}, PerfView GCStats and BenchmarkDotNet, and fix with lifetime and layout changes rather than \cs{GC.Collect()}.
 \end{enumerate}
 \end{frame}
 
+% ===============================================================
+\section{Motivation}
+\begin{frame}{Motivation 1: a service that spends 18\% of its time in GC}
+\small List L09, Q9: one minute of \cs{dotnet-counters} on a service that caches per-session objects with a 90-second sliding expiry.
+\begin{center}\small
+\begin{tabular}{lr}\toprule
+Counter & Value\\\midrule
+Allocation rate & 250 MB/s\\
+Gen0 / Gen1 / Gen2 GC count & 480 / 120 / 12 per minute\\
+Bytes promoted into gen2 per gen1 GC (GCStats) & 9 MB\\
+GC heap size (min--max over the minute) & 1.20--1.29 GB\\
+\% time in GC & 18\,\%\\\bottomrule
+\end{tabular}
+\end{center}
+\begin{itemize}\small
+  \item Which numbers are the symptom and which the cause? Is the heap ``too big''?
+  \item Would Server GC fix it? Would \cs{GC.Collect()} between requests?
+  \item By the end of the class you will compute the answer from this table (worked example 6).
+\end{itemize}
+\end{frame}
+
 % ---------------------------------------------------------------
-\begin{frame}{Tracing GC: garbage is what you cannot reach}
+\begin{frame}[fragile]{Motivation 2: same data, two layouts, two orders of magnitude}
+\begin{lstlisting}
+sealed class NodeObj { public NodeObj? Next; public float Weight; }   // a linked list
+struct NodeVal { public int Next; public float Weight; }              // index links
+
+NodeObj? head = null;                         // 1,000,000 objects
+for (int i = 0; i < 1_000_000; i++) head = new NodeObj { Next = head, Weight = i };
+var arr = new NodeVal[1_000_000];             // one object
+for (int i = 0; i < 1_000_000; i++) arr[i] = new NodeVal { Next = i - 1, Weight = i };
+\end{lstlisting}
+\small
+\begin{tabular}{@{}lrr@{}}\toprule
+ & list live & array live\\\midrule
+Bytes allocated & 32,000,000 & 8,000,024\\
+One full blocking compacting GC (7 runs) & 115--199 ms & 0.61--0.84 ms\\\bottomrule
+\end{tabular}
+
+{\scriptsize Measured by \cs{Listas/check/L09/GcFacts} (Release, Workstation GC, .NET 10.0.1, i7-9750H); 4 runs in L09 + 3 for this deck.}
+
+\medskip
+4$\times$ fewer bytes, but $>$130$\times$ less GC time. \textbf{Why the gap is not 4$\times$} is today's core idea.
+\end{frame}
+
+% ---------------------------------------------------------------
+\begin{frame}{Motivation 3: questions this class answers}
+\begin{enumerate}\small
+  \item What exactly is ``reachable'', and who tells the GC where the references are?
+  \item What does a gen0 GC cost, and why does it not depend on how much garbage there is?
+  \item How can a gen0 GC ignore gen2 and still be correct when gen2 objects point to gen0 objects?
+  \item Why does a 100,000-byte buffer behave differently from a 60,000-byte one?
+  \item Why does a forgotten \cs{Dispose} make memory live longer?
+  \item Which knob trades memory for throughput, and which trades CPU for pause time?
+  \item Which tool answers ``is the GC a problem?'' and which answers ``why?''
+\end{enumerate}
+\keyidea{The GC's work is driven by what \emph{survives} and by the references it must follow --- not by the bytes of garbage.}
+\end{frame}
+
+% ===============================================================
+\section{Formal setup}
+\begin{frame}{Definitions: heap, objects, references}
+\begin{itemize}\small
+  \item \textbf{Managed heap} $H$: the memory the GC owns. An \textbf{object} $o \in H$ is a contiguous block with a header, a method-table pointer (its type) and fields.
+  \item A \textbf{reference} is a field or variable whose value is the address of an object (or \cs{null}). Type metadata says which fields of each type are references.
+  \item The \textbf{object graph} $G = (H, E)$: edge $(o, p) \in E$ iff some reference field of $o$ holds the address of $p$.
+  \item \textbf{Mutator} = your threads (they allocate and store references). \textbf{Collector} = the GC.
+  \item \textbf{Assumptions} of the model: the runtime knows every reference precisely (no guessing), objects may be moved, and the mutator only touches the heap through references.
+\end{itemize}
+\keyidea{Precision is what makes moving possible: a \emph{conservative} collector (CS:APP 9.10.3, L09 Q1) treats anything that looks like a pointer as one and can never update it, so it cannot compact.}
+\end{frame}
+
+% ---------------------------------------------------------------
+\begin{frame}{Object layout on 64-bit .NET}
+\centering
+\begin{tikzpicture}[font=\scriptsize,f/.style={draw,minimum height=0.7cm,align=center}]
+  \node[f,fill=gray!20,minimum width=1.6cm] (h) at (0,1.6) {header\\8 B};
+  \node[f,fill=accent!20,minimum width=1.6cm,right=0pt of h] (mt) {MT ptr\\8 B};
+  \node[f,fill=warn!20,minimum width=1.6cm,right=0pt of mt] (nx) {\cs{Next}\\8 B (ref)};
+  \node[f,fill=ok!20,minimum width=1.2cm,right=0pt of nx] (w) {\cs{Weight}\\4 B};
+  \node[f,fill=white,minimum width=1.2cm,right=0pt of w] (p) {pad\\4 B};
+  \node[anchor=west] at (p.east) {\ \cs{NodeObj}: 32 B};
+  \node[f,fill=gray!20,minimum width=1.6cm] (h2) at (0,0) {header\\8 B};
+  \node[f,fill=accent!20,minimum width=1.6cm,right=0pt of h2] (mt2) {MT ptr\\8 B};
+  \node[f,fill=gray!10,minimum width=1.6cm,right=0pt of mt2] (ln) {length\\8 B};
+  \node[f,fill=ok!20,minimum width=2.4cm,right=0pt of ln] (el) {elements\\$n \times$ size};
+  \node[anchor=west] at (el.east) {\ array: $24 + n\cdot s$ B};
+  \draw[-{Stealth}] (0.9,2.4) node[above] {a reference points here (the MT pointer)} -- (mt.north west);
+\end{tikzpicture}
+
+\medskip
+\begin{itemize}\small
+  \item Sizes are rounded up to 8 B; the smallest object is 24 B (Kokosa ch.~9: room for the plug info the plan phase writes in gaps).
+  \item Observed with \cs{GcFacts}: one \cs{NodeObj} = 32 B; \cs{new NodeVal[1\_000\_000]} = exactly 8,000,024 B.
+  \item The GC reads the MT to learn the size and \emph{where the references are}; an array of reference-free structs has none to follow.
+\end{itemize}
+\end{frame}
+
+% ---------------------------------------------------------------
+\begin{frame}{Roots}
+\begin{itemize}\small
+  \item \textbf{Root set} $R$: references held outside the heap that the GC must treat as live (Kokosa ch.~8):
+  \begin{itemize}\footnotesize
+    \item \textbf{stack and register roots} of every managed thread --- the JIT emits \textbf{GC info} saying which slots/registers hold live references at each safe point;
+    \item \textbf{statics} (held through the runtime's handle tables);
+    \item \textbf{GC handles}: strong, pinned, weak, dependent (\cs{GCHandle}, \cs{ConditionalWeakTable});
+    \item the \textbf{finalization roots} (the f-reachable queue, later in this class);
+    \item for a young-generation GC only: references \emph{from older generations}, found through the card table.
+  \end{itemize}
+  \item In Release code at Tier1 the JIT uses \textbf{eager root collection}: a local stops being a root after its \emph{last use}, not at the end of its lexical scope (Kokosa ch.~8, ``Live Stack Roots with Eager Root Collection'').
+\end{itemize}
+\pitfall{Setting a local to \texttt{null} ``to help the GC'' does nothing in Release; Debug builds and the debugger extend lifetimes to the end of the scope, so never measure GC behaviour there.}
+\end{frame}
+
+% ---------------------------------------------------------------
+\begin{frame}{Reachability (definition)}
 \begin{columns}[T]
 \begin{column}{0.5\textwidth}
 \centering
@@ -62,19 +209,21 @@ By the end of this class you can:
 \end{tikzpicture}
 \end{column}
 \begin{column}{0.48\textwidth}\small
+\textbf{Definition.} The live set is the smallest $L \subseteq H$ with
+\[
+  R \subseteq L, \qquad (o \in L \wedge (o,p) \in E) \Rightarrow p \in L .
+\]
+Garbage $= H \setminus L$.
 \begin{itemize}
-  \item \textbf{Roots}: locals and registers of every thread (the JIT records where references live), statics, GC handles, the finalization queue.
-  \item \textbf{Mark}: traverse from roots; reached objects are live.
-  \item Cycles are not a problem (E, F): no reference counting.
-  \item Classic designs (CS:APP 9.10): mark-sweep, copying, mark-compact. .NET does mark, then \emph{decides} between sweeping and compacting.
+  \item Here $L = \{A,B,C,D\}$; E and F reference each other but no path from a root reaches them.
+  \item No reference counts: cycles are not special.
 \end{itemize}
 \end{column}
 \end{columns}
-\keyidea{The work of a collection is driven by what \emph{survives}, not by how much garbage there is.}
 \end{frame}
 
 % ---------------------------------------------------------------
-\begin{frame}{The generational hypothesis}
+\begin{frame}{Generations and the condemned generation}
 \centering
 \begin{tikzpicture}[font=\scriptsize,gen/.style={draw,rounded corners,minimum height=1.0cm,align=center}]
   \node[gen,fill=ok!20,minimum width=2.4cm] (g0) at (0,0) {gen0\\new objects};
@@ -89,12 +238,38 @@ By the end of this class you can:
 
 \medskip
 \begin{itemize}\small
-  \item Hypothesis: \emph{most objects die young}. A gen0 GC looks at a small region where most objects are already dead $\Rightarrow$ cheap.
-  \item A GC of generation $k$ also collects all younger generations; a gen2 GC is a \textbf{full} GC.
-  \item Survivors are promoted; with compaction they are copied, so a survivor costs a copy too.
-  \item gen0 and gen1 are the \textbf{ephemeral} generations; gen1 acts as a buffer before gen2.
+  \item Each GC has a \textbf{condemned generation} $k$. Collecting gen $k$ collects all younger ones too: gen0 only; gen0+1; or gen0+1+2 plus LOH and POH (\textbf{full GC}) (Kokosa ch.~7).
+  \item Survivors of a gen0 GC are \textbf{promoted} to gen1, of a gen1 GC to gen2. Observed with \cs{GcFacts}: \cs{GC.GetGeneration} of a survivor goes $0 \to 1 \to 2$.
+  \item gen0 and gen1 are the \textbf{ephemeral} generations.
+  \item \textbf{Generational hypothesis}: most objects die young; those that survive tend to live long.
 \end{itemize}
-\pitfall{Code that keeps objects alive ``just a bit too long'' defeats the hypothesis: they reach gen2 and die there (the mid-life crisis, later in this class).}
+\end{frame}
+
+% ---------------------------------------------------------------
+\begin{frame}{Allocation budget: when a GC happens}
+\begin{columns}[T]
+\begin{column}{0.55\textwidth}\small
+\begin{itemize}
+  \item \textbf{Allocation budget} of generation $g$: how many bytes may be allocated (gen0, LOH, POH) or promoted into it (gen1, gen2) before it must be collected (Kokosa ch.~7).
+  \item Most common trigger: gen0 budget exhausted during allocation (\cs{AllocSmall}); LOH budget exhausted (\cs{AllocLarge}).
+  \item After each GC the budget is recomputed from the \textbf{survival rate}: high survival $\Rightarrow$ larger budget (wait longer for more garbage), clamped to a min and max.
+  \item Others: \cs{Induced} (\cs{GC.Collect}), \cs{LowMemory}.
+\end{itemize}
+\end{column}
+\begin{column}{0.42\textwidth}
+\centering
+\begin{tikzpicture}[font=\scriptsize,x=3.6cm,y=2.4cm]
+  \draw[-{Stealth}] (0,0) -- (1.08,0) node[below left] {survival rate};
+  \draw[-{Stealth}] (0,0) -- (0,1.1) node[above] {new budget};
+  \draw[thick,accent] (0,0.15) -- (0.15,0.15) -- (0.65,0.9) -- (1.0,0.9);
+  \draw[dashed] (0,0.9) node[left] {max} -- (0.65,0.9);
+  \node[left] at (0,0.15) {min};
+\end{tikzpicture}
+
+\scriptsize schematic shape, after Kokosa Fig.~7-15
+\end{column}
+\end{columns}
+\small\textbf{Key idea:} GC \emph{frequency} = allocation rate $\div$ budget; GC \emph{cost} = what survives.
 \end{frame}
 
 % ---------------------------------------------------------------
@@ -112,72 +287,477 @@ By the end of this class you can:
 
 \medskip
 \begin{itemize}\small
-  \item \textbf{LOH}: objects of 85,000 bytes or more (mostly large arrays). Collected only with gen2; swept, not compacted, by default.
-  \item \textbf{POH} (.NET 5+): \cs{GC.AllocateArray<T>(n, pinned: true)}; never moved, so pinning costs nothing there.
-  \item Since .NET 7 the heap is organised in \textbf{regions} rather than large per-generation segments (Kokosa ch.~5).
-  \item Allocating many short-lived large arrays is a trap: each one is gen2-class memory. Rent them from \cs{ArrayPool<T>} (Class 08).
+  \item \textbf{LOH}: objects of 85,000 bytes or more. Collected only by gen2 GCs; swept, not compacted, by default. \cs{GcFacts}: \cs{byte[100\_000]} reports generation 2, survives \cs{GC.Collect(0)} and \cs{GC.Collect(1)}, dies at \cs{GC.Collect(2)}.
+  \item \textbf{POH} (.NET 5+): \cs{GC.AllocateArray<T>(n, pinned: true)}; never moved, swept only (\cs{GetGeneration} reports 2).
+  \item User code allocates only into gen0, LOH and POH; gen1/gen2 grow by promotion.
+  \item LOH and POH together are the UOH (user old heap) in Kokosa's terms.
 \end{itemize}
 \end{frame}
 
 % ---------------------------------------------------------------
-\begin{frame}{Anatomy of a collection}
+\begin{frame}{Segments and regions}
 \centering
-\begin{tikzpicture}[font=\scriptsize,ph/.style={draw,rounded corners,fill=accent!12,minimum width=2.0cm,minimum height=0.8cm,align=center}]
-  \node[ph] (s) at (0,0) {suspend\\threads};
-  \node[ph] (m) at (2.6,0) {mark\\(from roots)};
-  \node[ph] (p) at (5.2,0) {plan\\(plugs, gaps)};
-  \node[ph,fill=ok!15] (c) at (7.8,0.6) {relocate +\\compact};
-  \node[ph,fill=ok!15] (w) at (7.8,-0.6) {sweep\\(free list)};
-  \node[ph] (r) at (10.4,0) {resume\\threads};
-  \draw[-{Stealth}] (s) -- (m); \draw[-{Stealth}] (m) -- (p);
+\begin{tikzpicture}[font=\scriptsize,r/.style={draw,minimum width=0.9cm,minimum height=0.55cm}]
+  \node[anchor=east] at (-0.2,1.2) {segments (pre-.NET 7)};
+  \draw[fill=accent!30] (0,0.95) rectangle (5,1.45); \node at (2.5,1.2) {gen2 \ldots};
+  \draw[fill=accent!15] (5,0.95) rectangle (6.3,1.45); \node at (5.65,1.2) {gen1};
+  \draw[fill=ok!20] (6.3,0.95) rectangle (7.6,1.45); \node at (6.95,1.2) {gen0};
+  \node[anchor=west] at (7.7,1.2) {one ephemeral segment};
+  \node[anchor=east] at (-0.2,0) {regions (.NET 7+)};
+  \foreach \x/\c/\t in {0/accent!30/2,1/ok!20/0,2/accent!30/2,3/accent!15/1,4/white/free,5/ok!20/0,6/accent!30/2,7/white/free}
+    \node[r,fill=\c] at (\x+0.45,0) {\t};
+\end{tikzpicture}
+
+\medskip
+\begin{itemize}\small
+  \item Since .NET 7 each generation is a list of fixed-size \textbf{regions} rather than ranges of a few large segments (Kokosa ch.~5, ``Region Implementation (.NET 7+)'').
+  \item A region can change generation as a unit (promote a whole mostly-live region without copying it), and empty regions are returned to a free list or decommitted.
+  \item The mechanism below (mark, plan, sweep/compact) is the same; what changes is the bookkeeping of where generations live.
+\end{itemize}
+\end{frame}
+
+% ---------------------------------------------------------------
+\begin{frame}{Allocation: bump pointer and free list}
+\centering
+\begin{tikzpicture}[font=\scriptsize]
+  \draw[fill=ok!25] (0,1) rectangle (3.2,1.6); \node at (1.6,1.3) {allocated objects};
+  \draw[fill=white] (3.2,1) rectangle (6.4,1.6); \node at (4.8,1.3) {zeroed, free};
+  \draw[-{Stealth},thick,warn] (3.2,2.2) node[above] {alloc ptr} -- (3.2,1.6);
+  \draw[-{Stealth},thick] (6.4,2.2) node[above] {alloc limit} -- (6.4,1.6);
+  \node[anchor=west] at (6.6,1.3) {allocation context (per thread)};
+  \foreach \x/\w/\c in {0/0.8/ok!25,0.8/0.6/white,1.4/1.2/ok!25,2.6/0.4/white,3.0/1.4/ok!25,4.4/1.0/white,5.4/1.0/ok!25}
+    \draw[fill=\c] (\x,0) rectangle (\x+\w,0.6);
+  \draw[-{Stealth},dashed] (1.1,-0.35) -- (1.1,0); \draw[-{Stealth},dashed] (2.8,-0.35) -- (2.8,0); \draw[-{Stealth},dashed] (4.9,-0.35) -- (4.9,0);
+  \node[anchor=west] at (6.6,0.3) {free list of gaps (after a sweep)};
+\end{tikzpicture}
+
+\medskip
+\begin{itemize}\small
+  \item \textbf{Bump pointer} (Kokosa ch.~6): \cs{new} checks \cs{ptr + size <= limit}, advances \cs{ptr}, writes the MT --- a few instructions in the JIT helper (\cs{CORINFO\_HELP\_NEWSFAST}, shown later).
+  \item When the context runs out the slow path gets a new chunk, possibly triggering a GC.
+  \item \textbf{Free list}: after a sweep, gaps become free items; allocating there (promotions into gen2, every LOH allocation) needs a fitting search --- first fit, best fit\ldots\ (L09 Q3, MOS 4e Problem 3.4).
+\end{itemize}
+\end{frame}
+
+% ===============================================================
+\section{Core mechanism}
+\begin{frame}{Proposition 1: tracing is safe and complete}
+\textbf{Proposition.} Assume precise roots and edges, and that the mutator is stopped (or its stores are tracked) during marking. Then the mark phase sets the mark bit of exactly the objects in $L$.
+
+\medskip\small
+\textbf{Proof sketch.}
+\begin{enumerate}
+  \item \emph{Only reachable objects are marked}: an object is pushed only when found in $R$ or through an edge from a marked object; by induction on push order every marked object has a path from $R$.
+  \item \emph{Every reachable object is marked}: take $p \in L$ with path $r \to o_1 \to \dots \to p$. The root is pushed; each object, when popped, pushes its unmarked children; by induction along the path $p$ is pushed and marked.
+  \item Hence sweeping/compacting everything unmarked frees exactly $H \setminus L$: no live object is freed (safety), and every unreachable one, cycles included, is freed by the GC that condemns its generation (completeness).
+\end{enumerate}
+\small\textbf{Both hypotheses are engineering:} \emph{precise} = GC info from the JIT; \emph{stopped mutator} = suspension, or write tracking (background GC).
+\end{frame}
+
+% ---------------------------------------------------------------
+\begin{frame}{Proposition 2: what a collection costs}
+\textbf{Proposition (cost model).} For a GC condemning generation $k$, with $L_k$ live objects and $E_k$ references among them, $S_k$ surviving bytes and $|H_k|$ the size of the condemned space:
+\[
+  T \approx \underbrace{c_s \cdot \#\text{thr}}_{\text{suspend}} + \underbrace{c_m (|L_k| + |E_k| + |R|)}_{\text{mark}} + \underbrace{c_p |L_k|}_{\text{plan}} + \begin{cases} c_w \cdot \#\text{gaps} & \text{sweep}\\ c_c S_k + c_r \cdot \#\text{refs to moved} & \text{compact} \end{cases}
+\]
+\small
+\begin{itemize}
+  \item Garbage objects are never visited: the cost is in survivors, their references, and the roots.
+  \item Compaction adds copying ($\propto$ bytes that survive) and relocation (every reference to a moved object is rewritten).
+  \item L09 Q2 / MOS 4e: compacting 4 GB at 8 ns per moved word $\approx 8.6$ s; copying 2 MiB of gen0 survivors at 10 GB/s $\approx 0.21$ ms.
+\end{itemize}
+\keyidea{Motivation 2 explained: $10^6$ objects and references to mark and relocate vs.\ one object whose elements hold no references.}
+\end{frame}
+
+% ---------------------------------------------------------------
+\begin{frame}{Corollary: why generations pay off}
+\small
+\textbf{Claim.} If a fraction $s_0 \ll 1$ of gen0 bytes survives, a gen0 GC costs $O(s_0 \cdot B_0)$ copying plus roots, where $B_0$ is the gen0 budget --- independent of the size of gen2.
+
+\medskip
+\textbf{Derivation.}
+\begin{enumerate}
+  \item A gen0 GC marks from roots, but stops at any reference into gen1/gen2: those objects are not condemned.
+  \item Its live set is the gen0 survivors, $s_0 B_0$ bytes; only they are copied (promoted).
+  \item Missing piece: references \emph{from} gen2 \emph{into} gen0 are roots too. Scanning all of gen2 to find them would make the cost $O(|\text{gen2}|)$ again.
+  \item The card table (next frames) bounds that extra work by the number of \emph{recently written} gen2 locations.
+\end{enumerate}
+\medskip
+Rates (with allocation rate $a$): gen0 GCs per second $= a / B_0$; bytes promoted into gen1 per second $= s_0 \cdot a$. Worked example 1 uses exactly these two lines.
+\end{frame}
+
+% ---------------------------------------------------------------
+\begin{frame}{Anatomy of a collection (Kokosa ch.~7, ``GC Step by Step'')}
+\centering
+\begin{tikzpicture}[font=\scriptsize,ph/.style={draw,rounded corners,fill=accent!12,minimum width=1.75cm,minimum height=0.8cm,align=center}]
+  \node[ph] (t) at (0,0) {trigger};
+  \node[ph] (s) at (2.1,0) {suspend\\threads};
+  \node[ph] (g) at (4.2,0) {choose\\condemned gen};
+  \node[ph] (m) at (6.3,0) {mark};
+  \node[ph] (p) at (8.4,0) {plan};
+  \node[ph,fill=ok!15] (c) at (10.6,0.6) {relocate +\\compact};
+  \node[ph,fill=ok!15] (w) at (10.6,-0.6) {sweep};
+  \node[ph] (r) at (12.8,0) {resume};
+  \draw[-{Stealth}] (t) -- (s); \draw[-{Stealth}] (s) -- (g); \draw[-{Stealth}] (g) -- (m); \draw[-{Stealth}] (m) -- (p);
   \draw[-{Stealth}] (p) -- (c); \draw[-{Stealth}] (p) -- (w);
   \draw[-{Stealth}] (c) -- (r); \draw[-{Stealth}] (w) -- (r);
 \end{tikzpicture}
 
 \medskip
 \begin{itemize}\small
-  \item \textbf{Mark} (Kokosa ch.~8): set a bit in each reachable object of the condemned generations.
-  \item \textbf{Plan} (ch.~9): group live objects into \emph{plugs} separated by \emph{gaps}; compute where plugs would move and estimate the gain of compacting.
-  \item \textbf{Sweep} (ch.~10): turn gaps into free-list items, nothing moves --- cheap, but fragments.
-  \item \textbf{Compact}: copy plugs together and \textbf{update every reference} to them --- removes fragmentation, costs copying.
-  \item Ephemeral GCs suspend managed threads for the whole collection (stop-the-world).
+  \item In non-concurrent Workstation GC, the thread that triggered the GC runs the collector; all other managed threads are suspended for the whole GC.
+  \item \textbf{Choose}: the trigger gives a starting generation; budgets, fragmentation and memory load may raise it (Scenario 7-5 in Kokosa).
+  \item \textbf{Plan} simulates a compaction and decides: compact or sweep. Compaction needs an extra \textbf{relocate} step that rewrites every reference to moved objects.
+  \item The following frames take each box in turn.
 \end{itemize}
 \end{frame}
 
 % ---------------------------------------------------------------
-\begin{frame}{Card table and write barrier: old $\to$ young references}
+\begin{frame}[fragile]{Suspension: safe points and interruptibility}
 \begin{columns}[T]
-\begin{column}{0.52\textwidth}
-\centering
-\begin{tikzpicture}[font=\scriptsize]
-  \draw[fill=accent!30] (0,1.6) rectangle (5,2.3); \node at (0.6,1.95) {gen2};
-  \draw[fill=ok!20] (0,0) rectangle (2.4,0.7); \node at (0.6,0.35) {gen0};
-  \node[draw,fill=white] (old) at (3,1.95) {cache};
-  \node[draw,fill=white,circle,inner sep=1pt] (young) at (1.7,0.35) {x};
-  \draw[-{Stealth},warn,thick] (old) -- (young);
-  \foreach \i in {0,...,9} \draw (\i*0.5,2.6) rectangle (\i*0.5+0.5,2.9);
-  \fill[warn!60] (2.5,2.6) rectangle (3.0,2.9);
-  \node[anchor=west] at (5.1,2.75) {card table};
-  \draw[-{Stealth},dashed] (2.75,2.6) -- (old.north);
-\end{tikzpicture}
+\begin{column}{0.47\textwidth}
+\begin{lstlisting}[style=asm]
+; K:StoreRef(Holder,System.Object) (FullOpts)
+; partially interruptible
+...
+; K:SumScalar(int[]):int (FullOpts)
+; fully interruptible
+G_M000_IG04:
+       add      eax, dword ptr [rcx]
+       add      rcx, 4
+       dec      edx
+       jne      SHORT G_M000_IG04
+\end{lstlisting}
+\scriptsize Real \cs{DOTNET\_JitDisasm} headers and loop, .NET 10.0.1, x64, \cs{TieredCompilation=0}.
 \end{column}
-\begin{column}{0.46\textwidth}\small
+\begin{column}{0.5\textwidth}\small
 \begin{itemize}
-  \item A gen0 GC must find every reference \emph{into} gen0, including those stored in gen2 objects --- without scanning gen2.
-  \item The JIT emits a \textbf{write barrier} on every store of a reference into a heap object; it marks the \textbf{card} covering that address.
-  \item A gen0 GC treats objects under marked cards as extra roots.
+  \item The GC can only inspect a thread at a \textbf{safe point}, where the GC info describes every live reference.
+  \item \textbf{Partially interruptible}: safe points only at calls (and GC polls). Cheap GC info.
+  \item \textbf{Fully interruptible}: every instruction is a safe point. The JIT picks it for loops without calls --- exactly \cs{SumScalar}'s loop --- so the GC is not delayed by an arbitrarily long loop (Kokosa ch.~7, ``EE Suspension'').
+  \item Suspension time is part of the pause; long native calls and tight loops are what make it visible.
 \end{itemize}
 \end{column}
 \end{columns}
+\end{frame}
+
+% ---------------------------------------------------------------
+\begin{frame}[fragile]{Mark phase: the traversal}
+\begin{columns}[T]
+\begin{column}{0.5\textwidth}
+\begin{lstlisting}
+// Schematic mark loop (not runtime source)
+void Mark(IEnumerable<Obj> roots, int condemned)
+{
+    var stack = new Stack<Obj>();
+    foreach (var r in roots) Push(r);
+    while (stack.Count > 0)
+        foreach (var child in stack.Pop().References)
+            Push(child);
+
+    void Push(Obj? o)
+    {
+        if (o is null || o.Generation > condemned
+            || o.IsMarked) return;   // older: not condemned
+        o.SetMark(); stack.Push(o);
+    }
+}
+\end{lstlisting}
+\end{column}
+\begin{column}{0.47\textwidth}\small
+\begin{itemize}
+  \item The mark bit lives in the object itself; each live object is pushed once.
+  \item Objects in generations older than the condemned one are not traversed: they are assumed live.
+  \item \cs{References} comes from the type's GC descriptor: an \cs{int[]} or \cs{NodeVal[]} has none, so its 8 MB are never scanned.
+  \item Roots for an ephemeral GC also include objects under dirty cards (next frames).
+  \item Kokosa ch.~8 covers each root kind; ch.~8 Scenario 8-1 shows hunting a leak by its roots.
+\end{itemize}
+\end{column}
+\end{columns}
+\end{frame}
+
+% ---------------------------------------------------------------
+\begin{frame}{The old-to-young problem: remembered sets}
+\centering
+\begin{tikzpicture}[font=\scriptsize,obj/.style={draw,circle,minimum size=0.5cm,inner sep=0pt}]
+  \draw[fill=accent!30] (0,1.5) rectangle (6,2.4); \node[anchor=west] at (0.1,2.2) {gen2 (not condemned)};
+  \draw[fill=ok!20] (0,0) rectangle (6,0.9); \node[anchor=west] at (0.1,0.7) {gen0 (condemned)};
+  \node[obj,fill=white] (e) at (3,1.85) {E};
+  \node[obj,fill=white] (c) at (3,0.35) {C};
+  \node[obj,fill=white] (a) at (1.2,0.35) {A};
+  \node[draw,fill=accent!15] (st) at (-1.4,0.35) {stack};
+  \draw[-{Stealth}] (st) -- (a);
+  \draw[-{Stealth},warn,thick] (e) -- (c);
+  \node[warn,anchor=west] at (3.2,1.15) {only path to C};
+\end{tikzpicture}
+
 \medskip
 \begin{itemize}\small
-  \item Consequence 1: reference stores into heap objects cost more than plain stores; value-type fields and local variables do not need the barrier.
-  \item Consequence 2: long-lived objects that keep pointing at fresh objects (caches, big \cs{List<object>}) keep cards dirty and make every gen0 GC scan more.
+  \item A gen0 GC that ignores gen2 would see C as unreachable and free it while E still points to it: a dangling reference.
+  \item Fix in theory: a \textbf{remembered set} of every old$\to$young reference, maintained by the mutator on each store (Kokosa ch.~5, ``Remembered Sets'').
+  \item Fix in .NET: remember \emph{regions of memory} instead of individual references --- the \textbf{card table}.
+  \item Young$\to$old references need nothing: a GC of gen2 also condemns gen0 and gen1.
 \end{itemize}
 \end{frame}
 
 % ---------------------------------------------------------------
-\begin{frame}{Blocking vs background collections}
+\begin{frame}{Card table: granularity}
+\centering
+\begin{tikzpicture}[font=\scriptsize]
+  \draw[fill=accent!20] (0,1.6) rectangle (12,2.2); \node at (6,1.9) {heap: one card word covers 8,192 B};
+  \foreach \i in {0,...,31} \draw (\i*0.375,0.9) rectangle (\i*0.375+0.375,1.3);
+  \fill[warn!60] (3.0,0.9) rectangle (6.0,1.3);
+  \node[anchor=east] at (-0.1,1.1) {cards (bits)};
+  \draw[decorate,decoration={brace,mirror,amplitude=4pt}] (3.0,0.85) -- (6.0,0.85) node[midway,below=5pt] {one card-table byte = 8 cards = 2,048 B};
+  \node at (0.19,0.55) {\tiny 256 B};
+\end{tikzpicture}
+
+\medskip
+\begin{itemize}\small
+  \item 64-bit .NET: one \textbf{card} = 256 B of heap, one bit; 8 cards per byte (2,048 B); 32 cards per 4-byte \textbf{card word} (8,192 B) (Kokosa ch.~5, ``Card Tables'', Fig.~5-9).
+  \item The barrier sets a \emph{whole byte} (\cs{0xFF}), i.e.\ 8 cards at once, because a byte compare-and-store is cheaper than bit manipulation.
+  \item An ephemeral GC scans every object that overlaps a set card as an extra root, then clears the cards.
+  \item \textbf{Card bundles} add one more level: a bit per group of card words, so a mostly clean card table is skipped quickly. Kokosa's example: a 2 GB old generation needs a 1 MB card table.
+\end{itemize}
+\end{frame}
+
+% ---------------------------------------------------------------
+\begin{frame}{Write barrier: when it runs}
+\small
+Kokosa ch.~5: a barrier is needed only when all three hold
+\begin{enumerate}
+  \item the stored value is a reference to a managed object;
+  \item the destination is a field (or element) of an object in the managed heap;
+  \item the destination's generation is older than the value's generation.
+\end{enumerate}
+\begin{itemize}
+  \item (1) and (2) are known at JIT time: the JIT emits a call to \cs{CORINFO\_HELP\_ASSIGN\_REF} (destination known to be on the heap) or \cs{CORINFO\_HELP\_CHECKED\_ASSIGN\_REF} (might not be: e.g.\ a \cs{ref} that could point to the stack).
+  \item (3) is checked at run time by the helper, cheaply: ``is the value inside the ephemeral range?''
+  \item The x64 Workstation helper does \emph{not} check that the destination is old: young$\to$young stores also dirty cards; the GC ignores cards outside older generations.
+  \item Server GC's barrier (\cs{JIT\_WriteBarrier\_SVR64}) sets the card unconditionally: with many heaps the range check would be too slow.
+\end{itemize}
+\end{frame}
+
+% ---------------------------------------------------------------
+\begin{frame}[fragile]{Write barrier: what the JIT emits (this machine)}
+\begin{columns}[T]
+\begin{column}{0.48\textwidth}
+\begin{lstlisting}
+static void StoreRef(Holder h, object o) => h.Ref = o;
+static void StoreInt(Holder h, int v)    => h.Value = v;
+static void StoreArr(object[] a, int i, object o) => a[i] = o;
+\end{lstlisting}
+\begin{lstlisting}[style=asm]
+; K:StoreRef  (FullOpts)
+       lea      rcx, bword ptr [rcx+0x08]
+       call     CORINFO_HELP_ASSIGN_REF
+; K:StoreInt  (FullOpts)
+       mov      dword ptr [rcx+0x10], edx
+; K:StoreArr  (FullOpts)
+       movsxd   rdx, edx
+       call     CORINFO_HELP_ARRADDR_ST
+\end{lstlisting}
+\end{column}
+\begin{column}{0.49\textwidth}\small
+\begin{itemize}
+  \item Real \cs{DOTNET\_JitDisasm} output, .NET 10.0.1, i7-9750H (prolog/epilog lines omitted).
+  \item A reference store is a \textbf{call}: one \cs{mov}, then the ephemeral range check and maybe a card update.
+  \item An \cs{int} store is one \cs{mov}: value-type fields need no barrier.
+  \item \cs{object[]} stores go through \cs{ARRADDR\_ST}: array covariance type check plus the barrier.
+  \item Locals never need a barrier: the stack is a root, scanned at every GC.
+\end{itemize}
+\end{column}
+\end{columns}
+\end{frame}
+
+% ---------------------------------------------------------------
+\begin{frame}[fragile]{Inside the barrier (Kokosa Listing 5-7, condensed)}
+\begin{columns}[T]
+\begin{column}{0.55\textwidth}
+\begin{lstlisting}[style=asm]
+JIT_WriteBarrier_PostGrow64:
+  mov  [rcx], rdx        ; the store itself
+  mov  rax, <ephemeral_low>   ; patched at run time
+  cmp  rdx, rax
+  jb   Exit              ; value older than gen1
+  mov  r8, <ephemeral_high>
+  cmp  rdx, r8
+  jae  Exit
+  mov  rax, <card_table>
+  shr  rcx, 0Bh          ; / 2048: card byte index
+  cmp  byte ptr [rcx+rax], 0FFh
+  jne  UpdateCardTable   ; set only if not yet set
+  ret
+\end{lstlisting}
+\scriptsize Source: Kokosa et al.\ 2e, ch.~5, Listing 5-7 (runtime source \cs{JitHelpers\_FastWriteBarriers.asm}); not this machine's dump.
+\end{column}
+\begin{column}{0.42\textwidth}\small
+\begin{itemize}
+  \item rcx = destination address, rdx = stored reference.
+  \item Fast path when the value is old: store, two compares, return.
+  \item \cs{shr rcx, 0Bh}: the card-table \emph{byte} for 2,048 B of heap.
+  \item The constants are patched in place when the ephemeral range or card table moves (the runtime swaps barrier variants).
+  \item Cost per store is small, but it is a call on every reference store --- in tight loops building object graphs it adds up.
+\end{itemize}
+\end{column}
+\end{columns}
+\end{frame}
+
+% ---------------------------------------------------------------
+\begin{frame}{Plan phase: plugs and gaps}
+\centering
+\begin{tikzpicture}[font=\scriptsize]
+  \foreach \x/\w/\c/\t in {0/1.2/ok!30/L,1.2/0.7/gray!15/d,1.9/0.9/gray!15/d,2.8/1.6/ok!30/L\ L,4.4/1.1/gray!15/d,5.5/0.8/ok!30/L,6.3/1.9/gray!15/d\ d,8.2/1.0/ok!30/L}
+    {\draw[fill=\c] (\x,1) rectangle (\x+\w,1.6); \node at (\x+\w/2,1.3) {\t};}
+  \draw[decorate,decoration={brace,amplitude=3pt}] (1.2,1.65) -- (2.8,1.65) node[midway,above=3pt] {gap};
+  \draw[decorate,decoration={brace,amplitude=3pt}] (2.8,1.65) -- (4.4,1.65) node[midway,above=3pt] {plug};
+  \foreach \x/\w in {0/1.2,1.2/1.6,2.8/0.8,3.6/1.0}
+    \draw[fill=ok!30] (\x,0) rectangle (\x+\w,0.6);
+  \node at (2.3,-0.3) {after compaction: plugs slid down, gaps gone};
+  \draw[-{Stealth},dashed] (3.6,1) -- (2.0,0.6); \draw[-{Stealth},dashed] (5.9,1) -- (3.2,0.6); \draw[-{Stealth},dashed] (8.7,1) -- (4.1,0.6);
+  \node[anchor=west] at (9.4,1.3) {L live, d dead};
+\end{tikzpicture}
+
+\medskip
+\begin{itemize}\small
+  \item \textbf{Plug}: a run of adjacent marked objects. \textbf{Gap}: the run of dead objects before it (Kokosa ch.~9).
+  \item An internal allocator simulates compaction and gives each plug a \textbf{relocation offset}. The same pass yields: compaction gain, where free-list items would go (sweep), where plugs would move (compact).
+  \item The plug info (gap size, offset, tree links) is written \emph{into the gap just before the plug}: 24 B on 64-bit --- the reason a gap, hence any object, is at least 24 B.
+\end{itemize}
+\end{frame}
+
+% ---------------------------------------------------------------
+\begin{frame}{Plan phase: brick table and finding a plug fast}
+\begin{columns}[T]
+\begin{column}{0.5\textwidth}
+\centering
+\begin{tikzpicture}[font=\scriptsize]
+  \foreach \i in {0,...,5} {\draw (\i*1.0,1.2) rectangle (\i*1.0+1.0,1.7); \node at (\i*1.0+0.5,1.45) {brick \i};}
+  \foreach \i/\v in {0/+,1/+,2/$-1$,3/0,4/+,5/+} \node at (\i*1.0+0.5,0.9) {\v};
+  \node[anchor=east] at (-0.1,0.9) {entry};
+  \draw[fill=ok!30] (1.3,0) rectangle (2.95,0.4);
+  \node at (2.1,-0.25) {a plug spanning bricks 1--2};
+  \node at (2.5,2.0) {each brick = 4,096 B (64-bit)};
+\end{tikzpicture}
+\end{column}
+\begin{column}{0.47\textwidth}\small
+\begin{itemize}
+  \item Relocating a reference needs ``which plug contains address $X$, and what is its offset?''
+  \item \textbf{Brick table}: one 16-bit entry per 4,096 B (64-bit): positive = offset of the root of a small binary tree of plugs in that brick; negative = ``go back this many bricks''; 0 = no plug info (Kokosa ch.~9).
+  \item Lookup: index $X / 4096$, follow negatives, then walk the plug tree. Bounded work per reference.
+\end{itemize}
+\end{column}
+\end{columns}
+\keyidea{Every compaction pays one such lookup per reference to a moved object: relocation cost grows with references, not just bytes.}
+\end{frame}
+
+% ---------------------------------------------------------------
+\begin{frame}{Plan phase: pinning and demotion}
+\centering
+\begin{tikzpicture}[font=\scriptsize]
+  \foreach \x/\w/\c/\t in {0/1.0/ok!30/L,1.0/2.0/gray!15/gap,3.0/0.9/warn!40/P,3.9/1.0/gray!15/gap,4.9/1.0/ok!30/L}
+    {\draw[fill=\c] (\x,1) rectangle (\x+\w,1.6); \node at (\x+\w/2,1.3) {\t};}
+  \foreach \x/\w/\c/\t in {0/1.0/ok!30/L,1.0/1.0/ok!30/L,2.0/1.0/white/free,3.0/0.9/warn!40/P}
+    {\draw[fill=\c] (\x,0) rectangle (\x+\w,0.6); \node at (\x+\w/2,0.3) {\t};}
+  \node[anchor=west] at (6.2,1.3) {before: P is pinned};
+  \node[anchor=west] at (6.2,0.3) {after: P stayed, the gap before it is a free item};
+\end{tikzpicture}
+
+\medskip
+\begin{itemize}\small
+  \item A \textbf{pinned plug} (objects pinned by \cs{fixed}, pinned handles or interop) has relocation offset 0: compaction flows around it, leaving holes (Kokosa ch.~9, ``Pinning'').
+  \item \textbf{Demotion}: to reuse the space before a pinned plug, the GC may leave it in a \emph{younger} generation than promotion would put it (Kokosa ch.~9, ``Demotion'').
+  \item Short pins (one \cs{fixed} around a call) usually end before any GC; long-lived pins in gen0 fragment the young heap on every GC $\Rightarrow$ put long-lived pinned buffers on the POH.
+\end{itemize}
+\end{frame}
+
+% ---------------------------------------------------------------
+\begin{frame}{Deciding: compact or sweep?}
+\begin{columns}[T]
+\begin{column}{0.52\textwidth}\small
+Kokosa ch.~9 ``Decide on Compaction'': compact when
+\begin{itemize}
+  \item it is the last full GC before \cs{OutOfMemoryException};
+  \item compaction was explicitly requested (\cs{GC.Collect} parameter, LOH \cs{CompactOnce});
+  \item free regions will not hold the predicted gen0 allocations (regions);
+  \item a generation is too fragmented (table);
+  \item physical memory load is high and compaction reclaims enough.
+\end{itemize}
+\end{column}
+\begin{column}{0.45\textwidth}
+\centering\small
+\begin{tabular}{@{}lrr@{}}\toprule
+ & frag.\ size & frag.\ ratio\\\midrule
+gen0 & 40,000 B & 50\,\%\\
+gen1 & 80,000 B & 50\,\%\\
+gen2 & 200,000 B & 25\,\%\\\bottomrule
+\end{tabular}
+
+\scriptsize Kokosa Table 9-1: a generation is ``too fragmented'' if fragmentation exceeds \emph{both} limits.
+\end{column}
+\end{columns}
+\medskip
+\small Example: gen2 of 1,000,000 B with 300,000 B of planned free space: $300{,}000 > 200{,}000$ and $30\,\% > 25\,\%$ $\Rightarrow$ fragmented. The same 300,000 B in a 2,000,000 B gen2 is only 15\,\%: not fragmented.
+\end{frame}
+
+% ---------------------------------------------------------------
+\begin{frame}{Sweep}
+\centering
+\begin{tikzpicture}[font=\scriptsize]
+  \foreach \x/\w/\c/\t in {0/1.2/ok!30/L,1.2/1.6/white/free,2.8/1.6/ok!30/L,4.4/1.1/white/free,5.5/0.8/ok!30/L,6.3/1.9/white/free,8.2/1.0/ok!30/L}
+    {\draw[fill=\c] (\x,0) rectangle (\x+\w,0.6); \node at (\x+\w/2,0.3) {\t};}
+  \draw[-{Stealth},accent] (2.0,0.75) to[bend left=25] (4.95,0.75);
+  \draw[-{Stealth},accent] (4.95,0.75) to[bend left=25] (7.25,0.75);
+  \node[accent] at (4.6,1.45) {free list (per generation, by size bucket)};
+\end{tikzpicture}
+
+\medskip
+\begin{itemize}\small
+  \item Each gap becomes a \textbf{free object} linked into the generation's free list (Kokosa ch.~10, ``Sweep Phase''). Nothing moves: no relocate step, no reference rewriting.
+  \item Cheap now, costly later: allocations into swept space need a fitting search, and fragmentation stays (L09 Q3: first/best/worst/next fit).
+  \item LOH and POH are always swept unless LOH compaction is requested (or the GC decides it under a hard limit).
+  \item Tiny gaps are too small to be useful and are left as unusable free space --- counted as fragmentation.
+\end{itemize}
+\end{frame}
+
+% ---------------------------------------------------------------
+\begin{frame}{Compact: relocate, then slide}
+\begin{enumerate}\small
+  \item \textbf{Relocate}: rewrite every reference to a moved object --- in roots (stacks, handles, statics), in objects under dirty cards, and in the moved objects themselves --- using brick table + plug tree to find each new address.
+  \item \textbf{Compact}: copy each plug to its new place, lowest addresses first, pointer-sized words at a time (unrolled four at a time; Kokosa Listing 10-1). Overlap is safe because copies always slide down.
+  \item \textbf{Fix generation boundaries}, create free items in front of pinned plugs, age handles, release empty regions.
+\end{enumerate}
+\begin{itemize}\small
+  \item ``In the case of a full GC, copying all plugs throughout all Managed Heap may introduce significant memory traffic. This is in fact the place where most of the time is spent during compacting GC.'' (Kokosa ch.~10).
+  \item Payoff: no fragmentation, bump-pointer allocation, survivors packed together (better locality, Class 06).
+\end{itemize}
+\end{frame}
+
+% ---------------------------------------------------------------
+\begin{frame}{Finalization internals}
+\centering
+\begin{tikzpicture}[font=\scriptsize,q/.style={draw,rounded corners,minimum width=2.6cm,minimum height=0.8cm,align=center}]
+  \node[q,fill=accent!12] (n) at (0,0) {\cs{new} finalizable\\registered};
+  \node[q,fill=accent!20] (fq) at (3.6,0) {finalization queue};
+  \node[q,fill=warn!20] (fr) at (7.2,0) {f-reachable queue\\(a root!)};
+  \node[q,fill=ok!15] (th) at (10.8,0) {finalizer thread\\runs \cs{\textasciitilde T()}};
+  \node[q,fill=gray!15] (fr2) at (10.8,-1.4) {next GC of its gen\\frees memory};
+  \draw[-{Stealth}] (n) -- (fq);
+  \draw[-{Stealth}] (fq) -- node[above] {unreachable at GC} (fr);
+  \draw[-{Stealth}] (fr) -- (th); \draw[-{Stealth}] (th) -- (fr2);
+  \draw[-{Stealth},dashed,ok] (fq.south) |- node[pos=0.75,below] {\cs{GC.SuppressFinalize}: removed, freed normally} (fr2.west);
+\end{tikzpicture}
+
+\medskip
+\begin{itemize}\small
+  \item At the GC that finds it unreachable, the object (and everything it references) is moved to the f-reachable queue, which is a root: it \textbf{survives and is promoted} (Kokosa ch.~12, ``Finalization Internals'').
+  \item One finalizer thread runs finalizers after the GC resumes threads; memory is reclaimed only by a later GC.
+  \item If objects are created faster than finalized, the f-reachable queue grows: a leak no counter shows directly.
+\end{itemize}
+\end{frame}
+
+% ---------------------------------------------------------------
+\begin{frame}{Background GC}
 \centering
 \begin{tikzpicture}[font=\scriptsize,x=1cm,y=0.55cm]
   \node[anchor=east] at (0,2) {user threads};
@@ -194,10 +774,10 @@ By the end of this class you can:
 \medskip
 \begin{itemize}\small
   \item gen0/gen1 GCs are always blocking, but usually short because survivors are few.
-  \item \textbf{Background GC} (on by default, \cs{<ConcurrentGarbageCollection>}) does most gen2 work while your threads run; ephemeral GCs may still happen during it.
-  \item A \emph{blocking} gen2 GC (e.g.\ compacting, or induced) pauses everything for a time that grows with live data.
+  \item \textbf{Background GC} (default on, \cs{<ConcurrentGarbageCollection>}) does most gen2 marking while your threads run; ephemeral GCs may happen during it (Kokosa ch.~11, ``Background Workstation'').
+  \item The mutator keeps writing while marking runs: the runtime tracks written pages (its own write-watch) and re-marks them in a short final pause --- Proposition 1's ``stores tracked'' hypothesis.
+  \item Background GCs sweep; a \emph{blocking} gen2 GC (compacting, induced, or under memory pressure) pauses for a time that grows with live data.
 \end{itemize}
-\keyidea{Pause time tracks survivors and live heap size; GC frequency tracks allocation rate. Reduce the right one.}
 \end{frame}
 
 % ---------------------------------------------------------------
@@ -215,9 +795,47 @@ DATAS & Server GC that adapts the number of heaps to the application's size (def
 
 \medskip
 \begin{itemize}\small
-  \item Server GC trades memory for throughput: more heaps, larger gen0 budgets, fewer GCs.
-  \item In a container, the GC sizes itself from the container's memory limit; set \cs{HeapHardLimit} explicitly if the process must share it.
+  \item Server GC trades memory for throughput: more heaps, larger gen0 budgets, fewer GCs, parallel marking.
+  \item Each flavour exists in a concurrent (background) and non-concurrent variant: four combinations (Kokosa ch.~11).
   \item There is no universal winner: compare throughput \emph{and} peak working set in the lab.
+\end{itemize}
+\end{frame}
+
+% ---------------------------------------------------------------
+\begin{frame}{DATAS: Dynamic Adaptation To Application Sizes}
+\begin{itemize}\small
+  \item Built on the conserve-memory mode: enabling it sets \cs{GCConserveMemory} to 5 unless you choose another value (Kokosa ch.~11, ``Dynamic Adaptation Mode'').
+  \item Effect 1: the gen0 budget also depends on the size of the other generations, so a small process keeps a small gen0 even if survival is high.
+  \item Effect 2: the number of Server GC heaps changes at run time, using metrics from the last three GCs such as time in GC and time waiting for the per-heap allocation lock.
+  \item Default with Server GC since .NET 9; switch off with \cs{System.GC.DynamicAdaptationMode = 0} (or \cs{DOTNET\_GCDynamicAdaptationMode=0}) for a comparison run.
+\end{itemize}
+\medskip
+\centering
+\begin{tikzpicture}[font=\scriptsize,x=0.9cm,y=0.5cm]
+  \draw[-{Stealth}] (0,0) -- (11,0) node[right] {time (load)};
+  \draw[-{Stealth}] (0,0) -- (0,4.4) node[above] {heaps};
+  \draw[dashed,warn] (0,4) -- (10.5,4) node[right] {Server: one per core};
+  \draw[thick,accent] (0,1) -- (2,1) -- (2,2) -- (4,2) -- (4,3) -- (6.5,3) -- (6.5,2) -- (8.5,2) -- (8.5,1) -- (10.5,1) node[right] {DATAS};
+\end{tikzpicture}
+
+\scriptsize schematic, not a measurement
+\end{frame}
+
+% ---------------------------------------------------------------
+\begin{frame}{Latency modes (Kokosa ch.~11)}
+\small
+\begin{tabular}{@{}p{0.23\textwidth}p{0.7\textwidth}@{}}\toprule
+\cs{GCLatencyMode} & Meaning\\\midrule
+\cs{Batch} & no background GC; best throughput (default when concurrent GC is off)\\
+\cs{Interactive} & background GC enabled (the usual default)\\
+\cs{LowLatency} & Workstation only; avoids gen2 GCs except under low memory or explicit calls --- for short phases\\
+\cs{SustainedLowLatency} & avoids \emph{blocking} full GCs; ephemeral and background GCs still run; needs concurrent GC enabled at start-up\\
+\cs{NoGCRegion} & entered via \cs{GC.TryStartNoGCRegion(size)}: no GC while allocations stay within \cs{size}\\\bottomrule
+\end{tabular}
+\medskip
+\begin{itemize}\small
+  \item All of them move cost in time; none removes it. Heap growth during the low-latency phase is paid later.
+  \item Observed (\cs{GcFacts}): \cs{TryStartNoGCRegion(16 MB)} itself ran one GC first; 1 MB allocated inside caused none; latency mode was \cs{Interactive} before and after.
 \end{itemize}
 \end{frame}
 
@@ -250,14 +868,261 @@ DOTNET_GCDynamicAdaptationMode=0
 \small
 \begin{itemize}
   \item Env vars take hexadecimal values.
-  \item Check the effective setting at run time: \cs{GCSettings.IsServerGC}, \cs{GC.GetGCMemoryInfo()}.
-  \item Exact names: MS Learn, ``Runtime configuration options for garbage collection''.
+  \item In a container the GC sizes itself from the memory limit: default hard limit $\max(20\text{ MB}, 75\,\%)$ of it (MS Learn; L09 Q10).
+  \item Check at run time: \cs{GCSettings.IsServerGC}, \cs{GC.GetGCMemoryInfo()}.
 \end{itemize}
 \end{column}
 \end{columns}
 \end{frame}
 
+% ===============================================================
+\section{Worked examples}
+\begin{frame}{Worked example 1 (L09 Q4): generational arithmetic --- problem}
+\small
+\textbf{Source:} List L09, Question 4 (original exercise; numbers checked by \cs{Listas/check/L09-check.py}).
+
+\medskip
+A service allocates 300 MB/s. A gen0 GC runs each time 30 MB has been allocated since the previous one; 2\,\% of those bytes survive and are promoted to gen1. A gen1 GC runs each time 12 MB has been promoted into gen1 since the previous gen1 GC, and 25\,\% of gen1 survives into gen2. A gen2 GC runs each time 600 MB has been promoted into gen2.
+\begin{enumerate}[(a)]
+  \item gen0 GCs per second, promotion rate into gen1, gen1 period?
+  \item Promotion rate into gen2, gen2 period?
+  \item A change keeps request objects alive across an \cs{await}: gen0 survival 5\,\%. Redo (a)--(b).
+  \item MB/s copied by gen0 + gen1 GCs in each case; which assumption broke?
+\end{enumerate}
+\medskip
+\textbf{Method:} the rate equations of the corollary: GCs/s $= a/B$, promoted/s $= s \cdot a$.
+\end{frame}
+
+\begin{frame}{Worked example 1: steps}
+\small
+\textbf{(a)} $a = 300$ MB/s, $B_0 = 30$ MB:
+\[ \frac{300}{30} = 10 \text{ gen0 GCs/s}, \qquad 0.02 \times 300 = 6 \text{ MB/s into gen1}, \qquad \frac{12}{6} = 2 \text{ s per gen1 GC}. \]
+\textbf{(b)} each gen1 GC promotes $0.25 \times 12 = 3$ MB every 2 s:
+\[ 1.5 \text{ MB/s into gen2}, \qquad \frac{600}{1.5} = 400 \text{ s per gen2 GC}. \]
+\textbf{(c)} survival 5\,\%: gen0 still 10/s (depends only on allocation);
+\[ 15 \text{ MB/s into gen1} \Rightarrow \frac{12}{15} = 0.8 \text{ s}; \quad 0.25 \times 15 = 3.75 \text{ MB/s into gen2} \Rightarrow \frac{600}{3.75} = 160 \text{ s}. \]
+\textbf{(d)} copied by compacting gen0+gen1 GCs: $6 + 1.5 = 7.5$ MB/s before, $15 + 3.75 = 18.75$ MB/s after.
+\end{frame}
+
+\begin{frame}{Worked example 1: answer and interpretation}
+\begin{center}\small
+\begin{tabular}{lrr}\toprule
+ & survival 2\,\% & survival 5\,\%\\\midrule
+gen0 GCs / s & 10 & 10\\
+into gen1 & 6 MB/s & 15 MB/s\\
+gen1 period & 2 s & 0.8 s\\
+into gen2 & 1.5 MB/s & 3.75 MB/s\\
+gen2 period & 400 s & 160 s\\
+copied by gen0+gen1 & 7.5 MB/s & 18.75 MB/s\\\bottomrule
+\end{tabular}
+\end{center}
+\begin{itemize}\small
+  \item A 3-point change in survival made full GCs $2.5\times$ more frequent and copying $2.5\times$ larger, with the \emph{same} allocation rate.
+  \item The broken assumption: ``most objects die young''. Objects kept across an \cs{await} live just long enough to be promoted: the start of a mid-life crisis.
+  \item Lesson for measurements: allocation rate alone does not predict GC cost; you need survival / promoted bytes.
+\end{itemize}
+\end{frame}
+
 % ---------------------------------------------------------------
+\begin{frame}{Worked example 2 (L09 Q5): card table --- problem}
+\small
+\textbf{Source:} List L09, Question 5 (original; checked by \cs{L09-check.py}).
+
+\medskip
+A long-lived cache holds a gen2 array of $2^{20}$ object references (8 MiB of slots). Model: one card covers 256 B; the barrier marks the card of the written slot when the stored reference points to gen0/gen1; each gen0 GC scans every slot under a marked card, then clears cards.
+\begin{enumerate}[(a)]
+  \item How many cards cover the array?
+  \item 10,000 fresh objects stored into 10,000 \emph{consecutive} slots between two gen0 GCs: dirty cards, bytes scanned?
+  \item Same, into uniformly random slots? With 100,000 random stores?
+  \item Which stores run the barrier but mark nothing: \cs{cache[i] = null}, \cs{cache[i] = cache[j]} (gen2), \cs{cache[i] = new Entry()}?
+\end{enumerate}
+\medskip
+\textbf{Method:} count cards; for random stores use the occupancy formula $E[\text{distinct}] = C\,[1 - (1 - 1/C)^k]$.
+\end{frame}
+
+\begin{frame}{Worked example 2: steps}
+\small
+\textbf{(a)} $C = 2^{20} \cdot 8 / 256 = 32{,}768$ cards.
+
+\medskip
+\textbf{(b)} $10{,}000 \times 8 = 80{,}000$ B, starting on a card boundary: $\lceil 80{,}000 / 256 \rceil = 313$ cards; scan $313 \times 256$ B $= 78.25$ KiB.
+
+\medskip
+\textbf{(c)} each store hits a uniformly random card; card $j$ stays clean with probability $(1 - 1/C)^k$:
+\[ E = 32{,}768 \left[1 - \left(1 - \tfrac{1}{32{,}768}\right)^{10{,}000}\right] \approx 8{,}618 \text{ cards} \;\Rightarrow\; \approx 2.10 \text{ MiB scanned} \]
+$27.5\times$ more than (b). With 100,000 random stores, 95.3\,\% of the cards are dirty: each gen0 GC scans almost all 8 MiB.
+
+\medskip
+\textbf{(d)} \cs{null} and a gen2 object are not in the ephemeral range: barrier runs, no card. Only \cs{new Entry()} (gen0) marks a card.
+\end{frame}
+
+\begin{frame}{Worked example 2: interpretation}
+\begin{itemize}\small
+  \item The card table turns ``scan gen2'' into ``scan what was written recently'', but \emph{where} you write matters: scattered stores dirty $27.5\times$ more cards than clustered ones.
+  \item With the real barrier's byte granularity (8 cards, 2,048 B per byte), the clustered case touches $\lceil 80{,}000/2048 \rceil = 40$ card bytes $\approx$ 80 KiB --- the same order; random stores are hurt even more.
+  \item The gen2 cache has become part of every gen0 GC's root set: young GCs get slower as the cache gets busier, not as it gets bigger.
+  \item Fixes (Q5e): keep payload in value types (no references, no barrier, nothing to scan); batch updates into a new segment and swap one reference; reuse entries so stored objects are already old.
+\end{itemize}
+\keyidea{A reference-rich, mutation-heavy gen2 structure costs on \emph{every} young GC. Layout (Class 07) is a GC optimization.}
+\end{frame}
+
+% ---------------------------------------------------------------
+\begin{frame}{Worked example 3 (L09 Q6): temporary buffers in the LOH}
+\small
+\textbf{Source:} List L09, Question 6 (original). An upload service allocates a temporary \cs{byte[256 * 1024]} per request at 400 requests/s; a gen2 GC is triggered whenever 200 MB has been allocated in the LOH; the service holds a 1.5 GB reference-rich cache in gen2.
+
+\medskip
+\textbf{Steps.}
+\begin{enumerate}
+  \item LOH rate: $400 \times 256$ KB $= 100$ MB/s; one gen2 GC every $200/100 = 2$ s $=$ \textbf{30 per minute}.
+  \item Each one is a \emph{full} GC: it marks the 1.5 GB cache although the trigger was dead buffers. Background GC moves the marking off your threads, but the CPU work and short pauses remain, 30 times a minute.
+  \item After hours the LOH is large with few live buffers: LOH is swept, not compacted $\Rightarrow$ free-list holes; a request that fits no hole extends the LOH (external fragmentation, L09 Q3).
+\end{enumerate}
+\end{frame}
+
+\begin{frame}{Worked example 3: answer and interpretation}
+\begin{itemize}\small
+  \item \textbf{Fix (i)} reuse buffers: \cs{ArrayPool<byte>.Shared} or one buffer per connection --- no LOH allocation, the gen2 trigger disappears.
+  \item \textbf{Fix (ii)} process in chunks below 85,000 B (e.g.\ four 64 KiB chunks): gen0 objects that die young in cheap gen0 GCs --- also removes the trigger.
+  \item \textbf{Fix (iii)} stream into a pipe instead of materializing the body (Class 13).
+  \item For long-lived buffers that must stay pinned for I/O: allocate them once on the POH.
+  \item If the LOH is already fragmented: \cs{GCSettings.LargeObjectHeapCompactionMode = CompactOnce} at a quiet moment.
+\end{itemize}
+\medskip
+\small\textbf{Answer.} 100 MB/s, 30 gen2 GCs/min; expensive because full marking; fragmentation because sweep-only; fixes (i) and (ii) remove the trigger. The benchmark later in this class measures (i) on this machine.
+\end{frame}
+
+% ---------------------------------------------------------------
+\begin{frame}[fragile]{Worked example 4 (L09 Q7): what a finalizer costs --- problem}
+\begin{lstlisting}
+sealed class Finalizable : IDisposable
+{
+    public static int Count;
+    public void Dispose() => GC.SuppressFinalize(this);
+    ~Finalizable() => Interlocked.Increment(ref Count);
+}
+[MethodImpl(MethodImplOptions.NoInlining)]
+static WeakReference Make(bool dispose)
+{
+    var f = new Finalizable();
+    if (dispose) f.Dispose();
+    return new WeakReference(f, trackResurrection: true);   // "long" weak reference
+}
+\end{lstlisting}
+\small Release build: \cs{w = Make(false)}; \cs{GC.Collect(); GC.WaitForPendingFinalizers();} then a second \cs{GC.Collect();}.
+(a) \cs{Count} and \cs{w.IsAlive} after each collection? (b) Same for \cs{Make(true)}? (c) Per-request finalizable objects holding 50-object graphs: extra work? \hfill \textit{Source: L09 Q7.}
+\end{frame}
+
+\begin{frame}{Worked example 4: steps and observed answer}
+\small
+\begin{enumerate}
+  \item Allocation: registered in the finalization queue.
+  \item GC 1: unreachable $\Rightarrow$ moved to f-reachable (a root): it \emph{survives}, is promoted; finalizer thread runs: \cs{Count = 1}; the long weak reference is still alive (memory not reclaimed).
+  \item GC 2: no longer registered, unreachable $\Rightarrow$ reclaimed, \cs{IsAlive = false}.
+  \item \cs{Make(true)}: \cs{SuppressFinalize} removed the registration: freed by GC 1, \cs{Count = 0}.
+\end{enumerate}
+\begin{center}\small
+\begin{tabular}{lll}\toprule
+Observed by \cs{GcFacts} (this machine) & after GC 1 & after GC 2\\\midrule
+\cs{Make(false)} & \cs{Count = 1}, alive & dead\\
+\cs{Make(true)} & \cs{Count = 0}, dead & ---\\
+10,000 undisposed + full GC + wait & \multicolumn{2}{l}{10,000 finalizer calls}\\\bottomrule
+\end{tabular}
+\end{center}
+\textbf{Interpretation (c):} per object: registration, one extra survival of the object \emph{and its 50-object graph} (marked, promoted, copied), a call on the single finalizer thread, a later GC to free it. Use \cs{SafeHandle} + \cs{IDisposable} + \cs{using}.
+\end{frame}
+
+% ---------------------------------------------------------------
+\begin{frame}{Worked example 5 (L09 Q8): object graph vs struct array --- problem}
+\small
+\textbf{Source:} List L09, Question 8 (original; measured with \cs{GcFacts}). The code is Motivation 2's: a linked list of $10^6$ \cs{NodeObj} versus one \cs{NodeVal[1\_000\_000]}.
+\begin{enumerate}[(a)]
+  \item On 64-bit .NET, bytes allocated by each? Derive the size of one \cs{NodeObj}.
+  \item Generation of \cs{arr} right after allocation, and why?
+  \item Objects the mark phase must visit for each; what happens to \cs{arr}'s contents?
+  \item Which loop executes write barriers?
+  \item Predict the order of magnitude of the full-GC time ratio.
+\end{enumerate}
+\medskip
+\textbf{Method:} object layout (header 8 + MT 8 + fields, 8-B rounding; arrays add 8 B length) and Proposition 2.
+\end{frame}
+
+\begin{frame}{Worked example 5: steps}
+\small
+\textbf{(a)} \cs{NodeObj}: $8 + 8 + 8\ (\cs{Next}) + 4\ (\cs{Weight}) + 4$ pad $= 32$ B $\Rightarrow 32{,}000{,}000$ B. \cs{NodeVal} is 8 B $\Rightarrow 24 + 8 \times 10^6 = 8{,}000{,}024$ B. Observed: 32,000,000 B and exactly 8,000,024 B.
+
+\medskip
+\textbf{(b)} 8 MB $\geq$ 85,000 B $\Rightarrow$ LOH, reported as generation 2 (observed: 2).
+
+\medskip
+\textbf{(c)} List: $10^6$ objects, each reached through a reference, plus $10^6$ references to relocate if it is compacted. Array: 1 object; \cs{NodeVal} holds no references, so the GC never looks inside.
+
+\medskip
+\textbf{(d)} Only the list loop: \cs{Next = head} stores a reference into a heap object (a \cs{CORINFO\_HELP\_ASSIGN\_REF} call per node). \cs{arr[i] = new NodeVal\{...\}} copies 8 bytes of plain data.
+
+\medskip
+\textbf{(e)} Proposition 2: mark and relocate are per object/reference, so expect far more than the $4\times$ byte ratio.
+\end{frame}
+
+\begin{frame}{Worked example 5: answer and interpretation}
+\centering
+\begin{tikzpicture}[font=\scriptsize,x=0.035cm,y=0.24cm]
+  \foreach \v/\r in {199.25/1,131.11/2,141.08/3,162.43/4,122.70/5,127.83/6,115.04/7} \draw[fill=warn!50] (0,\r+7) rectangle (\v,\r+7.7);
+  \foreach \v/\r in {0.61/1,0.73/2,0.64/3,0.84/4,0.82/5,0.84/6,0.66/7} \draw[fill=ok!70,draw=ok] (0,\r) rectangle (\v+0.6,\r+0.7);
+  \draw[-{Stealth}] (0,0.6) -- (220,0.6);
+  \foreach \x in {0,50,100,150,200} \draw (\x,0.75) -- (\x,0.45) node[below] {\x};
+  \node[anchor=west] at (205,11.5) {list live};
+  \node[anchor=west] at (6,4.3) {array live: 0.61--0.84 ms (bars too thin to see)};
+  \node[anchor=west] at (225,0.6) {ms};
+\end{tikzpicture}
+
+\scriptsize Time of one full blocking compacting GC, seven runs of \cs{GcFacts} (four in L09, three for this deck), Release, Workstation, .NET 10.0.1, i7-9750H; a \cs{Stopwatch} around \cs{GC.Collect(2, Forced, blocking, compacting)}.
+\begin{itemize}\small
+  \item Ratio $> 130\times$ with $4\times$ the bytes: the GC pays per live object and per reference.
+  \item Range 115--199 ms across runs: report a spread, never one run (statistics frame later).
+  \item Design rule: large, long-lived data that the GC must keep $\Rightarrow$ arrays of reference-free structs with index links (Class 07).
+\end{itemize}
+\end{frame}
+
+% ---------------------------------------------------------------
+\begin{frame}{Worked example 6 (L09 Q9): diagnosing Motivation 1}
+\small
+Counters (per minute): alloc 250 MB/s; gen0/1/2 = 480 / 120 / 12; 9 MB promoted into gen2 per gen1 GC; heap 1.20--1.29 GB; 18\,\% in GC.
+
+\medskip
+\textbf{Steps.}
+\begin{enumerate}
+  \item MB per gen0 GC: $250 \times 60 / 480 = 31.25$ MB. gen1/gen0 $= 120/480 = 25\,\%$; gen2/gen1 $= 12/120 = 10\,\%$; gen2 every $60/12 = 5$ s.
+  \item Into gen2: $120 \times 9 / 60 = 18$ MB/s; between two gen2 GCs: $18 \times 5 = 90$ MB.
+  \item Heap saw-tooth amplitude: $1.29 - 1.20 = 0.09$ GB $= 90$ MB. They match.
+\end{enumerate}
+\textbf{Interpretation.} gen2 grows by exactly what gen1 promotes and each gen2 GC frees about the same: objects reach gen2 and die there --- a \textbf{mid-life crisis} (session objects outlive gen0 and gen1 with a 90 s expiry). The heap size is not the problem; the 18\,\% is.
+\end{frame}
+
+\begin{frame}{The mid-life crisis and its remedies}
+\centering
+\begin{tikzpicture}[font=\scriptsize,x=1cm,y=0.6cm]
+  \draw[-{Stealth}] (0,0) -- (10.5,0) node[right] {object age};
+  \draw (1.5,0.1) -- (1.5,-0.1) node[below] {gen0 GC};
+  \draw (4,0.1) -- (4,-0.1) node[below] {gen1 GC};
+  \draw (9,0.1) -- (9,-0.1) node[below] {gen2 GC};
+  \draw[ok,line width=2pt] (0.2,1) -- (1.2,1) node[right,black] {request temporaries: die in gen0 (cheap)};
+  \draw[warn,line width=2pt] (0.2,2) -- (6.5,2) node[right,black] {cached per-session data: dies in gen2};
+  \draw[accent,line width=2pt] (0.2,3) -- (10.3,3) node[above left,black] {lookup tables: live forever (fine)};
+\end{tikzpicture}
+
+\medskip
+\begin{itemize}\small
+  \item Mid-life objects are paid three times: copied into gen1, copied into gen2, freed by an expensive full GC (Kokosa ch.~10, Rule 18 ``Avoid Mid-Life Crisis'').
+  \item Remedy (i): make them immortal --- preallocated value-type slots. Evidence: promoted bytes per gen1 GC near 0, gen2 count drops.
+  \item Remedy (ii): make them die young --- do not cache derived per-request objects. Evidence: gen1 promotion falls.
+  \item Remedy (iii): reuse entries on refresh instead of reallocating. Evidence: allocation rate and gen2 count fall.
+  \item Report \% time in GC and gen2 pause percentiles before and after each change.
+\end{itemize}
+\end{frame}
+
+% ===============================================================
+\section{Code}
 \begin{frame}[fragile]{Allocation APIs that help the GC}
 \begin{lstlisting}
 // 1. Large buffer you will overwrite completely: skip zeroing.
@@ -275,29 +1140,59 @@ try { Work(tmp.AsSpan(0, 200_000)); } finally { ArrayPool<double>.Shared.Return(
 \end{lstlisting}
 \begin{itemize}\small
   \item \cs{AllocateUninitializedArray} is only a hint: small arrays are still zeroed. Never read an element before writing it.
-  \item Pinning a gen0 object with a long-lived \cs{GCHandle} blocks compaction around it and fragments the young heap.
+  \item \cs{Rent} may return a \emph{larger} array: always slice to the length you asked for.
 \end{itemize}
 \end{frame}
 
 % ---------------------------------------------------------------
-\begin{frame}{The mid-life crisis}
-\centering
-\begin{tikzpicture}[font=\scriptsize,x=1cm,y=0.6cm]
-  \draw[-{Stealth}] (0,0) -- (10.5,0) node[right] {object age};
-  \draw (1.5,0.1) -- (1.5,-0.1) node[below] {gen0 GC};
-  \draw (4,0.1) -- (4,-0.1) node[below] {gen1 GC};
-  \draw (9,0.1) -- (9,-0.1) node[below] {gen2 GC};
-  \draw[ok,line width=2pt] (0.2,1) -- (1.2,1) node[right,black] {request temporaries: die in gen0 (cheap)};
-  \draw[warn,line width=2pt] (0.2,2) -- (6.5,2) node[right,black] {cached per-session data: dies in gen2};
-  \draw[accent,line width=2pt] (0.2,3) -- (10.3,3) node[above left,black] {lookup tables: live forever (fine)};
-\end{tikzpicture}
+\begin{frame}[fragile]{What the JIT emits for \texttt{new} and \texttt{fixed} (this machine)}
+\begin{columns}[T]
+\begin{column}{0.48\textwidth}
+\begin{lstlisting}[style=asm]
+; K:NewNode():NodeObj (FullOpts)
+       sub      rsp, 40
+       mov      rcx, 0x7FF7A3D1EFF8   ; MT
+       call     CORINFO_HELP_NEWSFAST
+       nop
+       add      rsp, 40
+       ret
+\end{lstlisting}
+\begin{lstlisting}[style=asm]
+; K:SumPtr(int[]):long (excerpt)
+       mov      gword ptr [rsp], rcx  ; pinned
+       ...                            ; loop
+       xor      rcx, rcx
+       mov      gword ptr [rsp], rcx  ; unpin
+\end{lstlisting}
+\end{column}
+\begin{column}{0.49\textwidth}\small
+\begin{itemize}
+  \item Real \cs{DOTNET\_JitDisasm}, .NET 10.0.1, \cs{TieredCompilation=0}.
+  \item \cs{new NodeObj()}: load the method table, call the allocation helper (bump pointer in the thread's allocation context; slow path may trigger a GC).
+  \item \cs{fixed}: the array reference is stored in a \textbf{pinned local} stack slot (\cs{gword} = GC reference). While that slot is non-null, the GC treats the array as pinned; clearing it ends the pin.
+  \item So a \cs{fixed} costs two stores --- unless a GC happens inside the block, when it creates a pinned plug.
+\end{itemize}
+\end{column}
+\end{columns}
+\end{frame}
 
-\medskip
+% ---------------------------------------------------------------
+\begin{frame}[fragile]{Disposal: keep finalization off the common path}
+\begin{lstlisting}
+public sealed unsafe class NativeBuffer : IDisposable
+{
+    private void* _ptr = System.Runtime.InteropServices.NativeMemory.Alloc(4096);
+    public void Dispose() { Free(); GC.SuppressFinalize(this); }
+    ~NativeBuffer() => Free();                       // safety net only
+    private void Free() { System.Runtime.InteropServices.NativeMemory.Free(_ptr); _ptr = null; }
+}
+
+using (var buf = new NativeBuffer()) { Use(buf); }   // Dispose -> no finalization cost
+\end{lstlisting}
 \begin{itemize}\small
-  \item Objects that survive gen0 and gen1 and then die are paid for three times: copied twice, then collected by an expensive gen2 GC.
-  \item Sources: time-based caches, buffers held across long \cs{await}s, objects queued between pipeline stages, large rebuilt collections.
-  \item Fixes: make them die young (shorter lifetime, process in smaller batches), or make them immortal (preallocate, pool, reuse), or remove the objects (struct arrays, Class 07).
-  \item Evidence: high gen1 $\to$ gen2 promotion and frequent gen2 GCs in GCStats.
+  \item The pattern from \cs{rules/09\_gc-internals.md}: \cs{Dispose} frees and unregisters; the finalizer only runs for forgotten objects.
+  \item For OS handles prefer \cs{SafeHandle}: it owns the finalizer, is reliable during shutdown, and protects against handle recycling (Kokosa ch.~12, ``Safe Handles'').
+  \item Verify with \cs{GcFacts}-style checks: count finalizer calls under load; it should be 0.
 \end{itemize}
 \end{frame}
 
@@ -320,22 +1215,7 @@ if (GC.TryStartNoGCRegion(totalSize: 16 * 1024 * 1024))
 // Compact the LOH once at the next full blocking GC.
 GCSettings.LargeObjectHeapCompactionMode = GCLargeObjectHeapCompactionMode.CompactOnce;
 \end{lstlisting}
-\pitfall{\texttt{GC.Collect()} in production code almost always makes things worse: it promotes live objects and induces a blocking GC. Fix the allocation pattern instead.}
-\end{frame}
-
-% ---------------------------------------------------------------
-\begin{frame}{Finalizers and \texttt{IDisposable}}
-\begin{itemize}\small
-  \item An object with a finalizer is registered at allocation. When it becomes unreachable, the GC cannot free it: it moves it to the \emph{f-reachable} queue, so it (and everything it references) \textbf{survives} and gets promoted.
-  \item A single finalizer thread runs the finalizers later; only a subsequent GC frees the memory.
-  \item Rules:
-  \begin{itemize}
-    \item Wrap native handles in \cs{SafeHandle}; do not write finalizers yourself.
-    \item Implement \cs{IDisposable}; call \cs{GC.SuppressFinalize(this)} in \cs{Dispose}.
-    \item \cs{using} / \cs{await using} for anything disposable on a hot path.
-  \end{itemize}
-\end{itemize}
-\keyidea{A forgotten \texttt{Dispose} on a finalizable type turns a gen0 death into a promotion --- a slow, silent mid-life crisis.}
+\small If the region's allocations exceed \cs{totalSize}, a GC can occur and the region ends; \cs{EndNoGCRegion} would then throw --- hence the check (L09 Q11).
 \end{frame}
 
 % ---------------------------------------------------------------
@@ -352,14 +1232,34 @@ Console.WriteLine($"alloc {GC.GetAllocatedBytesForCurrentThread() - before:N0} B
                   $"heap {info.HeapSizeBytes:N0} B, pause {info.PauseTimePercentage:F1}%");
 \end{lstlisting}
 \begin{itemize}\small
-  \item Good for smoke tests and lab harnesses; BenchmarkDotNet's \cs{[MemoryDiagnoser]} reports bytes/op and GCs per 1000 ops.
-  \item \cs{PauseTimePercentage} is the share of time the process was paused by the GC (see the API docs for its window).
-  \item For causes (which allocation, which GC reason, which generation promoted what) you need a trace.
+  \item Deterministic facts (sizes, generations, finalizer counts) can be \emph{asserted}, as \cs{GcFacts} does; timings can only be printed.
+  \item \cs{GetAllocatedBytesForCurrentThread} is exact for this thread: that is how the 32,000,000 / 8,000,024 B were measured.
+  \item For causes (which allocation, which GC reason, what was promoted) you need a trace.
 \end{itemize}
 \end{frame}
 
 % ---------------------------------------------------------------
-\begin{frame}[fragile]{Observing the GC from outside: the tool chain}
+\begin{frame}[fragile]{Verifying GC facts: assertions, not impressions}
+\begin{lstlisting}
+static void Check(bool ok, string what) { Console.WriteLine($"{(ok ? "ok  " : "FAIL")} {what}"); if (!ok) Environment.Exit(1); }
+
+WeakReference loh = MakeLoh();                        // new byte[100_000], NoInlining
+Check(GC.GetGeneration(loh.Target!) == 2, "byte[100_000] is reported as generation 2 (LOH)");
+GC.Collect(0); GC.Collect(1);
+Check(loh.IsAlive, "unreachable LOH array survives gen0 and gen1 GCs");
+GC.Collect(2);
+Check(!loh.IsAlive, "the same array is freed by a gen2 GC");
+\end{lstlisting}
+\begin{itemize}\small
+  \item From \cs{Listas/check/L09/GcFacts/Program.cs}; run with \cs{dotnet run -c Release}: all checks pass on this machine.
+  \item \cs{NoInlining} on the factory: otherwise the JIT may keep the object in a register of the caller and the ``unreachable'' premise fails.
+  \item One lesson from writing it: reading \cs{CollectionCount} \emph{before} \cs{TryStartNoGCRegion} made a check fail --- the call runs a GC itself.
+\end{itemize}
+\end{frame}
+
+% ===============================================================
+\section{Empirical side}
+\begin{frame}[fragile]{Measuring the GC from outside: the tool chain}
 \centering
 \begin{tikzpicture}[font=\scriptsize,t/.style={draw,rounded corners,fill=accent!12,minimum width=2.6cm,minimum height=0.8cm,align=center}]
   \node[t] (a) at (0,0) {\cs{dotnet-counters}\\is there a problem?};
@@ -368,49 +1268,258 @@ Console.WriteLine($"alloc {GC.GetAllocatedBytesForCurrentThread() - before:N0} B
   \draw[-{Stealth}] (a) -- node[above] {yes} (b); \draw[-{Stealth}] (b) -- node[above] {.nettrace} (c);
 \end{tikzpicture}
 \begin{lstlisting}[language=bash]
-dotnet-counters monitor -n CacheSim --counters System.Runtime
-dotnet-trace collect -n CacheSim --profile gc-verbose -o gc.nettrace
+dotnet tool install -g dotnet-counters ; dotnet tool install -g dotnet-trace
+dotnet-counters monitor -n Lab09.Churn --counters System.Runtime
+dotnet-trace collect -n Lab09.Churn --profile gc-verbose -o gc.nettrace
 \end{lstlisting}
 \begin{itemize}\small
-  \item Counters: allocation rate, GC counts per generation, \% time in GC, heap size --- cheap, live.
-  \item GCStats (open \cs{gc.nettrace} in PerfView): every GC with generation, reason, pause, promoted bytes; per-generation summaries.
-  \item Read it as: \emph{who allocates} (allocation stacks) $\to$ \emph{what survives} (promoted bytes) $\to$ \emph{which GCs hurt} (gen2, blocking, long pauses).
+  \item Counters: cheap, live, aggregated. Traces: every GC event with its payload, offline.
+  \item \cs{gc-verbose} adds allocation-tick events (sampled allocation stacks); \cs{gc-collect} only GC events, lower overhead.
+  \item Read in order: \emph{who allocates} $\to$ \emph{what survives} $\to$ \emph{which GCs hurt}.
 \end{itemize}
 \end{frame}
 
 % ---------------------------------------------------------------
-\begin{frame}{Pitfalls}
-\begin{itemize}\small
-  \item Tuning flags before fixing allocation patterns: the flags move cost around, the pattern is the cause.
-  \item Reading a single GC count: compare \emph{rates} and \emph{promoted bytes} between a baseline and a change.
-  \item Short-lived large arrays ($\geq 85{,}000$ B) allocated per request: gen2-class memory, collected only by full GCs.
-  \item Long-lived pinned handles on young objects: fragmentation; use the POH.
-  \item Finalizable types without \cs{Dispose} on the hot path.
-  \item Server GC in many small containers or many processes per host: memory blow-up. Try DATAS or Workstation.
-  \item Calling \cs{GC.Collect()} to ``clean up'' between phases.
-\end{itemize}
-\end{frame}
-
-% ---------------------------------------------------------------
-\begin{frame}{Lab brief}
-\labbox{\small \textbf{Folder:} \cs{Labs/lab-09-gc-internals/}
-
-\textbf{Task:} a cache-churn simulator. Capture \cs{dotnet-counters monitor} and \cs{dotnet-trace collect -{}-profile gc-verbose}; open GCStats in PerfView. Change layout (struct storage) and lifetimes (pooling, smaller batches).
-
-\textbf{Measure:} \% time in GC, gen2 GC count, promoted bytes, throughput, peak working set; same workload and duration for every run; CPU model and core count recorded.
-
-\textbf{Target:} \% time in GC below 5\% and gen2 count reduced by $\geq 50\%$ vs.\ the baseline; then a table comparing Workstation, Server and DATAS on throughput and peak working set.}
+\begin{frame}{Reading \texttt{dotnet-counters} (System.Runtime)}
+\small
+\begin{tabular}{@{}p{0.3\textwidth}p{0.63\textwidth}@{}}\toprule
+Counter & What it tells you\\\midrule
+allocation rate & GC \emph{frequency} driver (gen0 GCs $\approx$ rate $\div$ gen0 budget)\\
+gen0 / gen1 / gen2 GC count & the ratios gen1/gen0 and gen2/gen1 show how far objects get\\
+\% time in GC & share of time in GC since the last GC --- the cost signal\\
+GC heap size, gen sizes, LOH size & memory, and the saw-tooth of promotion vs collection\\
+GC fragmentation & free space inside the heap (sweep, pinning)\\
+committed bytes & what the OS sees (working set pressure)\\\bottomrule
+\end{tabular}
 \medskip
-\small Write your prediction for each GC flavour \emph{before} you run it. The interesting result is where you were wrong.
+\begin{itemize}\small
+  \item Watch \emph{rates and ratios} over a steady window, not single values.
+  \item Exact counter names vary by .NET version: list them with \cs{dotnet-counters list}.
+  \item Counters cannot tell you \emph{why}: they are the trigger for taking a trace.
+\end{itemize}
 \end{frame}
 
 % ---------------------------------------------------------------
+\begin{frame}{Reading a GC trace: PerfView GCStats}
+\small
+Per-GC table (one row per GC) --- the columns used in this course:
+\begin{center}
+\begin{tabular}{@{}ll@{}}\toprule
+Column & Use\\\midrule
+GC index, Gen (0N, 1N, 2B, 2N\ldots) & generation and type: N non-concurrent, B background\\
+Trigger reason & \cs{AllocSmall}, \cs{AllocLarge}, \cs{Induced}, \cs{LowMemory}\ldots\\
+Pause MSec & the blocking time your threads saw\\
+Promoted MB, Gen0/Gen1 survival \% & what survives: the cost driver\\
+Gen sizes after, fragmentation & heap shape after the GC\\\bottomrule
+\end{tabular}
+\end{center}
+\begin{itemize}\small
+  \item Summary tables per generation: count, mean/max pause, total pause, \% time paused.
+  \item \cs{Induced} rows mean someone calls \cs{GC.Collect}; \cs{AllocLarge} gen2 rows mean LOH churn (worked example 3).
+  \item Kokosa ch.~7 Scenarios 7-1 to 7-5 walk through these views on real applications.
+\end{itemize}
+\end{frame}
+
+% ---------------------------------------------------------------
+\begin{frame}[fragile]{BenchmarkDotNet for allocation and GC cost}
+\begin{lstlisting}
+[MemoryDiagnoser]
+public class AllocBench
+{
+    [Benchmark(Baseline = true)]
+    public int NewSoh64K() { var b = new byte[64 * 1024]; b[0] = 1; return b.Length; }   // 65,560 B: SOH
+    [Benchmark] public int NewLoh100K() { var b = new byte[100_000]; b[0] = 1; return b.Length; }   // 100,024 B: LOH
+    [Benchmark] public int Rent100K()
+    {
+        var b = ArrayPool<byte>.Shared.Rent(100_000); b[0] = 1; int n = b.Length;
+        ArrayPool<byte>.Shared.Return(b); return n;
+    }
+}
+\end{lstlisting}
+\begin{itemize}\small
+  \item \cs{[MemoryDiagnoser]} adds \textbf{Allocated} bytes/op and \textbf{Gen0/Gen1/Gen2} collections per 1,000 ops.
+  \item Return a value derived from the buffer so the JIT cannot delete the work.
+  \item Separate process; pilot, warm-up, measured iterations; Mean, Error (99.9\,\% CI half-width), StdDev.
+\end{itemize}
+\end{frame}
+
+% ---------------------------------------------------------------
+\begin{frame}{BenchmarkDotNet result: SOH vs LOH vs pool (this machine)}
+\centering\small
+\begin{tabular}{@{}lrrrrrrr@{}}\toprule
+Method & Mean & Error & Ratio & Gen0 & Gen1 & Gen2 & Allocated\\\midrule
+\cs{NewSoh64K} (baseline) & 5,578 ns & 625 ns & 1.01 & 10.41 & -- & -- & 65,560 B\\
+\cs{NewLoh100K} & 26,286 ns & 885 ns & 4.77 & 31.22 & 31.22 & 31.22 & 100,034 B\\
+\cs{Rent100K} & 39 ns & 7 ns & 0.007 & -- & -- & -- & --\\\bottomrule
+\end{tabular}
+
+\scriptsize BenchmarkDotNet 0.15.8, .NET 10.0.1, Intel Core i7-9750H (6 cores / 12 threads), Windows 11; WarmupCount=3, IterationCount=15; Gen columns = collections per 1,000 ops. BDN flagged \cs{NewLoh100K} as possibly multimodal.
+\begin{itemize}\small
+  \item Every LOH allocation pushes toward a \textbf{gen2} GC: 31 full GCs per 1,000 allocations (Gen0 = Gen1 = Gen2: each GC was a full one), while the 64 KB SOH buffer only triggers gen0 GCs.
+  \item The pooled buffer allocates nothing and costs nanoseconds: worked example 3's fix (i), measured.
+  \item Per-op time includes zeroing the new array; the GC cost is amortized over ops --- in a real service it lands as pauses on other requests.
+\end{itemize}
+\end{frame}
+
+% ---------------------------------------------------------------
+\begin{frame}{Statistics: how to compare two GC configurations}
+\begin{itemize}\small
+  \item \textbf{Same workload, same duration, same machine}: a fixed operation count, not ``run for a while''. Record CPU model, core count, RAM, .NET version, GC flavour.
+  \item \textbf{Repeat}: $\geq 5$ runs per configuration; report median and range (the seven \cs{GcFacts} runs span 115--199 ms).
+  \item \textbf{Pauses are a distribution}: report p50, p95, p99 and max pause from GCStats, not the mean --- a few gen2 pauses dominate tail latency.
+  \item \textbf{Throughput and memory together}: ops/s and peak working set; Server GC often wins one and loses the other.
+  \item \textbf{Differences need intervals}: if two configurations' CIs (BenchmarkDotNet's Error) overlap, you have not shown a difference.
+  \item \textbf{One change at a time} (lab task 3): otherwise you cannot attribute the gain.
+\end{itemize}
+\end{frame}
+
+% ---------------------------------------------------------------
+\begin{frame}{Threats to validity in GC measurements}
+\begin{itemize}\small
+  \item \textbf{Debug build or attached debugger}: lifetimes extended to scope end; everything survives longer.
+  \item \textbf{Tiered compilation}: early Tier0 code has no eager root collection and different GC info; warm up, or compare at steady state.
+  \item \textbf{Induced GCs} in the code under test (libraries call \cs{GC.Collect} too): look for \cs{Induced} in the trace.
+  \item \textbf{Measurement overhead}: \cs{gc-verbose} allocation sampling and PerfView collection perturb timing; take timings from a run with lighter tracing.
+  \item \textbf{Machine noise}: a laptop CPU (like the i7-9750H here) changes clock with temperature and power; other processes allocate too. Plug in, close apps, repeat.
+  \item \textbf{Heap state}: the first GCs after start-up differ (budgets at their minimum); exclude a warm-up window.
+  \item \textbf{Server GC on a shared box}: one heap per core of the \emph{host}, unless the container limits CPUs.
+\end{itemize}
+\end{frame}
+
+% ===============================================================
+\section{Pitfalls}
+\begin{frame}{Pitfall 1: \texttt{GC.Collect()} to ``clean up''}
+\begin{itemize}\small
+  \item It runs a blocking full GC now: marks the whole heap, compacts, pauses every thread.
+  \item It \textbf{promotes} everything currently live in gen0/gen1 --- including temporaries that would have died in the next cheap gen0 GC.
+  \item It resets the GC's self-tuning (budgets computed from a GC you forced at an arbitrary moment).
+  \item Shows up as \cs{Induced} in GCStats (Kokosa Scenario 7-3 finds a tool calling it).
+  \item Legitimate uses: tests and benchmarks that need a known heap state (\cs{GcFacts}), after a one-time huge release at a quiet moment.
+\end{itemize}
+\pitfall{If memory must be returned, fix the lifetime (pool, chunk, stream) or set a hard limit; do not schedule full GCs.}
+\end{frame}
+
+\begin{frame}{Pitfall 2: large temporaries and long pins}
+\begin{itemize}\small
+  \item \textbf{85,000+ B temporaries per request}: born in gen2-class memory, freed only by full GCs, LOH fragments (worked example 3). Pool them or chunk below the threshold.
+  \item \textbf{\cs{GCHandle.Alloc(obj, Pinned)} held for a long time on gen0 objects}: pinned plugs in the young heap, demotion, fragmentation on every GC. Use the POH for long-lived I/O buffers.
+  \item \textbf{\cs{fixed} inside a hot loop} instead of once around it: extra work and many pinned plugs if GCs happen (Class 10 reuses this rule).
+  \item \textbf{Large reference-rich caches in gen2}: marked at every gen2 GC, every store hits the barrier and dirties cards (worked example 2).
+\end{itemize}
+\end{frame}
+
+\begin{frame}{Pitfall 3: finalizers and flavours}
+\begin{itemize}\small
+  \item \textbf{Finalizers on per-request types}: each object survives one extra GC with its graph, and one thread must keep up with all of them (worked example 4).
+  \item \textbf{Server GC in a 1--2 CPU container, or many processes per host}: one heap per visible core and large budgets $\Rightarrow$ memory blow-up. Try DATAS or Workstation and measure.
+  \item \textbf{Ignoring the container limit}: the default hard limit is 75\,\% of the container's memory; other native memory in the process must fit in the remaining 25\,\%.
+  \item \textbf{Changing several knobs at once}: flavour, concurrency and DATAS interact; one variant per run.
+\end{itemize}
+\end{frame}
+
+\begin{frame}{Misconceptions}
+\begin{enumerate}\small
+  \item \emph{``GC cost is proportional to garbage.''} No: to survivors, references and roots (Proposition 2). Garbage is never visited.
+  \item \emph{``A big heap means a GC problem.''} Heap size is memory; cost is \% time in GC and pause distribution. Motivation 1's heap barely moves.
+  \item \emph{``Setting fields/locals to \texttt{null} frees memory.''} Locals: no effect in Release (eager root collection). Fields of long-lived objects: yes, it can make a graph unreachable --- that is lifetime design, not a GC trick.
+  \item \emph{``Server GC is faster.''} It has more throughput per GC thread and uses more memory; with DATAS it adapts. Measure both axes.
+  \item \emph{``Structs are always free for the GC.''} A struct \emph{containing references} in an array is still scanned, and storing into it runs the barrier.
+  \item \emph{``The LOH is never collected.''} It is collected by every gen2 GC; it is just not compacted by default.
+\end{enumerate}
+\end{frame}
+
+% ===============================================================
+\section{In-class exercises}
+\begin{frame}{Exercise 1: which heap?}
+\small 64-bit .NET, arrays cost $24 + n \cdot s$ bytes. Where is each allocated?
+\begin{enumerate}[(a)]
+  \item \cs{new int[20\_000]}
+  \item \cs{new double[11\_000]}
+  \item \cs{new byte[64 * 1024]}
+  \item \cs{GC.AllocateArray<byte>(4096, pinned: true)}
+  \item \cs{new NodeVal[1\_000\_000]} (8-byte struct)
+\end{enumerate}
+\pause
+\medskip
+\textbf{Answers.} (a) 80,024 B $<$ 85,000 $\Rightarrow$ SOH gen0. (b) 88,024 B $\Rightarrow$ LOH. (c) 65,560 B $\Rightarrow$ SOH gen0. (d) POH (\cs{GetGeneration} reports 2). (e) 8,000,024 B $\Rightarrow$ LOH (observed: generation 2).
+\end{frame}
+
+\begin{frame}[fragile]{Exercise 2: which statements run a write barrier?}
+\begin{lstlisting}
+struct Pair { public object Key; public int Value; }
+Holder h; object o; object[] arr; Pair[] pairs; int[] ints; object local;
+
+h.Ref = o;          // (a)
+h.Value = 5;        // (b)
+local = o;          // (c)
+arr[3] = o;         // (d)
+pairs[3].Key = o;   // (e)
+ints[3] = 7;        // (f)
+h.Ref = null;       // (g)
+\end{lstlisting}
+\pause
+\small\textbf{Answers.} Barrier: (a) (seen: \cs{CORINFO\_HELP\_ASSIGN\_REF}), (d) (\cs{ARRADDR\_ST} includes it), (e) (a reference field inside an array element on the heap), (g) runs it but marks no card (\cs{null} is outside the ephemeral range; the JIT may also skip the call for a constant \cs{null}). No barrier: (b), (c), (f).
+\end{frame}
+
+\begin{frame}{Exercise 3: card table size and scan}
+\small
+A Workstation process has a 2 GB gen2. Using Kokosa's figures (256 B per card, 2,048 B per card-table byte):
+\begin{enumerate}[(a)]
+  \item How many cards cover gen2, and how many bytes is the card table?
+  \item Between two gen0 GCs the program writes fresh objects into 10,000 consecutive 8-byte slots starting on a 2,048-B boundary. How many card-table bytes does the barrier set?
+  \item Why do card bundles exist?
+\end{enumerate}
+\pause
+\medskip
+\textbf{Answers.} (a) $2^{31}/256 = 8{,}388{,}608$ cards; $2^{31}/2048 = 2^{20}$ B $=$ 1 MiB of card table. (b) $\lceil 80{,}000 / 2048 \rceil = 40$ bytes ($\approx$ 80 KiB of heap to scan). (c) Scanning 1 MiB of mostly clean card table at every gen0 GC would cost more than the GC itself; bundles let the GC skip clean ranges.
+\end{frame}
+
+\begin{frame}{Exercise 4: rates and container limits}
+\small
+\begin{enumerate}[(a)]
+  \item A service allocates 600 MB/s with a 6 MB gen0 budget. How many gen0 GCs per second? If 1\,\% survives, how many MB/s are promoted into gen1?
+  \item The same service moves to a container with a 1 GiB memory limit and no GC settings. What heap hard limit does the GC derive?
+  \item Which counter would you watch to see whether (b) hurts?
+\end{enumerate}
+\pause
+\medskip
+\textbf{Answers.} (a) $600/6 = 100$ gen0 GCs/s; $0.01 \times 600 = 6$ MB/s into gen1. (b) $\max(20\text{ MB}, 0.75 \times 1024\text{ MiB}) = 768$ MiB. (c) \% time in GC and gen2 count rising as the heap approaches the limit (the GC collects harder near the limit), plus committed bytes.
+\end{frame}
+
+\begin{frame}{Exercise 5: finalization timeline}
+\small
+A finalizable object \cs{F} that references a 1 MB \cs{byte[]} becomes unreachable in gen0. Nobody calls \cs{Dispose}.
+\begin{enumerate}[(a)]
+  \item Which generation is the \cs{byte[]} in after the next gen0 GC?
+  \item How many GCs (at least) until the 1 MB is reclaimed, and which thread runs the finalizer?
+  \item What changes with \cs{using (var f = new F())}?
+\end{enumerate}
+\pause
+\medskip
+\textbf{Answers.} (a) The 1 MB array is $\geq 85{,}000$ B: it was in the LOH (gen2) from birth; \cs{F} itself is promoted to gen1 because the f-reachable queue keeps it (and the array) alive. (b) At least two: the one that queues \cs{F}, then --- after the finalizer thread has run \cs{\textasciitilde F} --- a GC condemning \cs{F}'s generation; the array goes only at a gen2 GC. (c) \cs{Dispose} + \cs{SuppressFinalize}: \cs{F} dies in gen0 at the first GC; the array still waits for a gen2 GC (pool it).
+\end{frame}
+
+% ===============================================================
+\section{Wrap-up}
+\begin{frame}{Lab brief}
+\labbox{\small \textbf{Folder:} \cs{Labs/lab-09-gc-internals/} (code in \cs{Labs/Lab09.Churn/})
+
+\textbf{Task:} a cache-churn simulator (string-keyed dictionary of class entries with 1--64 KB payloads, some above the LOH threshold, expiring after a fixed number of operations). Capture \cs{dotnet-counters monitor} and \cs{dotnet-trace collect -{}-profile gc-verbose}; open GCStats in PerfView. Fix one change at a time: \cs{ArrayPool} payloads, \cs{long} keys, struct entries in an array-backed table, LOH payloads out of the churn.
+
+\textbf{Measure:} \% time in GC, gen2 count, promoted bytes, throughput, peak working set; then Workstation / Server / Server without DATAS; then \cs{DOTNET\_GCHeapHardLimit=0x20000000}.
+
+\textbf{Target:} \% time in GC below 5\,\%; gen2 count $-50\,\%$ vs.\ baseline; the flavour table.}
+\medskip
+\small Write your prediction for each change \emph{before} you run it, using today's rate equations.
+\end{frame}
+
 \begin{frame}{Readings}
 \begin{itemize}\small
-  \reading{Kokosa et al., \emph{Pro .NET Memory Management} 2e, ch.~7 ``Garbage Collection -- Introduction''}{p.~343}
-  \reading{Kokosa et al., 2e, chs.~8--10 ``Mark Phase'', ``Plan Phase'', ``Sweep and Compact''}{pp.~399, 437, 465}
-  \reading{Kokosa et al., 2e, ch.~11 ``GC Flavors and Settings''; ch.~12 ``Object Lifetime''}{pp.~485, 529}
-  \reading{Kokosa et al., 2e, ch.~15 ``Programmatical APIs''}{p.~699}
+  \reading{Kokosa et al., \emph{Pro .NET Memory Management} 2e, ch.~5 ``Memory Partitioning'' (Remembered Sets, Card Tables, regions)}{pp.~207, 222--233}
+  \reading{Kokosa 2e, ch.~7 ``Garbage Collection -- Introduction''}{p.~343}
+  \reading{Kokosa 2e, chs.~8--10 ``Mark Phase'', ``Plan Phase'', ``Sweep and Compact''}{pp.~399, 437, 465}
+  \reading{Kokosa 2e, ch.~11 ``GC Flavors and Settings''; ch.~12 ``Object Lifetime''}{pp.~485, 529}
+  \reading{Kokosa 2e, ch.~15 ``Programmatical APIs''}{p.~699}
   \reading{Richter, \emph{CLR via C\#} 4e, ch.~21 ``The Managed Heap and Garbage Collection''}{}
   \reading{Watson, \emph{Writing High-Performance .NET Code} 2e, ch.~2 ``Memory Management''}{}
   \reading{Albahari, \emph{C\# 5.0 in a Nutshell}, ch.~12 ``Disposal and Garbage Collection''}{}
@@ -419,29 +1528,39 @@ dotnet-trace collect -n CacheSim --profile gc-verbose -o gc.nettrace
 \end{itemize}
 \end{frame}
 
-% ---------------------------------------------------------------
 \begin{frame}{Self-check questions}
 \begin{enumerate}\small
-  \item Why does the cost of a gen0 GC depend on survivors rather than on the amount of garbage?
-  \item What would break if the runtime had no write barrier but still ran gen0-only collections?
-  \item Where does a 100,000-byte \cs{byte[]} go, and when can it be freed?
-  \item When does the GC sweep instead of compacting, and what does each choice cost?
-  \item Describe a mid-life crisis you could create in a web service, and two ways to fix it.
-  \item Why can Server GC raise throughput and also raise peak memory?
-  \item Which tool answers ``is the GC a problem?'' and which answers ``which allocation causes it?''
+  \item List the GC roots and explain how the JIT tells the GC which stack slots hold live references.
+  \item Why does an ephemeral GC need the card table, and what does the write barrier do on \cs{oldObject.Field = youngObject}?
+  \item A service shows few gen0 GCs but frequent gen2 GCs. Name two causes and the trace evidence for each.
+  \item When is sweeping preferred over compacting, and what does the plan phase compute to decide?
+  \item Compare Workstation, Server and Server+DATAS on throughput, pause and working set; pick one for a 2-core container.
+  \item Why is a \cs{struct[]} with index links cheaper for the GC than the equivalent object graph?
+  \item What does a finalizer cost, in GCs survived and in work, and how does \cs{GC.SuppressFinalize} remove it?
+  \item When does \cs{GC.AllocateArray(pinned: true)} beat \cs{fixed}, and when is it the wrong tool?
 \end{enumerate}
 \end{frame}
 
-% ---------------------------------------------------------------
 \begin{frame}{Summary}
 \begin{itemize}
-  \item The .NET GC traces from roots, then plans, and sweeps or compacts; its work follows survivors.
-  \item Generations make young collections cheap; card tables and the write barrier make them correct.
-  \item LOH for big objects, POH for pinned ones; regions since .NET 7.
-  \item Workstation, Server and DATAS trade memory for throughput; containers need explicit limits.
-  \item Fix lifetimes and layout first (die young or live forever), then tune flags; prove both with counters, traces and GCStats.
+  \item Live = reachable from precise roots; the GC traces, plans, then sweeps or compacts (relocating every reference).
+  \item Cost follows survivors, references and roots; frequency follows allocation rate $\div$ budget.
+  \item Generations make young GCs cheap; the card table and write barrier make them correct.
+  \item LOH for $\geq 85{,}000$ B (gen2-only, swept), POH for pinned arrays, regions since .NET 7.
+  \item Finalizers cost an extra survival; Workstation / Server / DATAS trade memory for throughput.
+  \item Diagnose with counters $\to$ traces $\to$ GCStats; prove fixes with repeated, statistically sound runs.
 \end{itemize}
-\keyidea{Next class: data-level parallelism --- one instruction, many lanes.}
+\keyidea{Fix lifetimes and layout first (die young or live forever, reference-free arrays), then tune flags.}
+\end{frame}
+
+\begin{frame}{Next class}
+\begin{itemize}
+  \item \textbf{Class 10 --- SIMD, hardware intrinsics and unsafe code.}
+  \item Data-level parallelism: one instruction, 8 or 32 lanes; \cs{Vector256<T>}, masks, horizontal reductions.
+  \item When wider vectors cannot help: the roofline and arithmetic intensity.
+  \item Unsafe code: \cs{MemoryMarshal}, \cs{Unsafe}, pointers --- and today's pinning rules for \cs{fixed}.
+  \item Prepare: List L10 Questions 6--8; check what your CPU supports (\cs{Avx2.IsSupported}, \cs{Vector512.IsHardwareAccelerated}).
+\end{itemize}
 \end{frame}
 
 \end{document}

@@ -2,252 +2,982 @@ Class 09. Garbage collector internals and tuning. A narrated script for listenin
 
 How to listen.
 
-This is the listening version of class 09 of the course on efficient C sharp and dot net through computer architecture. It carries the content of the slides and the unit rules file. Formulas and settings are spoken in words. Code and configuration files are never read aloud: you hear what each routine or setting does, step by step, and the trap that breaks it.
+This is the listening version of class 09 of the course High-Performance C sharp through Computer Architecture. It follows the rebuilt slide deck frame by frame, together with the unit rules file for unit 09. Every definition, proposition, proof sketch, worked example and measured number on the slides is here.
 
-There are seven teaching parts: tracing and reachability; the generational hypothesis and the heaps; the anatomy of a collection; the card table and the write barrier; blocking versus background collections and the collector flavours; allocation APIs, the mid-life crisis, latency controls and finalizers; and observing the collector, with the lab. Then come pitfalls, a spoken formula sheet, the implementation patterns, the reading route, a self-test with pauses, a glossary, and the whole topic in five lines.
+Formulas are spoken in words. Tables are read as enumerations: the dimension first, then each row. Code and assembly are never read aloud; you hear the order of operations, what each routine takes, what it does step by step, and the trap that breaks it.
 
-The course rule holds here too: no tuning flag is kept unless a measurement against a baseline, on your machine, shows it helps.
+Every measured number in this class comes from the course machine, an Intel Core i7-9750H laptop processor with 6 cores and 12 threads, running Windows 11 and dot net 10, release 10.0.1, unless the narration names another source. When you hear a number you also hear where it came from.
 
-Part one. Where this sits, and tracing.
+The class has five teaching parts. Part one, motivation: two garbage collector problems you can measure. Part two, the formal setup: objects, roots, reachability, generations, budgets and heaps. Part three, the mechanism layer by layer: the two propositions, suspension, marking, card tables and the write barrier, the plan phase, sweep and compact, finalization, background collection, flavours and latency modes. Part four, six worked examples. Part five, code and the empirical side: the allocation and latency APIs, what the JIT emits, and how to measure with counters, traces, GCStats and BenchmarkDotNet.
 
-Class 08 was about avoiding bytes. This class is about the bytes you do allocate: how the dot net garbage collector finds garbage, what a collection costs, and the knobs that change it. Class 10 moves on to SIMD, hardware intrinsics and unsafe code.
+Then come the support parts: pitfalls and misconceptions, the in-class exercises with pauses, a spoken formula sheet, the implementation routines, the lab brief, the reading route, a self-test, a glossary, and the whole topic in five lines.
 
-No university lecture covers the dot net collector itself. The closest are Carnegie Mellon 15-213 lecture 14, Dynamic Memory Allocation: Advanced, which teaches CS APP section 9.10, Garbage Collection, and MIT 6.172 lecture 11, Storage Allocation. The runtime-level model comes from Kokosa and co-authors, chapters 7 to 12, from Maoni Stephens' mem-doc, and from the Book of the Runtime's garbage collection document.
+One course rule applies throughout: every claim about speed is proved with a measurement on your machine, as a ratio against a baseline, and repeated runs are reported with their spread.
 
-By the end you can explain reachability from roots and the mark, plan, and sweep or compact phases; state the generational hypothesis and predict which objects get promoted; explain why old-to-young references need a card table and a write barrier; place an allocation on the right heap; choose between Workstation, Server and DATAS and bound the heap in a container; and diagnose a collector problem with dotnet-counters, dotnet-trace and PerfView's GCStats view, fixing it with lifetime and layout changes rather than by forcing a collection.
+A word on vocabulary before we start. The garbage collector is called the G C, and one run of it is a collection, or simply a G C. Generation 0, 1 and 2 are said as gen zero, gen one and gen two. The small object heap is the S O H, the large object heap is the L O H, and the pinned object heap is the P O H. The method table pointer at the start of every object is the M T pointer. DATAS stands for Dynamic Adaptation To Application Sizes. The book Pro dot NET Memory Management, second edition, by Kokosa and co-authors, is simply called Kokosa.
 
-Tracing: garbage is what you cannot reach. Picture three roots on the left: the stack, the statics, and GC handles. The stack points to object A, and A points to B. The statics point to C, C points to D, and D points to B as well. The GC handles also point to C. Off to the side, objects E and F point at each other, and nothing points at them: an unreachable cycle.
+Part one. Where this sits, and the motivation.
 
-The roots are the locals and registers of every thread — the JIT records where references live at each point, in its GC info — plus statics, GC handles, and the finalization queue. Marking traverses from the roots, and every object reached is live. So A, B, C and D are live, and E and F are garbage. Cycles are no problem, because this is not reference counting. The classic designs in CS APP 9.10 are mark-sweep, copying, and mark-compact. Dot net marks, then decides between sweeping and compacting.
+The previous class, class 08, was virtual memory, allocators and allocation-free C sharp: how to avoid the bytes. This class is about the bytes you do allocate: how the dot net G C finds garbage, what a collection costs, and the knobs that change it. The next class, class 10, is SIMD, hardware intrinsics and unsafe code, which also pins memory, so today's pinning story matters there.
 
-The key idea: the work of a collection is driven by what survives, not by how much garbage there is.
+The model-course mapping. No university lecture covers the dot net G C itself. The closest are Carnegie Mellon 15-213 lecture 14, Dynamic Memory Allocation, Advanced, which covers CS APP section 9.10, Garbage Collection, and MIT 6.172 lecture 11, Storage Allocation. The runtime-level model comes from Kokosa, chapters 5 and 7 to 12 and 15, from Maoni Stephens' mem-doc, and from the Book of the Runtime's garbage collection document.
 
-Checklist for part one. List the roots. Say how the collector knows which stack slots hold references. Explain why the E-F cycle is collected.
+The learning goals. By the end of this class you can do seven things. One: define roots, reachability and the condemned generation, and explain why tracing frees cycles. Two: walk one collection: suspend, mark, plan, sweep or compact with relocation, resume. Three: explain card tables and the write barrier, and read the barrier call in JIT output. Four: place an allocation on the right heap: the small object heap's gen zero, one or two, the large object heap for 85,000 bytes or more, or the pinned object heap. Five: predict G C rates and copy volumes from allocation rate, budgets and survival. Six: choose between Workstation, Server and DATAS, and bound the heap in a container. Seven: diagnose with dotnet-counters, dotnet-trace, PerfView GCStats and BenchmarkDotNet, and fix problems with lifetime and layout changes rather than with G C dot Collect.
 
-Part two. The generational hypothesis and the heaps.
+Motivation one. A service that spends 18 per cent of its time in G C.
 
-Picture three boxes in a row. Gen0, new objects, collected most often. Gen1, objects that survived one collection. Gen2, long-lived objects, collected rarely and costing most. New objects enter gen0, and each survival moves an object one box to the right.
+This is question 9 of list L09: one minute of dotnet-counters on a service that caches per-session objects with a 90-second sliding expiry. The counters read as follows. Allocation rate: 250 megabytes per second. Gen zero, gen one and gen two collection counts: 480, 120 and 12 per minute. Bytes promoted into gen two per gen one collection, from GCStats: 9 megabytes. G C heap size, minimum to maximum over the minute: 1.20 to 1.29 gigabytes. Per cent time in G C: 18 per cent.
 
-The hypothesis: most objects die young, and objects that survive tend to live long. So a gen0 collection looks at a small area where most objects are already dead, and is cheap. A collection of generation k also collects all younger generations: gen1 collects gen0 and gen1, and gen2 is a full collection. Survivors are promoted one generation, and with compaction they are copied, so a survivor costs a copy too. Gen0 and gen1 are the ephemeral generations; gen1 acts as a buffer before gen2.
+Three questions. Which numbers are the symptom, and which the cause? Is the heap too big? Would Server G C fix it, and would calling G C dot Collect between requests? By the end of the class you will compute the answer from this table; it is worked example 6.
 
-The pitfall: code that keeps objects alive just a bit too long defeats the hypothesis. They reach gen2 and die there. That is the mid-life crisis, in part six.
+Motivation two. Same data, two layouts, two orders of magnitude.
 
-The heaps. The small object heap holds gen0, gen1 and gen2. Next to it, logically part of gen2, sit two more heaps.
+Two node types. The first is a sealed class with a reference to the next node and a float weight: a linked list. The second is a struct with an integer index of the next node and a float weight: index links.
 
-The large object heap holds objects of 85,000 bytes or more, mostly large arrays. It is collected only with gen2, and it is swept, not compacted, by default; a setting can request one compaction.
+The first program builds a linked list of one million class nodes, each pointing to the previous head. The second allocates one array of one million struct nodes and fills each element with the index of the previous element and a weight.
 
-The pinned object heap, since dot net 5, holds arrays allocated through the allocate-array method with the pinned option set to true. Objects there never move, so pinning costs nothing, and long-lived pinned buffers do not fragment the small object heap.
+The comparison. Bytes allocated: 32,000,000 for the list, 8,000,024 for the array. The time of one full blocking compacting collection while the structure is live, over seven runs: 115 to 199 milliseconds for the list, 0.61 to 0.84 milliseconds for the array.
 
-Since dot net 7 the heap is organized in regions instead of a few large per-generation segments, as Kokosa chapter 5 explains. Memory moves between generations a region at a time, and empty regions are decommitted.
+These were measured by the GcFacts check program of list L09, in a release build, with Workstation G C, on dot net 10.0.1 on the i7-9750H; four runs in L09 and three for this deck.
 
-Allocating many short-lived large arrays is a trap: each one is gen2-class memory, freed only by a full collection. Rent them from the array pool, as in class 08.
+Four times fewer bytes, but more than 130 times less G C time. Why the gap is not four times is today's core idea.
 
-Checklist for part two. State the hypothesis. Say what a gen1 collection collects. Place an object on the right heap: small, 85,000 bytes or more, or pinned. Say what regions changed.
+Motivation three. Seven questions this class answers.
 
-Part three. The anatomy of a collection. Kokosa chapters 8 to 10.
+One: what exactly is reachable, and who tells the G C where the references are? Two: what does a gen zero collection cost, and why does it not depend on how much garbage there is? Three: how can a gen zero collection ignore gen two and still be correct when gen two objects point to gen zero objects? Four: why does a 100,000-byte buffer behave differently from a 60,000-byte one? Five: why does a forgotten Dispose make memory live longer? Six: which knob trades memory for throughput, and which trades CPU for pause time? Seven: which tool answers "is the G C a problem?" and which answers "why?"
 
-The sequence has six boxes. Suspend threads. Mark, from the roots. Plan, computing plugs and gaps. Then one of two branches: relocate and compact, or sweep into a free list. Finally, resume threads.
+The key idea: the G C's work is driven by what survives and by the references it must follow, not by the bytes of garbage.
 
-Mark, chapter 8, sets a bit in every reachable object of the generations being collected, the condemned generations. For an ephemeral collection, references from older generations into younger ones are found through the card table, not by scanning gen2.
+Checklist for part one. You should be able to read the counters of motivation one and say which of them are causes. You should be able to state the motivation two numbers with their machine. You should be able to say, in one sentence, what drives G C work.
 
-Plan, chapter 9, groups live objects into plugs — runs of adjacent live objects — separated by gaps of dead space. It computes where each plug would move, and estimates whether compacting pays off, per region and per plug.
+Part two. The formal setup.
 
-Sweep, chapter 10, turns the gaps into free-list items. Nothing moves. It is cheap, but it fragments.
+Definitions: heap, objects, references.
 
-Compact copies the plugs together and updates every reference to them. It removes fragmentation and restores locality and bump allocation, but it costs the copying.
+The managed heap, H, is the memory the G C owns. An object o in H is a contiguous block with a header, a method table pointer that gives its type, and fields.
 
-Ephemeral collections suspend managed threads for the whole collection: stop the world.
+A reference is a field or variable whose value is the address of an object, or null. Type metadata says which fields of each type are references.
 
-Checklist for part three. Recite the six steps in order. Define plug and gap. Say what sweep costs and what compact costs, and what plan computes to choose.
+The object graph G is the pair H and E, where there is an edge from o to p if and only if some reference field of o holds the address of p.
 
-Part four. The card table and the write barrier: references from old to young.
+The mutator is your threads: they allocate and store references. The collector is the G C.
 
-Picture gen2 above, containing a long-lived cache object, and gen0 below, containing a fresh object x. The cache holds a reference to x. Above gen2 runs a strip of small cells, the card table, and the cell covering the cache's address is marked.
+The model makes three assumptions. The runtime knows every reference precisely, with no guessing; objects may be moved; and the mutator only touches the heap through references.
 
-The problem: a gen0 collection must find every reference into gen0, including those stored inside gen2 objects, without scanning gen2. The solution has two parts. The JIT emits a write barrier on every store of a reference into a heap object: a small helper that, when the stored reference points into a younger generation, marks the card covering the destination address. Then a gen0 collection treats the objects under marked cards as extra roots.
+The key idea: precision is what makes moving possible. A conservative collector, which is described in CS APP section 9.10.3 and question 1 of list L09, treats anything that looks like a pointer as one, and can never update it, so it cannot compact.
 
-Think about what would break without it: a gen0-only collection would miss x, which is reachable only through the old cache, and would free a live object.
+Object layout on 64-bit dot net.
 
-Two consequences. First, reference stores into heap objects cost more than plain stores; value-type fields and local variables need no barrier. Reference-heavy, mutation-heavy code pays this on every store. Second, long-lived objects that keep pointing at fresh objects — caches, big lists of objects — keep cards dirty and make every gen0 collection scan more.
+The class node of motivation two is laid out like this: an 8-byte header, an 8-byte method table pointer, the 8-byte Next reference, the 4-byte Weight, and 4 bytes of padding. Total: 32 bytes.
 
-Checklist for part four. Say why an ephemeral collection needs the card table. Describe what the barrier does when an old object's field is set to a young object. Name the two consequences.
+An array is laid out as an 8-byte header, an 8-byte method table pointer, an 8-byte length, and then the elements, n times the element size. Total: 24 plus n times s bytes.
 
-Part five. Blocking versus background, and the collector flavours.
+Three facts. Sizes are rounded up to 8 bytes, and the smallest object is 24 bytes; Kokosa chapter 9 explains why: there must be room for the plug information the plan phase writes into gaps. Observed with GcFacts: one class node is 32 bytes, and a new struct node array of one million elements is exactly 8,000,024 bytes. And the G C reads the method table to learn the size and where the references are; an array of reference-free structs has none to follow.
 
-Picture a timeline. On the user-thread row, three green stretches of work, interrupted twice. On the blocking row, a short gen0 collection fills the first gap and a short gen1 collection fills the second. On the background row, a long bar of gen2 marking runs alongside user code, with short pauses only at its start and end.
+Roots.
 
-Gen0 and gen1 collections are always blocking, but usually short because survivors are few. Background collection, on by default through the concurrent setting, does most gen2 marking while your threads run, and ephemeral collections can still happen during it. Pauses shrink; total CPU work grows. A blocking gen2 collection, for instance a compacting or an induced one, pauses everything for a time that grows with the live data.
+The root set R is the set of references held outside the heap that the G C must treat as live. Kokosa chapter 8 lists five kinds.
 
-The key idea: pause time tracks survivors and live heap size; collection frequency tracks allocation rate. Reduce the right one.
+First, the stack and register roots of every managed thread. The JIT emits G C info saying which stack slots and registers hold live references at each safe point.
 
-The flavours, three of them, each with its mechanism and typical fit.
+Second, statics, which are held through the runtime's handle tables.
+
+Third, G C handles: strong, pinned, weak and dependent, as used by GCHandle and ConditionalWeakTable.
+
+Fourth, the finalization roots: the f-reachable queue, which comes later in this class.
+
+Fifth, for a young-generation collection only, references from older generations, found through the card table.
+
+In release code at tier one, the JIT uses eager root collection: a local stops being a root after its last use, not at the end of its lexical scope. Kokosa chapter 8 covers this under "Live Stack Roots with Eager Root Collection".
+
+The pitfall: setting a local to null "to help the G C" does nothing in release. Debug builds and the debugger extend lifetimes to the end of the scope, so never measure G C behaviour there.
+
+Reachability, the definition.
+
+The slide's picture has three root boxes, the stack, statics and G C handles, and six objects. The roots reach A, B, C and D through paths. Two more objects, E and F, reference each other, but no path from a root reaches them: an unreachable cycle.
+
+The definition. The live set is the smallest subset L of H such that, first, every root is in L, and second, if o is in L and there is an edge from o to p, then p is in L. Garbage is H minus L.
+
+Here L is A, B, C and D. E and F reference each other, but no path from a root reaches them, so they are garbage.
+
+There are no reference counts, so cycles are not special.
+
+Generations and the condemned generation.
+
+Three boxes. Gen zero holds new objects and is collected most often. Gen one holds objects that survived one collection. Gen two holds long-lived objects; it is collected rarely and costs the most.
+
+Each collection has a condemned generation k. Collecting generation k collects all younger ones too. So there are three kinds: gen zero only; gen zero plus gen one; or gen zero, one and two, plus the large and pinned object heaps, which is a full G C. That is Kokosa chapter 7.
+
+Survivors of a gen zero collection are promoted to gen one, and survivors of a gen one collection are promoted to gen two. Observed with GcFacts: G C dot GetGeneration of a survivor goes from 0 to 1 to 2.
+
+Gen zero and gen one are the ephemeral generations.
+
+The generational hypothesis: most objects die young, and those that survive tend to live long.
+
+Allocation budget: when a collection happens.
+
+The allocation budget of generation g is how many bytes may be allocated into it, for gen zero, the large object heap and the pinned object heap, or promoted into it, for gen one and gen two, before it must be collected. That is Kokosa chapter 7.
+
+The most common trigger is the gen zero budget running out during an allocation; GCStats calls that reason AllocSmall. Running out of large object heap budget is AllocLarge.
+
+After each collection the budget is recomputed from the survival rate. High survival gives a larger budget, which means waiting longer to collect more garbage, clamped between a minimum and a maximum. The slide sketches this shape after Kokosa figure 7-15: the budget rises with survival between a floor and a ceiling.
+
+Other triggers are Induced, meaning someone called G C dot Collect, and LowMemory.
+
+The key idea: G C frequency equals the allocation rate divided by the budget; G C cost is what survives.
+
+The dot net heaps: S O H, L O H, P O H.
+
+The small object heap is gen zero, gen one and gen two side by side. Next to it, the large object heap, for objects of 85,000 bytes or more, and the pinned object heap, for pinned arrays.
+
+The large object heap holds objects of 85,000 bytes or more. It is collected only by gen two collections and is swept, not compacted, by default. GcFacts showed that a byte array of 100,000 reports generation 2, survives G C dot Collect of generation 0 and of generation 1, and dies at G C dot Collect of generation 2.
+
+The pinned object heap, since dot net 5, is used through G C dot AllocateArray with pinned set to true. Its objects never move and are only swept; GetGeneration reports 2.
+
+User code allocates only into gen zero, the large object heap and the pinned object heap. Gen one and gen two grow by promotion only.
+
+Kokosa calls the large and pinned object heaps together the U O H, the user old heap.
+
+Segments and regions.
+
+Before dot net 7, the heap was a few large segments, with one ephemeral segment holding gen zero and gen one. Since dot net 7, each generation is a list of fixed-size regions. The slide shows a row of regions with generations in mixed order: 2, 0, 2, 1, free, 0, 2, free. This is Kokosa chapter 5, "Region Implementation".
+
+A region can change generation as a unit, so a whole mostly-live region can be promoted without copying it, and empty regions are returned to a free list or decommitted.
+
+The mechanism below, mark, plan, sweep or compact, is the same; what changes is the bookkeeping of where generations live.
+
+Allocation: bump pointer and free list.
+
+The picture: a strip of live and free spans, with a per-thread allocation context at its end, and below it a free list of gaps left by a sweep.
+
+The bump pointer, Kokosa chapter 6: new checks that the pointer plus the size is at most the limit, advances the pointer, and writes the method table. A few instructions in the JIT helper called new S fast, which appears later.
+
+When the context runs out, the slow path gets a new chunk and may trigger a collection.
+
+The free list: after a sweep, gaps become free items. Allocating there, which is what promotions into gen two and every large object heap allocation do, needs a fitting search: first fit, best fit and so on. That is question 3 of list L09, and MOS fourth edition problem 3.4.
+
+Checklist for part two. You should be able to define the object graph, the mutator and the collector, and say why precision allows moving. You should be able to compute the size of the class node and of the struct array. You should be able to list the five kinds of root and explain eager root collection. You should be able to state the reachability definition and say why cycles are freed. You should be able to say what each generation holds and what condemning generation k collects. You should be able to state the frequency and cost rule. You should be able to place an object on the small, large or pinned heap, and say what regions changed.
+
+Part three. The mechanism, layer by layer.
+
+Proposition one. Tracing is safe and complete.
+
+The statement. Assume precise roots and edges, and assume the mutator is stopped, or its stores are tracked, during marking. Then the mark phase sets the mark bit of exactly the objects in the live set L.
+
+The proof sketch, in three steps.
+
+Step one: only reachable objects are marked. An object is pushed only when it is found in the root set or through an edge from a marked object. By induction on the order of pushes, every marked object has a path from the roots.
+
+Step two: every reachable object is marked. Take p in L, with a path from a root r through o 1 and so on up to p. The root is pushed. Each object, when it is popped, pushes its unmarked children. By induction along the path, p is pushed and marked.
+
+Step three: therefore sweeping or compacting everything unmarked frees exactly H minus L. No live object is freed, which is safety. And every unreachable object, cycles included, is freed by the collection that condemns its generation, which is completeness.
+
+Both hypotheses are engineering. Precise means G C info from the JIT. A stopped mutator means suspension, or write tracking in background G C.
+
+Proposition two. What a collection costs.
+
+The cost model. For a collection condemning generation k, let L k be the live objects, E k the references among them, S k the surviving bytes, and H k the condemned space. Then the time T is approximately the sum of four terms.
+
+First, suspension: a constant c s times the number of threads.
+
+Second, marking: a constant c m times the sum of the number of live objects, the number of references among them, and the number of roots.
+
+Third, planning: a constant c p times the number of live objects.
+
+Fourth, depending on the decision, either sweeping, a constant c w times the number of gaps; or compacting, a constant c c times the surviving bytes, plus a constant c r times the number of references to moved objects.
+
+Garbage objects are never visited: the cost is in survivors, their references, and the roots. Compaction adds copying, proportional to the bytes that survive, and relocation, because every reference to a moved object is rewritten.
+
+From question 2 of list L09, based on MOS: compacting 4 gigabytes at 8 nanoseconds per moved word takes about 8.6 seconds; copying 2 mebibytes of gen zero survivors at 10 gigabytes per second takes about 0.21 milliseconds.
+
+The key idea: motivation two is explained. The list means a million objects and references to mark and relocate; the array is one object whose elements hold no references.
+
+The corollary: why generations pay off.
+
+The claim. If a fraction s 0, much smaller than one, of gen zero bytes survives, then a gen zero collection costs order s 0 times B 0 for copying, plus the roots, where B 0 is the gen zero budget. That is independent of the size of gen two.
+
+The derivation, in four steps.
+
+One. A gen zero collection marks from the roots but stops at any reference into gen one or gen two, because those objects are not condemned.
+
+Two. Its live set is the gen zero survivors, s 0 times B 0 bytes, and only they are copied, that is, promoted.
+
+Three. The missing piece: references from gen two into gen zero are roots too. Scanning all of gen two to find them would make the cost order of the size of gen two again.
+
+Four. The card table, in the next frames, bounds that extra work by the number of recently written gen two locations.
+
+The rates, with allocation rate a. Gen zero collections per second equal a divided by B 0. Bytes promoted into gen one per second equal s 0 times a. Worked example 1 uses exactly these two lines.
+
+Anatomy of a collection. Kokosa chapter 7, "GC Step by Step".
+
+The slide shows eight boxes in order: trigger; suspend threads; choose the condemned generation; mark; plan; then either relocate and compact, or sweep; and finally resume.
+
+In non-concurrent Workstation G C, the thread that triggered the collection runs the collector, and all other managed threads are suspended for the whole collection.
+
+Choose: the trigger gives a starting generation, and budgets, fragmentation and memory load may raise it. Kokosa scenario 7-5 shows this.
+
+Plan simulates a compaction and decides: compact or sweep. Compaction needs an extra relocate step that rewrites every reference to moved objects.
+
+The following frames take each box in turn.
+
+Suspension: safe points and interruptibility.
+
+The slide shows real JIT disassembly headers from dot net 10.0.1 on x64, with tiered compilation off. The method that stores a reference into a holder object is marked "partially interruptible". The method SumScalar, which sums an integer array, is marked "fully interruptible", and its loop is four instructions: add the current element to the accumulator, advance the pointer by 4, decrement the counter, and jump back if it is not zero. The loop contains no call.
+
+The G C can only inspect a thread at a safe point, where the G C info describes every live reference.
+
+Partially interruptible code has safe points only at calls and at G C polls. Its G C info is cheap.
+
+Fully interruptible code has a safe point at every instruction. The JIT picks it for loops without calls, exactly like SumScalar's loop, so that the G C is not delayed by an arbitrarily long loop. Kokosa chapter 7, "EE Suspension".
+
+Suspension time is part of the pause. Long native calls and tight loops are what make it visible.
+
+Mark phase: the traversal.
+
+The slide shows a schematic mark loop, not runtime source. Its order of operations: create an explicit stack; push every root; then, while the stack is not empty, pop an object and push each of its references. The push step itself returns immediately if the reference is null, or if the object's generation is older than the condemned generation, or if the object is already marked; otherwise it sets the mark and pushes the object.
+
+Five facts. The mark bit lives in the object itself, and each live object is pushed once. Objects in generations older than the condemned one are not traversed; they are assumed live. The list of references comes from the type's G C descriptor: an integer array or a struct node array has none, so its 8 megabytes are never scanned. For an ephemeral collection, the roots also include objects under dirty cards. And Kokosa chapter 8 covers each root kind; its scenario 8-1 shows hunting a leak by its roots.
+
+The old-to-young problem: remembered sets.
+
+The picture: an object E in gen two points to an object C in gen zero. The stack points to A in gen zero, but the reference from E is the only path to C.
+
+A gen zero collection that ignored gen two would see C as unreachable and free it while E still points to it: a dangling reference.
+
+The fix in theory is a remembered set of every old-to-young reference, maintained by the mutator on each store. Kokosa chapter 5, "Remembered Sets".
+
+The fix in dot net is to remember regions of memory instead of individual references: the card table.
+
+Young-to-old references need nothing, because a collection of gen two also condemns gen zero and gen one.
+
+Card table: granularity.
+
+The slide draws a row of 32 cards, each a bit, with a stretch of them set.
+
+On 64-bit dot net, one card covers 256 bytes of heap and is one bit. Eight cards make a byte, covering 2,048 bytes. Thirty-two cards make a 4-byte card word, covering 8,192 bytes. Kokosa chapter 5, "Card Tables", figure 5-9.
+
+The barrier sets a whole byte, hex F F, that is 8 cards at once, because a byte compare and store is cheaper than bit manipulation.
+
+An ephemeral collection scans every object that overlaps a set card as an extra root, and then clears the cards.
+
+Card bundles add one more level: a bit per group of card words, so a mostly clean card table is skipped quickly. Kokosa's example: a 2-gigabyte old generation needs a 1-megabyte card table.
+
+Write barrier: when it runs.
+
+Kokosa chapter 5: a barrier is needed only when all three conditions hold. One, the stored value is a reference to a managed object. Two, the destination is a field or element of an object in the managed heap. Three, the destination's generation is older than the value's generation.
+
+Conditions one and two are known at JIT time. The JIT emits a call to the helper CORINFO help assign ref when the destination is known to be on the heap, or to CORINFO help checked assign ref when it might not be, for example a ref that could point to the stack.
+
+Condition three is checked at run time by the helper, cheaply: is the value inside the ephemeral range?
+
+The x64 Workstation helper does not check that the destination is old. Young-to-young stores also dirty cards, and the G C ignores cards outside older generations.
+
+Server G C's barrier, called JIT write barrier S V R 64, sets the card unconditionally, because with many heaps the range check would be too slow.
+
+Write barrier: what the JIT emits on this machine.
+
+Three tiny methods. StoreRef stores an object reference into a field of a holder. StoreInt stores an integer into a field of the holder. StoreArr stores an object reference into an element of an object array.
+
+Real JIT disassembly, dot net 10.0.1, on the i7-9750H, prolog and epilog omitted:
+
+For StoreRef: compute the address of the field, at offset 8 of the holder, into the first argument register, then call CORINFO help assign ref.
+
+For StoreInt: a single move of the 32-bit value into the field at offset 16. Nothing else.
+
+For StoreArr: sign-extend the index, then call CORINFO help array address store.
+
+The facts. A reference store is a call: one move, then the ephemeral range check, and maybe a card update. An integer store is one move: value-type fields need no barrier. Object array stores go through the array address store helper, which does the array covariance type check plus the barrier. Locals never need a barrier, because the stack is a root, scanned at every collection.
+
+Inside the barrier. Kokosa listing 5-7, condensed.
+
+This is not this machine's dump; it is the listing from Kokosa chapter 5, from the runtime source file of fast write barriers. The destination address arrives in one register, and the stored reference in another. The order of operations:
+
+One. Do the store itself.
+Two. Load the low bound of the ephemeral range, a constant patched at run time, and compare the stored reference with it. If the reference is below it, the value is older than gen one: exit.
+Three. Load the high bound and compare. If the reference is at or above it, exit.
+Four. Load the card table address. Shift the destination address right by 11 bits, that is, divide by 2,048, to get the card byte index.
+Five. Compare that card byte with hex F F. If it is not yet set, jump to the code that sets it. Otherwise return.
+
+The fast path when the value is old is the store, two compares, and a return. The shift by 11 selects the card-table byte for 2,048 bytes of heap. The constants are patched in place when the ephemeral range or the card table moves; the runtime swaps barrier variants. The cost per store is small, but it is a call on every reference store, and in tight loops building object graphs it adds up.
+
+Plan phase: plugs and gaps.
+
+The picture: a heap of alternating live and dead runs; after compaction, the live runs slide down and the gaps are gone.
+
+A plug is a run of adjacent marked objects. A gap is the run of dead objects before it. Kokosa chapter 9.
+
+An internal allocator simulates compaction and gives each plug a relocation offset. The same pass yields three things: the compaction gain; where free-list items would go if sweeping; and where plugs would move if compacting.
+
+The plug information, meaning the gap size, the offset and tree links, is written into the gap just before the plug. That takes 24 bytes on 64-bit, which is the reason a gap, and hence any object, is at least 24 bytes.
+
+Plan phase: the brick table, and finding a plug fast.
+
+Relocating a reference needs to answer: which plug contains address X, and what is its offset?
+
+The brick table has one 16-bit entry per 4,096 bytes on 64-bit. A positive entry is the offset of the root of a small binary tree of plugs in that brick. A negative entry means "go back this many bricks". Zero means no plug information. The slide shows six bricks, with a plug spanning bricks 1 and 2, so brick 2 holds minus one. Kokosa chapter 9.
+
+The lookup: index by X divided by 4096, follow negative entries back, then walk the plug tree. The work per reference is bounded.
+
+The key idea: every compaction pays one such lookup per reference to a moved object, so relocation cost grows with references, not just bytes.
+
+Plan phase: pinning and demotion.
+
+The picture: before, a live run, a gap, a pinned plug P, another gap, another live run. After compaction, the live runs have slid down, but P stayed where it was, and the gap before it has become a free item.
+
+A pinned plug, made of objects pinned by fixed, by pinned handles, or by interop, has a relocation offset of zero. Compaction flows around it and leaves holes. Kokosa chapter 9, "Pinning".
+
+Demotion: to reuse the space before a pinned plug, the G C may leave it in a younger generation than promotion would put it. Kokosa chapter 9, "Demotion".
+
+Short pins, such as one fixed around a call, usually end before any collection. Long-lived pins in gen zero fragment the young heap on every collection, so put long-lived pinned buffers on the pinned object heap.
+
+Deciding: compact or sweep?
+
+Kokosa chapter 9, "Decide on Compaction": compact when any of five things holds. It is the last full collection before an OutOfMemoryException. Compaction was explicitly requested, by a G C dot Collect parameter or by the large object heap's compact-once setting. Free regions will not hold the predicted gen zero allocations, under regions. A generation is too fragmented. Or physical memory load is high and compaction reclaims enough.
+
+Kokosa table 9-1 gives the fragmentation limits. A generation is too fragmented if its fragmentation exceeds both limits. Gen zero: 40,000 bytes and 50 per cent. Gen one: 80,000 bytes and 50 per cent. Gen two: 200,000 bytes and 25 per cent.
+
+An example. A gen two of 1,000,000 bytes with 300,000 bytes of planned free space: 300,000 is more than 200,000, and 30 per cent is more than 25 per cent, so it is fragmented. The same 300,000 bytes in a 2,000,000-byte gen two is only 15 per cent: not fragmented.
+
+Sweep.
+
+Each gap becomes a free object linked into the generation's free list, organised per generation by size bucket. Nothing moves: there is no relocate step and no reference rewriting. Kokosa chapter 10, "Sweep Phase".
+
+It is cheap now and costly later: allocations into swept space need a fitting search, and the fragmentation stays. Question 3 of list L09 compares first, best, worst and next fit.
+
+The large and pinned object heaps are always swept, unless large object heap compaction is requested, or the G C decides it under a hard limit.
+
+Tiny gaps are too small to be useful and are left as unusable free space, counted as fragmentation.
+
+Compact: relocate, then slide.
+
+Three steps in order.
+
+One, relocate: rewrite every reference to a moved object, in the roots, meaning stacks, handles and statics; in objects under dirty cards; and in the moved objects themselves. Use the brick table and the plug tree to find each new address.
+
+Two, compact: copy each plug to its new place, lowest addresses first, pointer-sized words at a time, unrolled four at a time, as Kokosa listing 10-1 shows. Overlap is safe because copies always slide down.
+
+Three, fix the generation boundaries, create free items in front of pinned plugs, age the handles, and release empty regions.
+
+Kokosa chapter 10 says, and this is quoted: "In the case of a full GC, copying all plugs throughout all Managed Heap may introduce significant memory traffic. This is in fact the place where most of the time is spent during compacting GC."
+
+The payoff: no fragmentation, bump-pointer allocation, and survivors packed together, which gives better locality, as in class 06.
+
+Finalization internals.
+
+The slide shows the lifecycle as a chain. A new finalizable object is registered in the finalization queue. When it becomes unreachable, it moves to the f-reachable queue, which is a root. The finalizer thread runs its finalizer. The next collection of its generation frees the memory.
+
+At the collection that finds it unreachable, the object and everything it references are moved to the f-reachable queue, which is a root, so the object survives and is promoted. Kokosa chapter 12, "Finalization Internals".
+
+One finalizer thread runs the finalizers after the collection resumes the threads, and the memory is reclaimed only by a later collection.
+
+If objects are created faster than they are finalized, the f-reachable queue grows: a leak that no counter shows directly.
+
+Background G C.
+
+The slide draws three timelines: user threads, blocking G C, and background G C, with the background marking overlapping the user threads.
+
+Gen zero and gen one collections are always blocking, but usually short, because survivors are few.
+
+Background G C, on by default through the concurrent garbage collection setting, does most gen two marking while your threads run, and ephemeral collections may happen during it. Kokosa chapter 11, "Background Workstation".
+
+The mutator keeps writing while marking runs. The runtime tracks written pages with its own write watch and re-marks them in a short final pause. That is proposition one's "stores tracked" hypothesis.
+
+Background collections sweep. A blocking gen two collection, whether compacting, induced or under memory pressure, pauses for a time that grows with live data.
+
+G C flavours: Workstation, Server, DATAS.
+
+Three flavours, each with mechanism and typical fit.
 
 Workstation: one heap, and the collection runs on the thread that triggered it. It fits desktop apps, small services, and many processes per machine.
 
-Server: by default one heap and one collector thread per logical core, with allocations spread across heaps and larger gen0 budgets. It fits throughput services that own the machine. Server trades memory for throughput: more heaps, larger budgets, fewer collections.
+Server: one heap and one G C thread per logical core, by default, with allocations spread over the heaps. It fits throughput services that own the machine.
 
-DATAS, short for Dynamic Adaptation To Application Sizes: a Server collector that starts with few heaps and adapts the heap count and budgets to the live data size. It is the default with Server since dot net 9. It trades some throughput for a much smaller footprint, and fits services whose load varies, and containers.
+DATAS: Server G C that adapts the number of heaps to the application's size; the default for Server G C since dot net 9. It fits services whose load varies, and containers.
 
-In a container, the collector sizes itself from the container's cgroup memory limit. Set a heap hard limit explicitly, as bytes or as a percentage, if the process must share the memory. A conserve-memory setting trades CPU for less fragmentation. There is no universal winner: compare throughput and peak working set in the lab.
+Server G C trades memory for throughput: more heaps, larger gen zero budgets, fewer collections, parallel marking.
 
-Configuring it. In the project file, three properties: server garbage collection set to true, concurrent garbage collection set to true, and the adaptation mode, where zero turns DATAS off and one turns it on. In the runtime configuration JSON, under config properties: the system GC server option set to true, and the heap hard limit percent, for example 60. Through environment variables, without a rebuild: dotnet gc server set to one; dotnet GC heap hard limit set to hexadecimal 40000000, which is 1 gibibyte; and dotnet GC dynamic adaptation mode set to zero. Environment variables take hexadecimal values. Check the effective setting at run time with the is-server-GC property and the get-GC-memory-info method. The exact names are on the Microsoft Learn page, Runtime configuration options for garbage collection.
+Each flavour exists in a concurrent, background, variant and a non-concurrent variant: four combinations, Kokosa chapter 11.
 
-The full list of knobs from the rules file: server, concurrent, dynamic adaptation mode, heap hard limit, heap count, conserve memory, and retain VM. Each change is a lab variant, measured separately.
+There is no universal winner: compare throughput and peak working set in the lab.
 
-Checklist for part five. Say which collections block and which run in the background. Compare the three flavours on throughput, pause and working set. Say which you would try first in a two-core container, and why: DATAS or Workstation, then measure.
+DATAS: Dynamic Adaptation To Application Sizes.
 
-Part six. Allocation APIs, the mid-life crisis, latency controls, finalizers.
+It is built on the conserve-memory mode: enabling it sets GCConserveMemory to 5 unless you choose another value. Kokosa chapter 11, "Dynamic Adaptation Mode".
 
-Six point one. Allocation APIs that help the collector. Four patterns.
+Effect one: the gen zero budget also depends on the size of the other generations, so a small process keeps a small gen zero even if survival is high.
 
-First, a large buffer you will overwrite completely, such as a float array of 2 to the 20 elements, about a million: allocate it uninitialized, skipping the zeroing. This is only a hint; small arrays are still zeroed. Never read an element before writing it.
+Effect two: the number of Server G C heaps changes at run time, using metrics from the last three collections, such as time in G C and time waiting for the per-heap allocation lock.
 
-Second, a long-lived buffer handed to native code or input and output, say 64 kibibytes: allocate it on the pinned object heap.
+It is the default with Server G C since dot net 9. Switch it off for a comparison run with the runtime setting System dot G C dot DynamicAdaptationMode equal to zero, or the environment variable DOTNET GCDynamicAdaptationMode equal to zero. The slide's chart of heap count following load is schematic, not a measurement.
 
-Third, a short pin for one native call: a fixed statement is cheap if no collection runs meanwhile.
+Latency modes. Kokosa chapter 11.
 
-Fourth, temporary large arrays, such as 200,000 doubles: rent them from the array pool, work on a span of exactly 200,000 elements, and return them in a finally block, instead of allocating on the large object heap every time.
+Five modes of the G C latency mode setting.
 
-The trap: pinning a gen0 object with a long-lived pinned handle blocks compaction around it and fragments the young heap. Use the pinned object heap for long-lived pinned buffers.
+Batch: no background G C, the best throughput; the default when concurrent G C is off.
 
-Six point two. The mid-life crisis.
+Interactive: background G C enabled; the usual default.
 
-Picture an object-age axis with three marks: a gen0 collection early, a gen1 collection later, a gen2 collection far right. Three lifetimes are drawn. Request temporaries die before the first mark, in gen0: cheap. Lookup tables live forever: fine. Cached per-session data lives past gen0 and gen1 and dies before the gen2 mark: it dies in gen2.
+LowLatency: Workstation only; it avoids gen two collections except under low memory or explicit calls; meant for short phases.
 
-Objects that survive gen0 and gen1 and then die are paid for three times: copied twice, then collected by an expensive gen2 collection. Sources: time-based caches with sliding expiry, buffers held across long awaits, objects queued between pipeline stages, large rebuilt collections and batches.
+SustainedLowLatency: it avoids blocking full collections; ephemeral and background collections still run; it needs concurrent G C enabled at start-up.
 
-Three fixes. Make them die young: shorter lifetimes, smaller batches. Make them immortal: preallocate, pool, reuse. Or remove the objects: store them as value-type arrays the collector does not trace, as in class 07. The evidence in GCStats: high promotion from gen1 to gen2, and frequent gen2 collections.
+NoGCRegion: entered through G C dot TryStartNoGCRegion with a size; no collection happens while allocations stay within that size.
 
-Tracing cost scales with references, not bytes. A list of a million node objects is a million objects to mark. An array of node structs, where links are integer indices rather than references, is one object. Arrays of unmanaged structs, with no references inside, are skipped by the mark phase.
+All of them move cost in time; none removes it. Heap growth during a low-latency phase is paid later.
 
-Six point three. Latency controls, to be used sparingly.
+Observed with GcFacts: TryStartNoGCRegion of 16 megabytes itself ran one collection first; allocating 1 megabyte inside caused none; and the latency mode was Interactive before and after.
 
-First, set the latency mode to sustained low latency to avoid blocking gen2 collections during a latency-sensitive phase; background collection still runs.
+Configuring the G C.
 
-Second, ask for a no-GC region with a total size, for example 16 mebibytes on the slide or 64 mebibytes in the rules file: allocations up to that size must not trigger a collection. If the request succeeds, run the time-critical work in a try block, and in the finally block end the region — but only if the latency mode is still the no-GC-region mode, because an allocation beyond the budget ends it on its own.
+Three places. In the project file, inside a property group: Server garbage collection true, concurrent garbage collection true, and the garbage collection adaptation mode, 0 for off and 1 for on, which is DATAS.
 
-Third, set the large object heap compaction mode to compact once, so the next full blocking collection compacts that heap one time.
+In the runtime config JSON file, under config properties: System dot G C dot Server true, and System dot G C dot HeapHardLimitPercent 60.
 
-The pitfall: calling the collect method in production almost always makes things worse. It promotes live objects, wrecks the collector's self-tuning, and adds a full blocking collection. Fix the allocation pattern instead.
+In the environment, with no rebuild: DOTNET gcServer equal to 1; DOTNET GCHeapHardLimit equal to hex 4 followed by seven zeros, which is 1 gibibyte; and DOTNET GCDynamicAdaptationMode equal to 0.
 
-Six point four. Finalizers and disposal. Kokosa chapter 12.
+Environment variables take hexadecimal values. In a container, the G C sizes itself from the memory limit: the default hard limit is the maximum of 20 megabytes and 75 per cent of that limit, from Microsoft Learn and question 10 of list L09. Check at run time with GCSettings dot IsServerGC and G C dot GetGCMemoryInfo.
 
-An object with a finalizer is registered at allocation. When it becomes unreachable, the collector cannot free it: it moves it to the f-reachable queue, so the object and everything it references survives and gets promoted. A single finalizer thread runs the finalizers later, and only a subsequent collection frees the memory. So a finalizable object survives at least one extra collection and drags its whole graph along.
+The rules file shows a variant for DATAS: it turns DATAS off through a runtime host configuration option item named System dot G C dot DynamicAdaptationMode with value 0, instead of the adaptation-mode property the deck uses. Both set the same runtime setting.
 
-The rules. Wrap native handles in a safe handle; do not write finalizers yourself. Implement the disposable interface, and in dispose call suppress-finalize on this object, which takes it off the finalization path. Use using, or await using, for anything disposable on a hot path. The rules-file pattern: a sealed class that allocates 4,096 bytes of native memory; dispose frees it and suppresses finalization; the finalizer, only a safety net, also frees it; and the free routine sets the pointer to null, because freeing null is a no-op, so double frees are harmless.
+Checklist for part three. You should be able to prove that marking is safe and complete, and name the two hypotheses and how the runtime meets them. You should be able to write the cost model and say which terms garbage does not appear in. You should be able to derive the gen zero rate equations. You should be able to list the eight steps of a collection, and explain partially and fully interruptible code. You should be able to explain the old-to-young problem, card granularity, the three barrier conditions, and the barrier's fast path. You should be able to define plugs, gaps, bricks, pinned plugs and demotion, and apply the fragmentation table. You should be able to contrast sweep and compact. You should be able to trace a finalizable object through the queues. You should be able to compare the flavours, DATAS and the latency modes, and say where each setting is configured.
 
-Two more lifetime tools: keep-alive extends an object's liveness up to a program point, and weak references and the conditional weak table have a cost on every collection.
+Part four. Worked examples.
 
-The key idea: a forgotten dispose on a finalizable type turns a gen0 death into a promotion — a slow, silent mid-life crisis.
+Six worked examples, all from list L09. For each you hear the source, the data, the method, the steps, the answer and the interpretation.
 
-Checklist for part six. Name the four allocation APIs and their trap. Define the mid-life crisis and three fixes. Explain why struct arrays with index links are cheap to trace. State what a finalizer costs and how suppress-finalize removes it.
+Worked example 1. Question 4 of list L09: generational arithmetic.
 
-Part seven. Observing the collector, and the lab.
+Source: list L09, question 4, an original exercise whose numbers are checked by the list's check script.
 
-From inside the process. Before the workload, record the allocated bytes for the current thread and the collection counts for gen0 and gen2. Run the workload. Then get the GC memory info and print the differences in bytes allocated, gen0 collections, gen2 collections, heap size, and the pause time percentage. That percentage is the share of time the process was paused by the collector, over a window described in the API documentation. This is good for smoke tests and lab harnesses; BenchmarkDotNet's memory diagnoser reports bytes per operation and collections per thousand operations. For causes — which allocation, which collection reason, which generation promoted what — you need a trace.
+The data. A service allocates 300 megabytes per second. A gen zero collection runs each time 30 megabytes have been allocated since the previous one, and 2 per cent of those bytes survive and are promoted to gen one. A gen one collection runs each time 12 megabytes have been promoted into gen one since the previous gen one collection, and 25 per cent of gen one survives into gen two. A gen two collection runs each time 600 megabytes have been promoted into gen two.
 
-From outside, the tool chain has three steps. Dotnet-counters answers whether there is a problem. If yes, dotnet-trace collects with the gc-verbose profile, or gc-collect, into a nettrace file. PerfView opens it in the GCStats view. On the slide, the process is called CacheSim: monitor it with dotnet-counters on the System Runtime counter set, then collect a trace named gc dot nettrace.
+The questions. Part a: gen zero collections per second, the promotion rate into gen one, and the gen one period. Part b: the promotion rate into gen two, and the gen two period. Part c: a change keeps request objects alive across an await, and gen zero survival becomes 5 per cent; redo a and b. Part d: the megabytes per second copied by gen zero and gen one collections in each case, and which assumption broke.
 
-The counters give allocation rate, collection counts per generation, per cent of time in GC, and heap size: cheap and live. GCStats lists every collection with its generation, reason, pause, and promoted bytes, plus per-generation summaries. Report pause percentiles, not averages. Read it in this order: who allocates, from allocation stacks; then what survives, from promoted bytes; then which collections hurt — gen2, blocking, long pauses.
+The method: the rate equations of the corollary. Collections per second equal the allocation rate divided by the budget; promoted bytes per second equal the survival rate times the allocation rate.
 
-The lab is lab 09 under Labs: a cache-churn simulator. Capture dotnet-counters and a gc-verbose trace, and open GCStats. Change the layout, to struct storage, and the lifetimes, with pooling and smaller batches. Measure per cent of time in GC, gen2 count, promoted bytes, throughput and peak working set, with the same workload and duration for every run, and record the CPU model and core count. Targets: time in GC below 5 per cent, and the gen2 count reduced by at least 50 per cent against the baseline. Then compare Workstation, Server and DATAS on throughput and peak working set. Write your prediction for each flavour before you run it; the interesting result is where you were wrong.
+Part a. The allocation rate a is 300 megabytes per second, and the gen zero budget is 30 megabytes. 300 divided by 30 is 10 gen zero collections per second. 0.02 times 300 is 6 megabytes per second into gen one. 12 divided by 6 is 2 seconds per gen one collection.
 
-Checklist for part seven. Say which tool answers "is the collector a problem" and which answers "which allocation causes it". Name the GCStats columns. State the lab targets.
+Part b. Each gen one collection promotes 0.25 times 12, which is 3 megabytes, every 2 seconds. That is 1.5 megabytes per second into gen two. 600 divided by 1.5 is 400 seconds per gen two collection.
 
-Pitfalls. The error, then the correction.
+Part c, with survival of 5 per cent. Gen zero still runs 10 times per second, because that depends only on allocation. Into gen one: 15 megabytes per second, so the gen one period is 12 divided by 15, which is 0.8 seconds. Into gen two: 0.25 times 15, which is 3.75 megabytes per second, so the gen two period is 600 divided by 3.75, which is 160 seconds.
 
-The error is forcing a collection to clean up between phases. The correction: fix the allocation pattern; a forced collection promotes survivors and blocks.
+Part d. Copied by the compacting gen zero and gen one collections: 6 plus 1.5, which is 7.5 megabytes per second before; 15 plus 3.75, which is 18.75 megabytes per second after.
 
-The error is tuning flags before fixing allocation patterns. The correction: flags move cost around; the pattern is the cause, so fix it first.
+The answer, as a comparison of survival 2 per cent against survival 5 per cent. Gen zero collections per second: 10 and 10. Into gen one: 6 and 15 megabytes per second. Gen one period: 2 seconds and 0.8 seconds. Into gen two: 1.5 and 3.75 megabytes per second. Gen two period: 400 seconds and 160 seconds. Copied by gen zero and gen one: 7.5 and 18.75 megabytes per second.
 
-The error is reading a single collection count. The correction: compare rates and promoted bytes between a baseline and a change.
+The interpretation. A 3-point change in survival made full collections 2.5 times more frequent and copying 2.5 times larger, with the same allocation rate. The broken assumption is "most objects die young": objects kept across an await live just long enough to be promoted, which is the start of a mid-life crisis. The lesson for measurement: allocation rate alone does not predict G C cost; you need survival, or promoted bytes.
 
-The error is allocating short-lived arrays of 85,000 bytes or more per request. The correction: pool them, because only a full collection frees them.
+Worked example 2. Question 5 of list L09: the card table.
 
-The error is pinning many short-lived buffers in the small object heap with fixed or pinned handles for asynchronous input and output, which fragments gen0. The correction: the pinned object heap for long-lived pinned buffers.
+Source: list L09, question 5, original and checked by the list's script.
 
-The error is finalizers on types created per request, or finalizable types used without dispose on a hot path. The correction: safe handles, dispose, suppress-finalize.
+The data. A long-lived cache holds a gen two array of two to the 20 object references, which is 8 mebibytes of slots. The model: one card covers 256 bytes; the barrier marks the card of the written slot when the stored reference points into gen zero or gen one; each gen zero collection scans every slot under a marked card, then clears the cards.
 
-The error is Server mode in many small containers, one or two cores each, or many processes per host, without measuring footprint. The correction: DATAS exists for this; try it or Workstation.
+The questions. Part a: how many cards cover the array? Part b: 10,000 fresh objects are stored into 10,000 consecutive slots between two gen zero collections; how many dirty cards, and how many bytes scanned? Part c: the same into uniformly random slots, and then with 100,000 random stores. Part d: which stores run the barrier but mark nothing: storing null into a slot, storing another slot's gen two object into a slot, or storing a new entry into a slot?
 
-The error is judging collector health by heap size alone. The correction: the cost is in per cent of time in GC and in pause durations.
+The method: count cards, and for random stores use the occupancy formula. The expected number of distinct cards hit equals C times the quantity one minus, one minus one over C, to the power k, where C is the number of cards and k the number of stores.
 
-The error is large reference-rich caches in gen2. Every gen2 collection marks them, and every store into them hits the barrier and the card table. The correction: value-type storage, or fewer references.
+Part a. C equals two to the 20 times 8, divided by 256, which is 32,768 cards.
 
-The error is reading counters from a Debug build or under the debugger, where lifetimes are extended. The correction: Release, no debugger.
+Part b. 10,000 times 8 is 80,000 bytes, starting on a card boundary. The ceiling of 80,000 over 256 is 313 cards. The scan is 313 times 256 bytes, which is 78.25 kibibytes.
 
-Spoken formula sheet. Pause after each name, say it, then hear it.
+Part c. Each store hits a uniformly random card, so a given card stays clean with probability one minus one over C, to the power k. The expected number of dirty cards is 32,768 times the quantity one minus, one minus one over 32,768, to the power 10,000, which is approximately 8,618 cards, and that means about 2.10 mebibytes scanned: 27.5 times more than in part b. With 100,000 random stores, 95.3 per cent of the cards are dirty, and each gen zero collection scans almost all 8 mebibytes.
 
-One, the generations. Pause. A collection of generation k collects k and every younger generation; gen2 is full.
+Part d. Null, and a gen two object, are not in the ephemeral range, so the barrier runs but marks no card. Only the new entry, which is in gen zero, marks a card.
 
-Two, promotion. Pause. A survivor moves up one generation, and is copied if compacted.
+The interpretation. The card table turns "scan gen two" into "scan what was written recently", but where you write matters: scattered stores dirty 27.5 times more cards than clustered ones.
 
-Three, the large object threshold. Pause. 85,000 bytes or more, collected only with gen2, swept by default.
+With the real barrier's byte granularity, 8 cards or 2,048 bytes per byte, the clustered case touches the ceiling of 80,000 over 2048, which is 40 card bytes, about 80 kibibytes: the same order. Random stores are hurt even more.
 
-Four, collection work. Pause. Proportional to survivors and references traced, not to garbage.
+The gen two cache has become part of every gen zero collection's root set. Young collections get slower as the cache gets busier, not as it gets bigger.
 
-Five, pause and frequency. Pause. Pause time tracks survivors and live heap; frequency tracks allocation rate.
+The fixes, which are part e of the question. Keep the payload in value types: no references, no barrier, nothing to scan. Batch updates into a new segment and swap one reference. Or reuse entries so the stored objects are already old.
 
-Six, the barrier rule. Pause. On storing a reference into a heap object, if it points to a younger generation, mark the destination's card.
+The key idea: a reference-rich, mutation-heavy gen two structure costs on every young collection. Layout, from class 07, is a G C optimisation.
 
-Seven, the mid-life cost. Pause. Copied twice, then collected by gen2: paid three times.
+Worked example 3. Question 6 of list L09: temporary buffers in the large object heap.
 
-Eight, the lab targets. Pause. Time in GC below 5 per cent; gen2 count down at least 50 per cent.
+Source: list L09, question 6, original. An upload service allocates a temporary byte array of 256 times 1024 bytes per request, at 400 requests per second. A gen two collection is triggered whenever 200 megabytes have been allocated in the large object heap. The service holds a 1.5-gigabyte reference-rich cache in gen two.
 
-Implementation. The rules-file patterns as orders of operations.
+The steps.
 
-Routine one: a long-lived input-output buffer of 2 to the 20 bytes allocated on the pinned object heap, which never moves; and a scratch array of 2 to the 20 doubles allocated uninitialized. The trap: reading scratch before overwriting it.
+One. The large object heap allocation rate: 400 times 256 kilobytes, which is 100 megabytes per second. One gen two collection every 200 divided by 100, which is 2 seconds: 30 per minute.
 
-Routine two: a node struct holding an integer index to the next node and a float weight, and an array of a million such nodes. One object to trace instead of a million. The trap: putting a reference field back into the struct, which makes the collector scan the array again.
+Two. Each one is a full collection: it marks the 1.5-gigabyte cache although the trigger was dead buffers. Background G C moves the marking off your threads, but the CPU work and the short pauses remain, 30 times a minute.
 
-Routine three: the native buffer with dispose and a safety-net finalizer, described in six point four. The trap: forgetting suppress-finalize, which sends every instance through the finalization queue.
+Three. After hours, the large object heap is large with few live buffers. Because the large object heap is swept, not compacted, it has free-list holes, and a request that fits no hole extends the heap. That is external fragmentation, as in question 3 of list L09.
 
-Routine four: try to start a no-GC region of 64 mebibytes; if granted, run the trading burst in try, and in finally end the region only if still in no-GC-region mode. Then read the memory info and print the pause percentage, heap size and gen2 count.
+The fixes. Fix one: reuse buffers, with the shared byte ArrayPool or one buffer per connection; no large object heap allocation, and the gen two trigger disappears. Fix two: process in chunks below 85,000 bytes, for example four chunks of 64 kibibytes; these are gen zero objects that die young in cheap gen zero collections, which also removes the trigger. Fix three: stream into a pipe instead of materialising the body, which is class 13.
 
-Routine five: the project-file variants for server, concurrent, and adaptation mode zero. Each variant is a separate measured run.
+For long-lived buffers that must stay pinned for I O, allocate them once on the pinned object heap. If the large object heap is already fragmented, set the large object heap compaction mode to compact once, at a quiet moment.
 
-Reading route. Addresses only.
+The answer: 100 megabytes per second, 30 gen two collections per minute; expensive because of full marking; fragmented because sweep only; and fixes one and two remove the trigger. The benchmark in part five measures fix one on this machine.
 
-Kokosa, Nasarre and Gosse, Pro dot net Memory Management, second edition: chapter 7, Garbage Collection — Introduction, printed page 343; chapter 8, Mark Phase, page 399; chapter 9, Plan Phase, page 437; chapter 10, Sweep and Compact, page 465; chapter 11, GC Flavors and Settings, page 485; chapter 12, Object Lifetime, page 529; chapter 15, Programmatical APIs, page 699. Richter, CLR via C sharp, fourth edition, chapter 21, The Managed Heap and Garbage Collection. Watson, Writing High-Performance dot net Code, second edition, chapter 2, Memory Management. Albahari, C sharp 5.0 in a Nutshell, chapter 12, Disposal and Garbage Collection. Microsoft Learn: Fundamentals of garbage collection; Workstation and server GC; the GC runtime configuration page. Maoni Stephens, mem-doc, and the Book of the Runtime garbage collection document, both on GitHub. Bryant and O'Hallaron, CS APP third edition, section 9.10. Practice: lab 09.
+Worked example 4. Question 7 of list L09: what a finalizer costs.
 
-Self-test. Stop at each pause and answer aloud.
+The code, described. A sealed finalizable class that implements IDisposable. It has a static counter. Its Dispose method calls G C dot SuppressFinalize on itself. Its finalizer atomically increments the counter. A factory method, marked no-inlining, creates one instance, calls Dispose on it if asked to, and returns a long weak reference to it, a weak reference that tracks resurrection.
 
-Question one. Why does the cost of a gen0 collection depend on survivors rather than on the amount of garbage? Pause. Marking visits only reachable objects and compaction copies only survivors; dead objects are never touched.
+The experiment, in a release build: call the factory without dispose; run a full collection and wait for pending finalizers; then run a second full collection.
 
-Question two. What would break with no write barrier but gen0-only collections? Pause. Young objects referenced only from old objects would be missed and freed while still live.
+The questions. Part a: the counter and whether the weak reference is alive after each collection. Part b: the same when the factory disposes. Part c: per-request finalizable objects holding 50-object graphs; what extra work do they cause?
 
-Question three. Where does a 100,000-byte byte array go, and when can it be freed? Pause. The large object heap, because it is at least 85,000 bytes; only by a gen2 collection.
+The steps. One: at allocation, the object is registered in the finalization queue. Two: at the first collection it is unreachable, so it moves to the f-reachable queue, which is a root: it survives and is promoted. The finalizer thread runs, and the counter becomes 1. The long weak reference is still alive, because the memory has not been reclaimed. Three: at the second collection it is no longer registered and unreachable, so it is reclaimed, and the weak reference reports not alive. Four: with dispose, SuppressFinalize removed the registration, so the first collection frees it, and the counter stays 0.
 
-Question four. When does the collector sweep instead of compacting, and what does each cost? Pause. Plan estimates the gain from compaction; when fragmentation is low it sweeps, which is cheap but leaves holes. Compaction removes holes but copies plugs and updates references.
+Observed by GcFacts on this machine. Without dispose: after the first collection, the counter is 1 and the object is alive; after the second, it is dead. With dispose: after the first collection, the counter is 0 and the object is dead. And 10,000 undisposed objects, followed by a full collection and a wait, produced 10,000 finalizer calls.
 
-Question five. Describe a mid-life crisis in a web service and two fixes. Pause. Per-session data in a sliding-expiry cache that survives into gen2 and then expires. Shorten its life, or make it permanent by pooling, or store it as struct arrays.
+The interpretation for part c. Per object you pay the registration; one extra survival of the object and its 50-object graph, which are marked, promoted and copied; a call on the single finalizer thread; and a later collection to free it. Use SafeHandle plus IDisposable plus using.
 
-Question six. A service shows few gen0 collections but frequent gen2. Two causes, with the trace evidence? Pause. A mid-life crisis, seen in GCStats as high promoted bytes from gen1 into gen2; or many short-lived arrays of 85,000 bytes or more, seen as frequent gen2 collections while gen0 stays quiet, with allocation stacks pointing at the large arrays.
+Worked example 5. Question 8 of list L09: object graph against struct array.
 
-Question seven. Why can Server raise throughput and also peak memory? Pause. More heaps and larger gen0 budgets mean fewer collections, but more memory between them.
+Source: list L09, question 8, original and measured with GcFacts. The code is motivation two's: a linked list of a million class nodes against one array of a million struct nodes.
 
-Question eight. Compare Workstation, Server and Server with DATAS, and pick one for a two-core container. Pause. Workstation has the smallest footprint, Server the highest throughput and memory, DATAS adapts in between. For two cores, DATAS or Workstation, then measure.
+The questions. Part a: on 64-bit dot net, the bytes allocated by each, and a derivation of the size of one class node. Part b: the generation of the array right after allocation, and why. Part c: the objects the mark phase must visit for each, and what happens to the array's contents. Part d: which loop executes write barriers. Part e: predict the order of magnitude of the full-collection time ratio.
 
-Question nine. Why is a struct array with index links cheaper to collect than the object graph? Pause. One object instead of a million to mark, and no references to trace or barriers to run.
+The method: the object layout, header 8 plus method table 8 plus fields, rounded to 8, with arrays adding an 8-byte length; and proposition two.
 
-Question ten. What does a finalizer cost, and how does suppress-finalize remove it? Pause. At least one extra collection survived, with its whole graph promoted, plus finalizer-thread work. Suppress-finalize, called in dispose, removes the object from finalization.
+Part a. The class node is 8 plus 8, plus 8 for Next, plus 4 for Weight, plus 4 of padding: 32 bytes, so 32,000,000 bytes for the list. The struct node is 8 bytes, so the array is 24 plus 8 times a million: 8,000,024 bytes. Observed: 32,000,000 bytes, and exactly 8,000,024 bytes.
 
-Question eleven. When does pinned allocation beat fixed, and when is it wrong? Pause. For long-lived buffers handed to native code or input and output. For a short pin during one call, fixed is cheaper, and the pinned heap is wrong for short-lived buffers.
+Part b. 8 megabytes is at least 85,000 bytes, so the array is on the large object heap, reported as generation 2. Observed: 2.
 
-Question twelve. Which tool says whether there is a problem, and which says what causes it? Pause. Dotnet-counters, then dotnet-trace with GCStats.
+Part c. The list: a million objects, each reached through a reference, plus a million references to relocate if it is compacted. The array: one object. The struct node holds no references, so the G C never looks inside.
+
+Part d. Only the list loop. Setting Next to the current head stores a reference into a heap object, which is a call to the assign-ref helper per node. Writing a struct element copies 8 bytes of plain data.
+
+Part e. By proposition two, mark and relocate are per object and per reference, so expect far more than the four-times byte ratio.
+
+The answer. The slide charts the time of one full blocking compacting collection over seven runs of GcFacts, four in L09 and three for this deck, in release, Workstation, dot net 10.0.1, on the i7-9750H, timed with a stopwatch around a forced, blocking, compacting G C dot Collect of generation 2. With the list live, the seven runs were 199.25, 131.11, 141.08, 162.43, 122.70, 127.83 and 115.04 milliseconds. With the array live, they were 0.61, 0.73, 0.64, 0.84, 0.82, 0.84 and 0.66 milliseconds; on the chart those bars are too thin to see.
+
+The interpretation. A ratio above 130 times with four times the bytes: the G C pays per live object and per reference. The range of 115 to 199 milliseconds across runs means you report a spread, never one run. And the design rule: large, long-lived data that the G C must keep becomes arrays of reference-free structs with index links, as in class 07.
+
+Worked example 6. Question 9 of list L09: diagnosing motivation one.
+
+The counters, per minute: allocation 250 megabytes per second; gen zero, one and two counts of 480, 120 and 12; 9 megabytes promoted into gen two per gen one collection; a heap of 1.20 to 1.29 gigabytes; 18 per cent of time in G C.
+
+The steps.
+
+One. Megabytes per gen zero collection: 250 times 60, divided by 480, is 31.25 megabytes. Gen one over gen zero is 120 over 480, 25 per cent. Gen two over gen one is 12 over 120, 10 per cent. A gen two collection every 60 over 12, which is 5 seconds.
+
+Two. Into gen two: 120 times 9, over 60, is 18 megabytes per second. Between two gen two collections: 18 times 5, which is 90 megabytes.
+
+Three. The heap's saw-tooth amplitude: 1.29 minus 1.20 is 0.09 gigabytes, which is 90 megabytes. They match.
+
+The interpretation. Gen two grows by exactly what gen one promotes, and each gen two collection frees about the same amount: objects reach gen two and die there. This is a mid-life crisis: the session objects outlive gen zero and gen one because of the 90-second expiry. The heap size is not the problem; the 18 per cent is. Server G C would not fix the cause, and calling G C dot Collect between requests would make it worse, as the pitfalls explain.
+
+The mid-life crisis and its remedies.
+
+The slide sketches objects crossing gen zero, gen one and gen two before dying. Mid-life objects are paid three times: copied into gen one, copied into gen two, and freed by an expensive full collection. Kokosa chapter 10, rule 18, "Avoid Mid-Life Crisis".
+
+Remedy one: make them immortal, with preallocated value-type slots. The evidence that it worked: promoted bytes per gen one collection near zero, and the gen two count drops.
+
+Remedy two: make them die young; do not cache derived per-request objects. The evidence: gen one promotion falls.
+
+Remedy three: reuse entries on refresh instead of reallocating. The evidence: the allocation rate and the gen two count fall.
+
+Report per cent time in G C and gen two pause percentiles before and after each change.
+
+Checklist for part four. You should be able to run the rate equations through two generations and see how survival multiplies full collections. You should be able to count cards and apply the occupancy formula. You should be able to explain why large temporary buffers cause full collections and fragmentation, and name the fixes. You should be able to trace a finalizable object through two collections. You should be able to explain the 130-times gap. You should be able to diagnose a mid-life crisis from counters and name the three remedies with their evidence.
+
+Part five. Code and the empirical side.
+
+Allocation APIs that help the G C.
+
+Four patterns, in order.
+
+One. A large buffer you will overwrite completely: skip the zeroing with G C dot AllocateUninitializedArray, here of two to the 20 floats.
+
+Two. A long-lived buffer handed to native code or I O: allocate it on the pinned object heap with G C dot AllocateArray, here of 64 kibibytes of bytes, with pinned set to true.
+
+Three. A short pin for a native call: a fixed statement over the data array around the native checksum call. Fixed is cheap if no collection runs meanwhile.
+
+Four. Temporary large arrays: rent 200,000 doubles from the shared ArrayPool instead of allocating on the large object heap each time; work on the span of exactly 200,000; return in finally.
+
+Two traps. AllocateUninitializedArray is only a hint: small arrays are still zeroed, and you must never read an element before writing it. And Rent may return a larger array, so always slice to the length you asked for.
+
+What the JIT emits for new and fixed, on this machine.
+
+Real disassembly, dot net 10.0.1, tiered compilation off.
+
+For a method that returns a new class node: reserve stack space, load the method table address into the first argument register, call the new S fast allocation helper, and return. The helper bumps the pointer in the thread's allocation context; its slow path may trigger a collection.
+
+For a method that sums an array through a fixed pointer: at entry, store the array reference into a stack slot marked as a G C reference and as pinned; run the loop; then zero a register and store it into the same slot. While that slot is not null, the G C treats the array as pinned; clearing it ends the pin.
+
+So a fixed costs two stores, unless a collection happens inside the block, in which case it creates a pinned plug.
+
+Disposal: keep finalization off the common path.
+
+The pattern, from the rules file, is a sealed class that owns 4,096 bytes of native memory, allocated with NativeMemory dot Alloc when the object is created. Dispose frees the memory and then calls SuppressFinalize. The finalizer, a safety net only, also frees the memory. The private free routine releases the native pointer and sets it to null; the rules file notes that freeing null is a no-op. Using it inside a using block means Dispose runs, and there is no finalization cost.
+
+Dispose frees and unregisters; the finalizer only runs for forgotten objects. For operating system handles, prefer SafeHandle: it owns the finalizer, is reliable during shutdown, and protects against handle recycling. Kokosa chapter 12, "Safe Handles". Verify with GcFacts-style checks: count finalizer calls under load; the count should be zero.
+
+Latency controls, to be used sparingly.
+
+Three controls. First, set the latency mode to SustainedLowLatency to avoid blocking gen two collections during a latency-sensitive phase; background collection still runs.
+
+Second, ask for a no-G C window: call TryStartNoGCRegion with a total size of 16 mebibytes. If it succeeds, run the time-critical frame inside try, and in finally, end the region only if the latency mode is still NoGCRegion.
+
+Third, set the large object heap compaction mode to compact once at the next full blocking collection.
+
+Why the check in the finally: if the region's allocations exceed the total size, a collection can occur and the region ends, and EndNoGCRegion would then throw. That is question 11 of list L09. The rules file shows the same shape with a 64-mebibyte region around a trading burst.
+
+Observing the G C from inside the process.
+
+The routine: record the bytes allocated so far by this thread, and the gen zero and gen two collection counts. Run the workload. Then read G C dot GetGCMemoryInfo and print the bytes allocated since the start, the gen zero and gen two collections since the start, the heap size, and the pause time percentage.
+
+Three facts. Deterministic facts, such as sizes, generations and finalizer counts, can be asserted, as GcFacts does; timings can only be printed. GetAllocatedBytesForCurrentThread is exact for this thread, and that is how the 32,000,000 and 8,000,024 bytes were measured. And for causes, meaning which allocation, which G C reason, and what was promoted, you need a trace.
+
+Verifying G C facts: assertions, not impressions.
+
+The GcFacts program uses a check helper that prints ok or FAIL with a description, and exits with an error on failure. One sequence: a no-inlining factory allocates a byte array of 100,000 and returns a weak reference to it. Check that its generation is 2, because it is on the large object heap. Run a gen zero and a gen one collection; check that the unreachable array is still alive. Run a gen two collection; check that the array is now freed.
+
+Run with dotnet run in release configuration: all checks pass on this machine.
+
+No-inlining on the factory matters: otherwise the JIT may keep the object in a register of the caller, and the "unreachable" premise fails.
+
+One lesson from writing it: reading the collection count before TryStartNoGCRegion made a check fail, because that call runs a collection itself.
+
+Measuring the G C from outside: the tool chain.
+
+Three tools in order: dotnet-counters answers "is there a problem?"; dotnet-trace with the gc-verbose profile records the events; PerfView's GCStats view reads them.
+
+The commands, described: install dotnet-counters and dotnet-trace as global tools; monitor the process named Lab09 dot Churn with the System dot Runtime counters; and collect a trace of the same process with the gc-verbose profile into a file.
+
+Counters are cheap, live and aggregated. Traces record every collection event with its payload, offline. The gc-verbose profile adds allocation-tick events, which are sampled allocation stacks; the gc-collect profile records only collection events, with lower overhead.
+
+Read in order: who allocates, then what survives, then which collections hurt.
+
+Reading dotnet-counters, the System dot Runtime set.
+
+Six counters and what each tells you.
+
+Allocation rate: the driver of G C frequency; gen zero collections are roughly the rate divided by the gen zero budget.
+
+Gen zero, gen one and gen two counts: the ratios gen one over gen zero and gen two over gen one show how far objects get.
+
+Per cent time in G C: the share of time in G C since the last collection; this is the cost signal.
+
+G C heap size, generation sizes and large object heap size: memory, and the saw-tooth of promotion against collection.
+
+G C fragmentation: free space inside the heap, from sweeping and pinning.
+
+Committed bytes: what the operating system sees, the working-set pressure.
+
+Watch rates and ratios over a steady window, not single values. Exact counter names vary by dot net version; list them with dotnet-counters list. Counters cannot tell you why; they are the trigger for taking a trace.
+
+Reading a G C trace: PerfView GCStats.
+
+The per-collection table has one row per collection. The columns used in this course are five.
+
+The G C index and Gen column, with values such as 0 N, 1 N, 2 B and 2 N: the generation and the type, where N is non-concurrent and B is background.
+
+The trigger reason: AllocSmall, AllocLarge, Induced, LowMemory and so on.
+
+Pause milliseconds: the blocking time your threads saw.
+
+Promoted megabytes and gen zero and gen one survival percentages: what survives, which is the cost driver.
+
+Generation sizes after, and fragmentation: the heap's shape after the collection.
+
+There are also summary tables per generation: the count, the mean and maximum pause, the total pause, and the per cent time paused. Induced rows mean someone calls G C dot Collect. Gen two rows with reason AllocLarge mean large object heap churn, as in worked example 3. Kokosa chapter 7, scenarios 7-1 to 7-5, walks through these views on real applications.
+
+BenchmarkDotNet for allocation and G C cost.
+
+The benchmark class has the memory diagnoser and three methods. The baseline allocates a byte array of 64 kibibytes, writes its first byte and returns its length: 65,560 bytes, on the small object heap. The second allocates a byte array of 100,000, writes the first byte and returns the length: 100,024 bytes, on the large object heap. The third rents 100,000 bytes from the shared pool, writes the first byte, reads the length, returns the array, and returns the length.
+
+The memory diagnoser adds Allocated, in bytes per operation, and Gen0, Gen1 and Gen2, as collections per 1,000 operations. Each method returns a value derived from the buffer so the JIT cannot delete the work. BenchmarkDotNet runs a separate process, with pilot, warm-up and measured iterations, and reports the Mean, the Error, which is the half-width of the 99.9 per cent confidence interval, and the StdDev.
+
+The result on this machine: BenchmarkDotNet 0.15.8, dot net 10.0.1, Intel Core i7-9750H with 6 cores and 12 threads, Windows 11; warm-up count 3 and iteration count 15.
+
+The baseline, the 64-kibibyte small-heap buffer: mean 5,578 nanoseconds, error 625 nanoseconds, ratio 1.01, 10.41 gen zero collections per 1,000 operations, no gen one or gen two, and 65,560 bytes allocated.
+
+The 100,000-byte large-heap buffer: mean 26,286 nanoseconds, error 885 nanoseconds, ratio 4.77, and 31.22 collections per 1,000 operations in each of gen zero, gen one and gen two, with 100,034 bytes allocated. BenchmarkDotNet flagged this one as possibly multimodal.
+
+The pooled rent: mean 39 nanoseconds, error 7 nanoseconds, ratio 0.007, no collections, nothing allocated.
+
+The interpretation. Every large object heap allocation pushes toward a gen two collection: 31 full collections per 1,000 allocations, and because gen zero, gen one and gen two are equal, each collection was a full one. The 64-kibibyte small heap buffer only triggers gen zero collections. The pooled buffer allocates nothing and costs nanoseconds: worked example 3's fix one, measured on the i7-9750H under dot net 10. The time per operation includes zeroing the new array, and the collection cost is amortised over operations; in a real service it lands as pauses on other requests.
+
+Statistics: how to compare two G C configurations.
+
+Same workload, same duration, same machine: a fixed operation count, not "run for a while". Record the CPU model, core count, RAM, dot net version and G C flavour.
+
+Repeat: at least 5 runs per configuration; report the median and the range. The seven GcFacts runs span 115 to 199 milliseconds.
+
+Pauses are a distribution: report the 50th, 95th and 99th percentiles and the maximum pause from GCStats, not the mean, because a few gen two pauses dominate tail latency.
+
+Throughput and memory together: operations per second and peak working set. Server G C often wins one and loses the other.
+
+Differences need intervals: if two configurations' confidence intervals, BenchmarkDotNet's Error, overlap, you have not shown a difference.
+
+One change at a time, which is lab task 3; otherwise you cannot attribute the gain.
+
+Threats to validity in G C measurements.
+
+A debug build or an attached debugger: lifetimes extend to the end of scope, and everything survives longer.
+
+Tiered compilation: early tier zero code has no eager root collection and different G C info; warm up, or compare at steady state.
+
+Induced collections in the code under test, because libraries call G C dot Collect too: look for Induced in the trace.
+
+Measurement overhead: gc-verbose allocation sampling and PerfView collection perturb timing; take timings from a run with lighter tracing.
+
+Machine noise: a laptop CPU like the i7-9750H changes clock with temperature and power, and other processes allocate too. Plug in, close apps, repeat.
+
+Heap state: the first collections after start-up differ, with budgets at their minimum; exclude a warm-up window.
+
+Server G C on a shared box: one heap per core of the host, unless the container limits the CPUs.
+
+Checklist for part five. You should be able to pick between uninitialised arrays, the pinned heap, fixed and the pool. You should be able to say what new and fixed compile to. You should be able to describe the dispose pattern and why SafeHandle is preferred. You should be able to use the latency controls safely. You should be able to measure from inside with exact counters and assertions, and from outside with counters, traces and GCStats. You should be able to quote the three benchmark results with their machine and explain the equal gen columns. You should be able to list the statistics rules and the threats.
+
+Pitfalls and misconceptions.
+
+Each pitfall is said as the error and then the correction.
+
+Pitfall one: G C dot Collect to clean up. The error is calling it. It runs a blocking full collection now: it marks the whole heap, compacts, and pauses every thread. It promotes everything currently live in gen zero and gen one, including temporaries that would have died in the next cheap gen zero collection. It resets the G C's self-tuning, because budgets are computed from a collection you forced at an arbitrary moment. It shows up as Induced in GCStats, and Kokosa scenario 7-3 finds a tool calling it. The legitimate uses are tests and benchmarks that need a known heap state, as GcFacts does, and after a one-time huge release at a quiet moment. The correction: if memory must be returned, fix the lifetime, by pooling, chunking or streaming, or set a hard limit; do not schedule full collections.
+
+Pitfall two: large temporaries and long pins.
+
+The error is temporaries of 85,000 bytes or more per request: they are born in gen-two-class memory, freed only by full collections, and fragment the large object heap. The correction is to pool them or chunk below the threshold.
+
+The error is a pinned GCHandle held for a long time on gen zero objects: pinned plugs in the young heap, demotion, and fragmentation on every collection. The correction is the pinned object heap for long-lived I O buffers.
+
+The error is a fixed statement inside a hot loop instead of once around it: extra work, and many pinned plugs if collections happen. The correction is to pin once around the loop; class 10 reuses this rule.
+
+The error is a large reference-rich cache in gen two: it is marked at every gen two collection, and every store into it hits the barrier and dirties cards. The correction is reference-free value-type storage, batching, or reuse, as worked example 2 showed.
+
+Pitfall three: finalizers and flavours.
+
+The error is finalizers on per-request types: each object survives one extra collection with its graph, and one thread must keep up with all of them. The correction is IDisposable with SuppressFinalize, or SafeHandle.
+
+The error is Server G C in a container of 1 or 2 CPUs, or with many processes per host: one heap per visible core and large budgets cause a memory blow-up. The correction is to try DATAS or Workstation, and measure.
+
+The error is ignoring the container limit: the default hard limit is 75 per cent of the container's memory, and any other native memory in the process must fit in the remaining 25 per cent. The correction is to set the limit deliberately and account for native memory.
+
+The error is changing several knobs at once: flavour, concurrency and DATAS interact. The correction is one variant per run.
+
+The rules file adds one more: reading G C counters from a debug build or under the debugger, where lifetimes are extended. The correction is release builds without a debugger.
+
+Six misconceptions, each with its correction.
+
+One: "G C cost is proportional to garbage." No: it is proportional to survivors, references and roots, by proposition two. Garbage is never visited.
+
+Two: "A big heap means a G C problem." Heap size is memory; cost is the per cent time in G C and the pause distribution. Motivation one's heap barely moves.
+
+Three: "Setting fields or locals to null frees memory." For locals, it has no effect in release, because of eager root collection. For fields of long-lived objects, yes, it can make a graph unreachable, but that is lifetime design, not a G C trick.
+
+Four: "Server G C is faster." It has more throughput per G C thread and uses more memory; with DATAS it adapts. Measure both axes.
+
+Five: "Structs are always free for the G C." A struct that contains references, in an array, is still scanned, and storing into it runs the barrier.
+
+Six: "The large object heap is never collected." It is collected by every gen two collection; it is just not compacted by default.
+
+In-class exercises.
+
+Five exercises. Each question is read, then a pause cue. Stop the playback, answer, then listen.
+
+Exercise 1: which heap? On 64-bit dot net, arrays cost 24 plus n times s bytes. Where is each allocated? Part a: a new integer array of 20,000. Part b: a new double array of 11,000. Part c: a new byte array of 64 times 1024. Part d: G C dot AllocateArray of 4096 bytes with pinned true. Part e: a new struct node array of one million, with an 8-byte struct.
+
+Pause here and answer before going on.
+
+The answers. Part a: 80,024 bytes, below 85,000, so the small object heap's gen zero. Part b: 88,024 bytes, so the large object heap. Part c: 65,560 bytes, so the small object heap's gen zero. Part d: the pinned object heap, and GetGeneration reports 2. Part e: 8,000,024 bytes, so the large object heap; observed generation 2.
+
+Exercise 2: which statements run a write barrier? The setting: a struct called Pair with an object Key and an integer Value; a holder object h, an object o, an object array, a Pair array, an integer array, and an object local. Seven statements. a: store o into the holder's reference field. b: store 5 into the holder's integer field. c: assign o to the local. d: store o into element 3 of the object array. e: store o into the Key of element 3 of the Pair array. f: store 7 into element 3 of the integer array. g: store null into the holder's reference field.
+
+Pause here and answer before going on.
+
+The answers. A barrier runs for a, as seen in the assign-ref call; for d, because the array address store helper includes it; for e, because it is a reference field inside an array element on the heap; and for g, which runs it but marks no card, since null is outside the ephemeral range; the JIT may also skip the call for a constant null. No barrier for b, c and f.
+
+Exercise 3: card table size and scan. A Workstation process has a 2-gigabyte gen two. Using Kokosa's figures, 256 bytes per card and 2,048 bytes per card-table byte: part a, how many cards cover gen two, and how many bytes is the card table? Part b, between two gen zero collections the program writes fresh objects into 10,000 consecutive 8-byte slots, starting on a 2,048-byte boundary; how many card-table bytes does the barrier set? Part c, why do card bundles exist?
+
+Pause here and answer before going on.
+
+The answers. Part a: two to the 31 divided by 256 is 8,388,608 cards; two to the 31 divided by 2048 is two to the 20 bytes, 1 mebibyte of card table. Part b: the ceiling of 80,000 over 2048 is 40 bytes, about 80 kibibytes of heap to scan. Part c: scanning 1 mebibyte of mostly clean card table at every gen zero collection would cost more than the collection itself; bundles let the G C skip clean ranges.
+
+Exercise 4: rates and container limits. Part a: a service allocates 600 megabytes per second with a 6-megabyte gen zero budget. How many gen zero collections per second? If 1 per cent survives, how many megabytes per second are promoted into gen one? Part b: the same service moves to a container with a 1-gibibyte memory limit and no G C settings. What heap hard limit does the G C derive? Part c: which counter would you watch to see whether b hurts?
+
+Pause here and answer before going on.
+
+The answers. Part a: 600 over 6 is 100 gen zero collections per second; 0.01 times 600 is 6 megabytes per second into gen one. Part b: the maximum of 20 megabytes and 0.75 times 1024 mebibytes, which is 768 mebibytes. Part c: per cent time in G C and the gen two count rising as the heap approaches the limit, because the G C collects harder near the limit, plus committed bytes.
+
+Exercise 5: the finalization timeline. A finalizable object F that references a 1-megabyte byte array becomes unreachable in gen zero. Nobody calls Dispose. Part a: which generation is the byte array in after the next gen zero collection? Part b: at least how many collections until the 1 megabyte is reclaimed, and which thread runs the finalizer? Part c: what changes with a using statement around F?
+
+Pause here and answer before going on.
+
+The answers. Part a: the 1-megabyte array is at least 85,000 bytes, so it was on the large object heap, gen two, from birth. F itself is promoted to gen one, because the f-reachable queue keeps it, and the array, alive. Part b: at least two collections: the one that queues F, and then, after the finalizer thread has run F's finalizer, a collection that condemns F's generation; and the array goes only at a gen two collection. Part c: Dispose plus SuppressFinalize means F dies in gen zero at the first collection; the array still waits for a gen two collection, so pool it.
+
+Spoken formula sheet.
+
+Pause after each formula's name, say it yourself, then listen.
+
+Formula one, the live set. The smallest L containing the roots, and closed under edges: if o is in L and o points to p, p is in L. Garbage is H minus L.
+
+Formula two, the cost of a collection. T is approximately c s times the thread count, plus c m times live objects plus references plus roots, plus c p times live objects, plus either c w times the gaps for a sweep, or c c times surviving bytes plus c r times references to moved objects for a compaction.
+
+Formula three, gen zero frequency. Gen zero collections per second equal the allocation rate divided by the gen zero budget.
+
+Formula four, promotion rate. Bytes promoted into gen one per second equal the gen zero survival fraction times the allocation rate.
+
+Formula five, the gen zero cost. Order of s 0 times B 0, plus the roots, independent of gen two.
+
+Formula six, card counts. Cards equal the bytes covered divided by 256; card-table bytes equal the bytes covered divided by 2,048.
+
+Formula seven, the occupancy formula. The expected number of distinct cards hit by k uniform random stores over C cards is C times, one minus, one minus one over C to the power k.
+
+Formula eight, object sizes. A class instance is 16 bytes plus fields, rounded up to 8, minimum 24; an array is 24 plus n times the element size.
+
+Formula nine, the large object heap threshold: 85,000 bytes.
+
+Formula ten, the fragmentation rule. A generation is too fragmented when its free space exceeds both limits: 40,000 bytes and 50 per cent for gen zero; 80,000 bytes and 50 per cent for gen one; 200,000 bytes and 25 per cent for gen two.
+
+Formula eleven, the container hard limit. The default is the maximum of 20 megabytes and 75 per cent of the container's memory limit.
+
+Implementation routines.
+
+Routine one, the reference-free layout. Replace a graph of class nodes with an array of structs whose links are integer indices. The mark phase then sees one object instead of N, no barrier runs on stores, and nothing is relocated per element. The trap: a struct that still contains a reference field, which brings back the scanning and the barrier.
+
+Routine two, pinned and uninitialised buffers. Allocate long-lived I O buffers once, on the pinned object heap; allocate large scratch arrays uninitialised, and write every element before reading. The trap: reading an uninitialised element, or using the pinned heap for short-lived buffers, which are swept and never compacted.
+
+Routine three, the dispose pattern. Acquire the native resource in the constructor; Dispose releases it and calls SuppressFinalize; the finalizer only releases; the release routine nulls the pointer so a second release is harmless. Prefer SafeHandle for operating system handles. The trap: per-request objects that are never disposed.
+
+Routine four, the no-G C region. Try to start the region with a size large enough for the critical frame; if it started, run the frame in try; in finally, end the region only if the latency mode still says NoGCRegion. The trap: exceeding the size, which ends the region silently and makes an unconditional end throw.
+
+Routine five, in-process observation. Record allocated bytes for the current thread and the collection counts, run, and read them again together with the G C memory info. Assert deterministic facts; print timings. The trap: reading counts before a call that itself runs a collection, such as TryStartNoGCRegion.
+
+Routine six, the diagnosis workflow. Monitor counters over a steady window; if per cent time in G C or the gen two count is high, take a gc-verbose trace; read GCStats in the order who allocates, what survives, which collections hurt; change one thing; repeat at least five runs; report percentiles. The trap: tuning flags before fixing lifetimes and layout.
+
+Routine seven, configuration. Put each flavour or limit change in the project file, the runtime config file, or an environment variable, one variant per run, and check at run time with GCSettings dot IsServerGC and the G C memory info. The trap: environment variables are hexadecimal.
+
+The lab brief.
+
+The folder is Labs, lab-09-gc-internals, with the code in Labs, Lab09 dot Churn.
+
+The task: a cache-churn simulator, a string-keyed dictionary of class entries with payloads of 1 to 64 kilobytes, some above the large object heap threshold, expiring after a fixed number of operations. Capture dotnet-counters monitor and dotnet-trace collect with the gc-verbose profile, and open GCStats in PerfView. Fix one change at a time: ArrayPool payloads; long keys instead of strings; struct entries in an array-backed table; and large object heap payloads taken out of the churn.
+
+Measure per cent time in G C, the gen two count, promoted bytes, throughput and peak working set. Then compare Workstation, Server, and Server without DATAS. Then run with a heap hard limit of hex 2 followed by seven zeros, which is 512 mebibytes.
+
+The target: per cent time in G C below 5 per cent; the gen two count down 50 per cent against the baseline; and the flavour table filled in. Write your prediction for each change before you run it, using today's rate equations.
+
+The reading route.
+
+Addresses only.
+
+Kokosa and co-authors, Pro dot NET Memory Management, second edition: chapter 5, Memory Partitioning, covering remembered sets, card tables and regions, from printed page 207, with the card tables on pages 222 to 233. Chapter 7, Garbage Collection, Introduction, from page 343. Chapters 8 to 10, Mark Phase, Plan Phase, and Sweep and Compact, from pages 399, 437 and 465. Chapter 11, GC Flavors and Settings, from page 485, and chapter 12, Object Lifetime, from page 529. Chapter 15, Programmatical APIs, from page 699.
+
+Richter, CLR via C sharp, fourth edition, chapter 21, The Managed Heap and Garbage Collection.
+
+Watson, Writing High-Performance dot NET Code, second edition, chapter 2, Memory Management.
+
+Albahari, C sharp 5.0 in a Nutshell, chapter 12, Disposal and Garbage Collection.
+
+Microsoft Learn: Fundamentals of garbage collection; Workstation and server garbage collection; and the garbage collector runtime configuration page.
+
+Maoni Stephens' mem-doc, and the Book of the Runtime's garbage collection document, both on GitHub.
+
+The exercises are list L09, questions 1 to 11; questions 4 to 9 were the worked examples above.
+
+Self-test.
+
+Eight questions. After each, pause, answer aloud, then continue.
+
+Question one. List the G C roots and explain how the JIT tells the G C which stack slots hold live references.
+
+Pause.
+
+Question two. Why does an ephemeral collection need the card table, and what does the write barrier do when an old object's field is set to a young object?
+
+Pause.
+
+Question three. A service shows few gen zero collections but frequent gen two collections. Name two causes and the trace evidence for each.
+
+Pause.
+
+Question four. When is sweeping preferred over compacting, and what does the plan phase compute to decide?
+
+Pause.
+
+Question five. Compare Workstation, Server, and Server with DATAS on throughput, pause and working set, and pick one for a 2-core container.
+
+Pause.
+
+Question six. Why is a struct array with index links cheaper for the G C than the equivalent object graph?
+
+Pause.
+
+Question seven. What does a finalizer cost, in collections survived and in work, and how does G C dot SuppressFinalize remove it?
+
+Pause.
+
+Question eight. When does G C dot AllocateArray with pinned true beat fixed, and when is it the wrong tool?
+
+Pause.
 
 Glossary.
 
-Root: a starting reference for marking — stack slots, registers, statics, handles, the finalization queue. Generational hypothesis: most objects die young. Ephemeral generations: gen0 and gen1. Promotion: moving a survivor up a generation. Large object heap: objects of 85,000 bytes or more, collected with gen2. Pinned object heap: arrays that never move, since dot net 5. Region: the unit in which the heap is organized since dot net 7. Plug: a run of adjacent live objects. Gap: dead space between plugs. Sweep: turning gaps into free-list space. Compact: sliding plugs together and fixing references. Card table: a bitmap of heap areas that may hold old-to-young references. Write barrier: the helper run on reference stores that marks cards. Background collection: gen2 marking concurrent with user code. DATAS: the Server mode that adapts heap count to the application's size. Mid-life crisis: objects that die just after reaching gen2. F-reachable queue: where unreachable finalizable objects wait for their finalizer. GCStats: PerfView's per-collection view.
+Root: a reference held outside the heap that the G C must treat as live.
+
+G C info: the JIT's description of which stack slots and registers hold live references at each safe point.
+
+Eager root collection: in optimised code, a local stops being a root after its last use.
+
+Reachable: connected to a root by a path of references; the live set.
+
+Condemned generation: the oldest generation a collection collects, together with all younger ones.
+
+Promotion: moving a survivor one generation older.
+
+Ephemeral generations: gen zero and gen one.
+
+Allocation budget: the bytes that may be allocated into, or promoted into, a generation before it is collected.
+
+Large object heap: for objects of 85,000 bytes or more; collected with gen two; swept by default.
+
+Pinned object heap: for arrays allocated as pinned; never moved; swept.
+
+Region: a fixed-size unit of heap that belongs to one generation, since dot net 7.
+
+Safe point: an instruction where the G C can inspect a thread.
+
+Fully interruptible: code in which every instruction is a safe point, chosen for loops without calls.
+
+Card table: a bit per 256 bytes of heap marking where old objects were recently written.
+
+Card bundle: a bit per group of card words, to skip clean card table quickly.
+
+Write barrier: the helper that every reference store into the heap calls, which sets a card when the stored reference is ephemeral.
+
+Plug: a run of adjacent live objects. Gap: the run of dead objects before it.
+
+Brick table: one 16-bit entry per 4,096 bytes, locating the plug tree for relocation.
+
+Pinned plug: a plug that cannot move, around which compaction flows.
+
+Demotion: leaving space before a pinned plug in a younger generation to reuse it.
+
+Sweep: turning gaps into free-list items, moving nothing.
+
+Compact: relocating references, then sliding plugs down.
+
+F-reachable queue: the root that keeps finalizable objects alive until their finalizer has run.
+
+Background G C: gen two marking concurrent with the application.
+
+Server G C: one heap and G C thread per logical core.
+
+DATAS: Server G C that adapts heap count and budgets to the application size.
+
+Mid-life crisis: objects that live just long enough to reach gen two and then die.
+
+GCStats: PerfView's per-collection view of pauses, reasons and promoted bytes.
 
 The whole topic in five lines.
 
-One. The dot net collector traces from roots, then plans, then sweeps or compacts; its work follows survivors.
+One. Live means reachable from precise roots; the G C traces, plans, then sweeps or compacts, relocating every reference.
 
-Two. Generations make young collections cheap; the card table and write barrier make them correct.
+Two. Cost follows survivors, references and roots, and frequency follows allocation rate over budget; a million-node list costs 115 to 199 milliseconds per full collection where the equivalent struct array costs under 1, measured on the i7-9750H under dot net 10.
 
-Three. The large object heap is for big objects, the pinned heap for pinned ones, and regions since dot net 7.
+Three. Generations make young collections cheap, and the card table with the write barrier makes them correct.
 
-Four. Workstation, Server and DATAS trade memory for throughput; containers need explicit limits.
+Four. The large object heap takes objects of 85,000 bytes or more and is freed only by full collections, the pinned heap takes pinned arrays, finalizers cost an extra survival, and Workstation, Server and DATAS trade memory for throughput.
 
-Five. Fix lifetimes and layout first — die young or live forever — then tune flags, and prove both with counters, traces and GCStats.
+Five. Diagnose with counters, then traces, then GCStats; fix lifetimes and layout first, die young or live forever with reference-free arrays, then tune flags, and prove each change with repeated runs.
+
+Next class: class 10, SIMD, hardware intrinsics and unsafe code. Data-level parallelism, one instruction for 8 or 32 lanes; Vector256 of T, masks and horizontal reductions; when wider vectors cannot help, through the roofline and arithmetic intensity; and unsafe code, MemoryMarshal, Unsafe and pointers, with today's pinning rules for fixed. To prepare, do list L10 questions 6 to 8, and check what your CPU supports, with Avx2 dot IsSupported and Vector512 dot IsHardwareAccelerated.

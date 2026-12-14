@@ -1,0 +1,197 @@
+Class 07, Data-Oriented Layout and Value Types. Part 2 of 5: what dot NET actually does, and the traffic model.
+
+Part five. What dot NET actually does.
+
+This part covers eight frames: what the runtime does with a class, measured; what it does with a struct, measured; the StructLayout attribute and its friends; object and array sizes, one formula checked against measurement; the machine code for a ParticleS array with ref iteration; the machine code for a ParticleC array; and reading the two listings side by side.
+
+What the runtime does with a class, measured.
+
+The class is a sealed class called Mixed, with five fields declared in this order: a byte a, a long b, a byte c, an int d, and an object reference r, which may be null. The offsets were read from the method-table pointer with Unsafe dot ByteOffset, on dot NET 10 on x64, on the course machine, with a probe kept in the scratch folder of this deck.
+
+The frame draws the object on a ruler marked minus 8, 0, 8, 16, 24 and 32. Walk it field by field.
+
+From minus 8 to 0: the header, 8 bytes.
+
+From 0 to 8: the method-table pointer, 8 bytes.
+
+From 8 to 16: the reference r, 8 bytes.
+
+From 16 to 24: the long b, 8 bytes.
+
+From 24 to 28: the int d, 4 bytes.
+
+At 28: the byte a, 1 byte.
+
+At 29: the byte c, 1 byte.
+
+From 30 to 32: 2 bytes of padding.
+
+So the declared order is a, b, c, d, r, and the stored order is r, b, d, a, c: the reference first, then by decreasing size.
+
+The fields end at 30, counted from the method-table pointer. The object size is 8 times the ceiling of 8 plus 30, over 8, which is 40 bytes including the header. Measured: 40 bytes per new Mixed.
+
+You cannot fix the field order in a class, and you do not need to: the runtime already applies Proposition one.
+
+What the runtime does with a struct, measured.
+
+The frame has a table of four structs, each with its size and its offsets, measured with Unsafe dot SizeOf and Unsafe dot ByteOffset on dot NET 10.0.1, x64, on the course machine.
+
+First, a plain struct with a byte, a long and a byte, in that order: size 24, offsets 0, 8 and 16. The declared order is kept.
+
+Second, the same three fields with the Auto layout attribute: size 16. The byte a is at 8, the long b at 0, the byte c at 9. The runtime sorted it.
+
+Third, a struct with a byte a, an object reference o, and a byte c, with no attribute at all: size 16. The byte a is at 8, the reference o at 0, the byte c at 9. The runtime sorted this one too, although nobody asked.
+
+Fourth, a struct with Pack equal to 1, holding a byte and a uint: size 5, offsets 0 and 1. The uint sits at an odd address.
+
+Three rules come out of the table. Plain structs default to LayoutKind dot Sequential, and the declaration order is kept. A struct that contains a reference is laid out automatically anyway: the Sequential promise concerns the unmanaged, marshaled layout, not the managed one. Auto lets the runtime sort, and Pack lowers the alignment.
+
+The pitfall of the frame. Do not reason about a managed struct's layout from its source. Measure it with Unsafe dot SizeOf and Unsafe dot ByteOffset, or with the ObjectLayoutInspector tool.
+
+The StructLayout attribute and its friends.
+
+The frame declares four structs. Describe each.
+
+The first carries StructLayout with LayoutKind dot Auto, which lets the runtime reorder the fields. It holds a byte A, a long B and a byte C, and it is 16 bytes.
+
+The second carries StructLayout with LayoutKind dot Sequential and Pack equal to 1. Same three fields. It is 10 bytes, and B is misaligned: it starts at offset 1.
+
+The third carries StructLayout with LayoutKind dot Explicit, and it is a union: a double D and an unsigned long U both placed at field offset 0, so the same 8 bytes can be seen two ways, as a floating-point number or as its raw bits.
+
+The fourth carries StructLayout with LayoutKind dot Explicit and Size equal to 128, and holds one long called Value at field offset 64. That is padding on purpose, which part nine explains.
+
+Three remarks. Pack and Explicit exist mainly for interop and binary formats; Size exists for padding. Overlapping a reference with another field in Explicit layout is rejected when the type is loaded. And Pack equal to 1 used to save memory trades bytes for misaligned loads: an access that crosses a cache line is slower.
+
+Object and array sizes: one formula, checked.
+
+The frame has a table of eight allocations, each with the formula, the predicted size and the size measured on dot NET 10 on the course machine. Walk the rows.
+
+A new object, with no fields: the maximum of 24 and 16. Predicted 24, measured 24.
+
+A ParticleC, with four floats: 16 plus 16. Predicted 32, measured 32.
+
+A class with eight float or int fields: 16 plus 32. Predicted 48, measured 48.
+
+Mixed, from two frames ago: 8 times the ceiling of 38 over 8. Predicted 40, measured 40.
+
+A boxed int, or a boxed long: the maximum of 24 and 16 plus 8. Predicted 24, measured 24 for the int and 24 for the long.
+
+A boxed Vec3, a struct of three doubles: 16 plus 24. Predicted 40, measured 40.
+
+A ParticleS array of 1,000 elements: 24 plus 16,000. Predicted 16,024, measured 16,024.
+
+A ParticleC array of 1,000 elements: 24 plus 8,000. Predicted 8,024, measured 8,024.
+
+How they were measured: the change in GC dot GetAllocatedBytesForCurrentThread over ten thousand to one hundred thousand allocations, with each result stored in a static field, so that the JIT can neither remove the allocation nor put it on the stack. The code is the L07 check program and this deck's probe.
+
+What the JIT emits for a ParticleS array with ref iteration.
+
+The C sharp routine is called StepStruct. It takes a ParticleS array and a float dt. It iterates over the array as a span, by reference, so each element is updated in place: X plus equals Vx times dt, and Y plus equals Vy times dt.
+
+The listing is an excerpt of the output of the DOTNET JitDisasm setting, on dot NET 10.0.1, x64, on the i7-9750H, with tiered compilation turned off so the code is fully optimised. Here is the order of operations.
+
+The prologue, before the loop, computes the address of element 0, which is the array reference plus 16, and loads the length as the loop counter.
+
+The loop body, per particle, has four groups.
+
+Group one: compute the address of the current element, the base plus a running byte offset.
+
+Group two, the X update: load X from offset 0; multiply the Vx field at offset 8 by dt, which is kept in a register; add the product to X; store X back to offset 0.
+
+Group three, the Y update: compute the address of Y at offset 4 with a second address computation; load Y; multiply the Vy field at offset 12, hex C, by dt; add; store Y back.
+
+Group four, the loop control: add 16 to the running offset, decrement the counter, and jump back to the top if it is not zero.
+
+Three things to read off it. The running offset advances by 16, which is the size of ParticleS: a unit stride over contiguous elements. The fields sit at offsets 0 for X, 4 for Y, 8 for Vx and 12 for Vy. And there is no bounds check in the loop: the span enumerator is proven safe.
+
+What the JIT emits for a ParticleC array, an array of objects.
+
+The C sharp routine is called StepClass. It takes a ParticleC array and dt, and iterates with an ordinary foreach over the references, doing the same two updates on each object.
+
+The listing is again from DOTNET JitDisasm, dot NET 10.0.1, x64, fully optimised. The order of operations.
+
+The prologue loads the length as the counter, and the address of the first array slot.
+
+The loop body, per particle.
+
+Group one: load the reference from the current array slot. This is the dependent load: every field access that follows uses the address it returns.
+
+Group two, the X update: load X at offset 8 from the method-table pointer; multiply Vx at offset 16, hex 10, by dt; add; store X back to offset 8.
+
+Group three, the Y update: load Y at offset 12; multiply Vy at offset 20, hex 14, by dt; add; store Y back to offset 12.
+
+Group four, the loop control: add 8 to the slot address, decrement the counter, jump back if not zero.
+
+Four things to read off it. The first instruction loads the reference, and every field access depends on it. The fields sit at offsets 8 to 20 from the method-table pointer, which confirms Definition two: fields start right after the method-table pointer. The slot address advances by 8, because the array holds references only. And there is no explicit null check: a null element faults on the first field access, at offset 8, and the runtime turns the fault into a NullReferenceException.
+
+Reading the two listings side by side.
+
+The frame compares the two loops in five rows.
+
+Instructions in the loop: the table gives 12 for StepStruct and 12 for StepClass. If you count the struct excerpt line by line you find 13, because it computes the address of Y with one extra address instruction; the point is unchanged, the counts are essentially equal.
+
+Floating-point operations: 4 in each, two multiplies and two adds.
+
+Loads that depend on a previous load: none in StepStruct; 4 in StepClass, all through the reference register.
+
+The stride of the array walk: 16 bytes for the struct; 8 bytes for the class, plus an object somewhere else.
+
+Bytes moved per particle, for the four-float version: 16 for the struct; 8 plus 32, which is 40, for the class.
+
+The instruction counts are equal. The difference is in the memory system: the bytes moved, and whether the next address is known early.
+
+If the objects were allocated in order, they sit contiguously in memory, and the prefetcher can still stream them. Shuffle the array, which is lab task two, and every element becomes a pointer chase, as in class 06.
+
+Checklist for part five. You should be able to walk the measured layout of the Mixed class, field by field, and explain why the stored order differs from the declared one. You should be able to say which structs keep their declared order and which do not, and why Pack equal to 1 is a trap. You should be able to predict all eight sizes in the table. And you should be able to read the two loop listings as groups: the 16-byte stride and no dependent load for the struct array, the 8-byte stride and one dependent load per element for the class array.
+
+Part six. A traffic model for streaming loops.
+
+This part covers three frames: Proposition two, the model applied to particles with eight fields, and where the model breaks.
+
+Proposition two. A bandwidth-bound prediction.
+
+Three hypotheses. H 1: the loop streams once over arrays much larger than the last-level cache. H 2: each fetched line is used before it is evicted. H 3: the loop is limited by the memory bandwidth, called W, and not by instructions or latency.
+
+Then three approximations hold.
+
+The time of a layout is approximately the traffic of that layout, B, divided by W.
+
+The time of the struct of arrays divided by the time of the array of structs is approximately the sum of the used field sizes, divided by S, the padded struct size.
+
+The time of the array of structs divided by the time of the class array is approximately S divided by 8 plus O, where O is the object size.
+
+The derivation. Under H 1 and H 2, every byte of every touched line crosses the memory bus exactly once, so the bytes moved are B. H 3 turns bytes into time: the time is the bytes divided by the bandwidth.
+
+The bandwidth W cancels in the ratios. So the predicted ratio is machine-independent; the absolute time is not.
+
+The model applied: particles with eight fields.
+
+The particle now has eight fields, X, Y, Z, VX, VY, VZ, Mass and Id, each 4 bytes, 32 bytes in all. The step reads and writes X and Y, and reads VX and VY. So the sum of the used field sizes is 16.
+
+The frame has a table of three layouts. Walk the rows: bytes per particle, bytes used, rho, and the predicted time relative to the class layout.
+
+The ParticleC array: 8 plus 48, which is 56 bytes per particle; 16 used; rho 0.29; predicted time 1, the reference.
+
+The ParticleS array: 32 bytes per particle; 16 used; rho 0.5; predicted time 32 over 56, about 0.57.
+
+The struct of arrays, streaming the 4 arrays that are used: 16 bytes per particle; 16 used; rho 1.0; predicted time 16 over 56, about 0.29.
+
+The object size of 48 bytes is the header, 8, plus the method-table pointer, 8, plus 32 bytes of fields. It was measured as 48 bytes for this class on dot NET 10 on the course machine.
+
+This is a prediction only. The lab and the BenchmarkDotNet run later in this class test it. Expect a smaller gap when everything fits in the level one or level two cache, because then H 1 fails.
+
+Where the model breaks. Five cases.
+
+One. The data fits in cache, so H 1 fails. With n small enough that the arrays stay in level two or level three, all layouts approach the time set by the instructions.
+
+Two. Scattered objects, so H 2 and H 3 fail. A shuffled ParticleC array is latency-bound: one dependent miss per element. The bandwidth model then underestimates the cost.
+
+Three. Vectorization. The struct of arrays lets the loop process 8 floats per AVX instruction, which is class 10. The array of structs needs gathers or shuffles. So the gain of the struct of arrays can exceed the byte ratio.
+
+Four. Write traffic. Written lines are written back to memory. The ratio still holds if every layout writes the same fraction of its lines.
+
+Five. Prefetcher limits. Many concurrent streams, such as a struct of arrays with eight arrays, can exceed what the hardware prefetcher tracks.
+
+The key idea. Use the model to rank layouts and to set expectations. Use measurement to decide.
+
+Checklist for part six. You should be able to state the three hypotheses of Proposition two, derive the time as bytes over bandwidth, and explain why the bandwidth cancels in the ratios. You should be able to rebuild the eight-field table: 56, 32 and 16 bytes per particle, rho 0.29, 0.5 and 1, predicted times 1, 0.57 and 0.29. And you should be able to name the five ways the model breaks.

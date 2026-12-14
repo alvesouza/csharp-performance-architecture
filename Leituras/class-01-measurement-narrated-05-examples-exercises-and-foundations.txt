@@ -1,0 +1,499 @@
+Class 01, Measurement and the Performance Model. Part 5 of 6: parts eight to eleven and the five foundations.
+
+Part eight. Worked examples.
+
+This part covers fourteen frames: seven worked examples, each with a problem frame and a solution frame. Examples one to five come from the textbooks, and the deck reproduces their statements. Examples six and seven are original exercises from list L01, with data invented for the exercise. None of the numbers in this part were measured on the reference machine.
+
+Worked example 1: Amdahl on a road trip. The problem.
+
+The source is CS APP third edition, chapter 1, section 1.9.1, Practice Problem 1.1, pages 58 to 59. It is question 1 of list L01. The solution is in the book.
+
+A truck carries a load from Boise to Minneapolis, 2,500 kilometres, averaging 100 kilometres per hour: 25 hours.
+
+Part A. Montana, which is 1,500 kilometres of the trip, abolishes its speed limit, and the truck can do 150 kilometres per hour there. What is the speedup for the trip?
+
+Part B. How fast must you travel through Montana for an overall speedup of 1.67 times?
+
+The method: find alpha as a fraction of the old time, then use Proposition 2 forwards for part A and backwards for part B.
+
+Pause here and try it before you go on.
+
+The solution, in three steps.
+
+Step one, the fraction. Montana takes 1500 divided by 100, which is 15 hours, out of 25 hours. So alpha is 0.6.
+
+Step two, part A. k is 150 divided by 100, which is 1.5. Directly: 1500 over 150 plus 1000 over 100 is 10 plus 10, which is 20 hours, so S is 25 divided by 20, which is 1.25. By the formula: one divided by the quantity 0.4 plus 0.6 over 1.5, which is one over 0.8, which is also 1.25.
+
+Step three, part B. A speedup of 1.67 needs T new equal to 25 divided by 1.67, which is about 15 hours. The 1,000 kilometres outside Montana still take 10 hours, so Montana must take about 5 hours. 1500 divided by 5 is 300 kilometres per hour. That is k equals 3. Check: one over the quantity 0.4 plus 0.2 is 1.67.
+
+The answer. A, 1.25 times. B, about 300 kilometres per hour. The same as the book.
+
+The interpretation. Even an infinitely fast Montana leg gives only S infinity equals one over 0.4, which is 2.5 times. Doubling the enhancement factor from 1.5 to 3 moved S only from 1.25 to 1.67. Diminishing returns, before you even count the engineering cost.
+
+Worked example 2: which version wins for which n? The problem.
+
+The source is CS APP third edition, chapter 5, section 5.2, Practice Problem 5.2, page 540. It is question 3 of list L01. The solution is in the book.
+
+Three variants of one function have run times, in clock cycles, of: version 1, 60 plus 35 n; version 2, 136 plus 4 n; version 3, 157 plus 1.25 n.
+
+For what values of n is each version the fastest of the three? n is an integer.
+
+The method: apply Proposition 3 pairwise. The crossover n star for versions i and j is a j minus a i, divided by c i minus c j. Then check the integers at the borders.
+
+Pause here and try it before you go on.
+
+The steps.
+
+Step one, version 1 against version 2. Version 1 is faster when 31 n is less than 76, that is, when n is less than 2.45.
+
+Step two, version 2 against version 3. Version 2 is faster when 2.75 n is less than 21, that is, when n is less than 7.64.
+
+Step three, version 1 against version 3. Version 1 is faster when 33.75 n is less than 97, that is, when n is less than 2.87.
+
+Step four, check the borders, listing the three versions' costs in order. At n equals 2: 130, 144, and 159.5. At n equals 3: 165, 148, and 160.75. At n equals 7: 305, 164, and 165.75. At n equals 8: 340, 168, and 167.
+
+The answer. Version 1 is fastest for n up to 2. Version 2 is fastest for n from 3 to 7. Version 3 is fastest for n of 8 or more. As in the book.
+
+The frame plots the three lines of cycles against n. Version 1 starts lowest, at 60, and climbs steeply. Version 2 starts at 136 and climbs gently. Version 3 starts highest, at 157, and is almost flat. Dashed lines mark the crossovers at n of 2.45 and 7.64.
+
+The interpretation. The lowest CPE wins only after its overhead has been amortised. Sweep n.
+
+Worked example 3: square root, or all floating point? The problem.
+
+The source is Hennessy and Patterson, sixth edition, section 1.9, the in-text examples on pages 51 and 54, which come with answers.
+
+Floating-point square root, FSQRT, takes 20 per cent of the run time of a graphics benchmark. Option A: speed FSQRT up ten times. Option B: make all floating-point instructions 1.6 times faster; floating point takes half of the run time. Which is better?
+
+The second form, on page 54, uses a measured instruction mix. Floating-point operations are 25 per cent of the instructions, with a CPI of 4.0. The other instructions have a CPI of 1.33. FSQRT is 2 per cent of the instructions, with a CPI of 20. Option A lowers the FSQRT CPI to 2. Option B lowers the CPI of all floating-point operations to 2.5.
+
+The method: solve with Amdahl's law, Proposition 2, then again with the CPI mix, Proposition 1. Both must agree.
+
+Pause here and try it before you go on.
+
+The two derivations.
+
+By Amdahl. For option A, S A equals one over the quantity 0.8 plus 0.2 over 10, which is one over 0.82, about 1.22. For option B, S B equals one over the quantity 0.5 plus 0.5 over 1.6, which is one over 0.8125, about 1.23.
+
+By the CPI mix. The original CPI, CPI 0, equals 4.0 times 0.25 plus 1.33 times 0.75, which is about 2.0. For option A, CPI A equals 2.0 minus 0.02 times the quantity 20 minus 2, which is 1.64. For option B, CPI B equals 1.33 times 0.75 plus 2.5 times 0.25, about 1.625. So S B equals 2.0 divided by 1.625, about 1.23.
+
+The answer. B is slightly better, 1.23 against 1.22, as in the book.
+
+The interpretation. A ten times improvement on a narrow path loses to a modest improvement on a wide one. The frequency of use, alpha, matters as much as k.
+
+Worked example 4: fractions of the new time. The problem.
+
+The source is Hennessy and Patterson, sixth edition, chapter 1, Exercise 1.13, page 74. It is question 4 of list L01. The book gives no answer; the Solutions Manual agrees with the result below.
+
+An enhancement improves some mode of execution by a factor of 10. Enhanced mode is used 50 per cent of the time, measured as a percentage of the execution time when the enhanced mode is in use.
+
+Part a. What is the speedup obtained from fast mode?
+
+Part b. What percentage of the original execution time has been converted to fast mode?
+
+The method: this is the inverse problem. Beta, 0.5, is a fraction of the new time. Rebuild the old time.
+
+Pause here and try it before you go on.
+
+The solution, in four steps.
+
+Step one. Let T new equal one: 0.5 unenhanced, and 0.5 enhanced.
+
+Step two. Before the change, the enhanced half took 10 times 0.5, which is 5. The other half took 0.5.
+
+Step three. So T old is 5.5, and S is 5.5.
+
+Step four. Alpha equals 5 divided by 5.5, which is 10 over 11, about 0.909. Check: one divided by the quantity one minus 10 over 11, plus 10 over 11 divided by 10, equals one divided by 2 over 11, which is 5.5.
+
+The answer. Part a, 5.5 times. Part b, about 90.9 per cent of the original time.
+
+The interpretation. "Half the time is in the fast path" sounds like alpha equals 0.5, and a speedup of at most 2. It is not. After a ten times speedup, a part that was 91 per cent of the time shrinks to half. Read profiles of optimised code with this in mind.
+
+Worked example 5: an enhancement with a side effect.
+
+The source is Hennessy and Patterson, sixth edition, chapter 1, Exercise 1.14, page 74. It is question 5 of list L01. The Solutions Manual agrees.
+
+A new floating-point unit speeds floating-point operations up two times; floating point is 20 per cent of the original time.
+
+Part a. What is the overall speedup, ignoring side effects?
+
+Part b. The unit slows data-cache accesses by 1.5 times, which is a speedup of two thirds; data-cache accesses are 10 per cent of the time. What is the overall speedup now?
+
+Part c. After the change, what percentage of the time is floating point, and what percentage is data-cache access?
+
+The method: the generalised Amdahl law, Proposition 2 prime, with fractions f equal to 0.7, 0.2 and 0.1, and factors k equal to 1, 2, and two thirds.
+
+Pause here and try it before you go on.
+
+Part a. T new equals 0.8 plus 0.2 over 2, which is 0.9. S equals one over 0.9, about 1.11.
+
+Part b. T new equals 0.7, plus 0.1 for the floating point, plus 0.1 times 1.5 for the data cache, which is 0.95. S equals one over 0.95, about 1.05.
+
+Part c. Floating point is 0.1 divided by 0.95, about 10.5 per cent. Data-cache access is 0.15 divided by 0.95, about 15.8 per cent.
+
+The interpretation. Half of the gain is eaten by a slowdown on a path nobody was looking at. A microbenchmark of the floating-point kernel alone would report the two times.
+
+Worked example 6: reading a summary table. The problem.
+
+The source is list L01, question 7. It is an original exercise, and the table is invented for the exercise.
+
+One run, with the memory diagnoser, 15 iterations, the clock pinned at 3.0 gigahertz, N equal to 1,048,576 integers. The table has three rows, read here column by column: Mean, Error, StdDev, Median, Ratio, RatioSD, Allocated.
+
+Row one, ArrayLoop, the baseline. Mean 352.1 microseconds. Error 3.3 microseconds. StdDev 3.1 microseconds. Median 351.8 microseconds. Ratio 1.00. RatioSD 0.01. Allocated: a dash, nothing allocated.
+
+Row two, SpanLoop. Mean 349.0 microseconds. Error 22.9 microseconds. StdDev 21.4 microseconds. Median 338.6 microseconds. Ratio 0.99. RatioSD 0.06. Allocated: nothing.
+
+Row three, Unrolled4. Mean 181.4 microseconds. Error 1.8 microseconds. StdDev 1.7 microseconds. Median 181.2 microseconds. Ratio 0.52. RatioSD 0.01. Allocated: nothing.
+
+Four questions.
+
+Part a. Compute the CV of each row. Which meet the target of a CV below 3 per cent?
+
+Part b. Show that Error follows from StdDev and n equals 15, given that the 0.9995 quantile of Student's t with 14 degrees of freedom is 4.1405.
+
+Part c. A colleague says SpanLoop is 1 per cent faster. Is that supported?
+
+Part d. Convert the means to nanoseconds per element and to CPE. Which bound does each suggest?
+
+Pause here and answer before you go on.
+
+The solution.
+
+Part a. ArrayLoop: 3.1 divided by 352.1 is 0.88 per cent. SpanLoop: 21.4 divided by 349.0 is 6.13 per cent. Unrolled4: 1.7 divided by 181.4 is 0.94 per cent. SpanLoop fails the target.
+
+Part b. By Proposition 4, t divided by the square root of 15 is 4.1405 divided by 3.873, which is 1.069. Multiply by the three standard deviations, 3.1, 21.4 and 1.7, and you get 3.3, 22.9 and 1.8 microseconds, exactly as printed.
+
+Part c. The 99.9 per cent intervals: ArrayLoop runs from 348.8 to 355.4; SpanLoop runs from 326.1 to 371.9. They overlap. The RatioSD of 0.06 covers a ratio of 1. And SpanLoop's median, 338.6, is far below its mean: a few slow iterations pulled the mean up. So the claim is not supported. Re-run on a quiet machine.
+
+Part d. Nanoseconds per element is the mean divided by N: 0.336, 0.333, and 0.173 nanoseconds. At 3.0 gigahertz, the CPE is about 1.01, 1.00, and 0.52. A CPE of about 1 means one add chain: the latency bound. A CPE of about 0.5 means two loads per cycle: the throughput bound, reached once four accumulators break the chain.
+
+The interpretation. Read the dispersion columns before the Mean. Then translate time into cycles, and ask which bound you are at.
+
+Worked example 7: finding the cache knees. The problem.
+
+The source is list L01, question 10. It is an original exercise; the data is invented for the exercise, and it builds on CS APP third edition, section 6.6.1.
+
+The sum of an integer array, with four accumulators, while doubling the working set. The cache sizes given in the exercise are: level-one data cache 48 kibibytes per core; level-two cache 1.25 mebibytes per core; level-three cache 24 mebibytes, shared. The clock is pinned at 3.0 gigahertz. The table gives the median nanoseconds per element at fourteen working-set sizes. Here they are in order.
+
+16 kilobytes: 0.167. 32 kilobytes: 0.167. 64 kilobytes: 0.181. 128 kilobytes: 0.196. 256 kilobytes: 0.197. 512 kilobytes: 0.199. 1 megabyte: 0.214.
+
+2 megabytes: 0.248. 4 megabytes: 0.251. 8 megabytes: 0.253. 16 megabytes: 0.271. 32 megabytes: 0.372. 64 megabytes: 0.401. 128 megabytes: 0.405.
+
+Four questions.
+
+Part a. Identify the plateaus and the knees, and match them to cache levels.
+
+Part b. Why do the knees come before the nominal cache sizes?
+
+Part c. Express the level-one plateau as a CPE, and the main-memory plateau as gigabytes per second.
+
+Part d. The scan is 40 per cent of an application. Storing short integers instead of ints halves the bytes. What is the overall speedup if the scan stays bandwidth-bound?
+
+Pause here and answer before you go on.
+
+The solution.
+
+Part a. The plateaus are about 0.167 nanoseconds per element for level one, 0.196 for level two, 0.25 for level three, and 0.40 for main memory. The knees fall between 32 and 64 kibibytes, between 512 kibibytes and 2 mebibytes, and between 16 and 64 mebibytes.
+
+Part b. The array does not own the cache. Code, the stack, runtime data, and other processes also occupy it; replacement is imperfect; and the level-three cache is shared, and possibly inclusive.
+
+Part c. Level one: CPE equals 0.167 times 3.0, which is 0.50, two loads per cycle. Main memory: 4 bytes divided by 0.401 nanoseconds is about 10 gigabytes per second.
+
+Part d. Time is proportional to bytes, so k equals 2, and alpha equals 0.4. S equals one over the quantity 0.6 plus 0.2, which is 1.25.
+
+The frame plots the data: nanoseconds per element against the base-two logarithm of the working set, from 16 kilobytes to 128 megabytes. The curve is flat at the left, rises in small steps through the middle, jumps between 16 and 32 megabytes, and flattens again near 0.40 at the right.
+
+Checklist for part eight. You should be able to solve the road-trip problem forwards and backwards, getting 1.25 times and about 300 kilometres per hour. You should be able to find which of three linear-cost versions wins for which n, by pairwise crossovers and border checks. You should be able to solve the square-root problem twice, by Amdahl and by the CPI mix, and get 1.22 against 1.23 both ways. You should be able to invert the fast-mode problem to a speedup of 5.5 and an original fraction of about 90.9 per cent. You should be able to apply generalised Amdahl with a side effect, getting 1.11, then 1.05. You should be able to read a BenchmarkDotNet table: CV per row, Error from StdDev, overlap of intervals, and conversion to CPE. And you should be able to find cache knees in a size sweep, explain why they come early, and convert plateaus to CPE and bandwidth.
+
+Going deeper on part eight. The worked examples, re-solved from the other direction.
+
+Each worked example of part eight can be run backwards, and the backward version is usually the one that tests understanding. Here are the backward versions, plus one foundational example the deck does not include.
+
+The road trip, backwards. Worked example 1 asked for the speedup of a faster Montana leg. Ask instead: what is the most this trip can ever be sped up by changing Montana alone? Montana is 15 of the 25 hours, alpha is 0.6, and the ceiling is one divided by 0.4, which is 2.5. An infinitely fast Montana leaves 10 hours for the other 1000 kilometres, and 25 divided by 10 is 2.5. The two routes give the same answer, which is the check. The book's part B, a speedup of 1.67, needs about 300 kilometres per hour, k equal to 3: two thirds of the ceiling already needs a speed that no truck reaches. This is CS APP third edition, Practice Problem 1.1, printed pages 58 to 59, list L01 question 1.
+
+The engine, a foundational example not in the deck. CS APP third edition, Practice Problem 1.2, printed page 59, list L01 question 2, worked in the "going deeper" section of part four: a four times target with 90 per cent improvable needs k equal to 6. Put the two book problems side by side and a pattern appears: in both, the target is well below the ceiling, and still the required k is uncomfortably large. That is the practical content of Amdahl's law.
+
+The three versions, backwards. Worked example 2 found the winner for each n. Backwards: version 3 has the lowest CPE, 1.25. By how much would its overhead of 157 cycles have to drop for it to win already at n equals 3? At n equals 3, version 2 costs 136 plus 12, which is 148 cycles. Version 3 at n equals 3 costs its overhead plus 3.75. So the overhead must be below 144.25 cycles, about 13 cycles less than now. A small cut in setup moves the crossover a long way when the slopes are close; this is why prologue costs matter for short vectors in class 10.
+
+Fractions of the new time, as a general rule. Worked example 4 had beta equal to 0.5 and k equal to 10, giving a speedup of 5.5 and an old fraction of about 0.91. The general lesson from the inversion formula: the old fraction is always larger than the new one when k is larger than one, because the enhanced part shrank. The bigger k, the bigger the gap between how important the part looks now and how important it was.
+
+The side effect, as a design question. Worked example 5 had a faster floating-point unit that slowed data-cache accesses. Ask: how large could the cache slowdown get before the change stops paying at all? Old time 1: floating point 0.2, data cache 0.1, the rest 0.7. With floating point twice as fast and the cache slowed by a factor m, the new time is 0.7 plus 0.1 plus 0.1 times m. The change pays while that is below 1, that is while 0.1 times m is below 0.2, so while m is below 2. A cache that became more than twice as slow would make the whole enhancement a loss. This is an illustration built on the deck's numbers, not part of the book's exercise.
+
+Reading the summary table, the general skill. Worked example 6 asked four questions of one table: noise per row, the Error column, whether a 1 per cent claim holds, and the bound each row suggests. Those four questions apply to every BenchmarkDotNet table in the course, in this order: is each row quiet enough; how well is each mean known; is the difference larger than the uncertainty; and what does the per-element cost say about the limiting resource. Ask them every time, and most mistaken conclusions never get written.
+
+The cache knees, as a prediction. Worked example 7 matched plateaus to cache levels after the fact. Turn it into a prediction before measuring, with the cache sizes the exercise itself gives, which belong to the machine in that exercise, not to the i7-9750H: a level-one data cache of 48 kibibytes, a level-two of 1.25 mebibytes and a level-three of 24 mebibytes. With 4-byte ints, 48 kibibytes hold 12,288 of them, so the first knee should appear at or a little below 12,288 elements, earlier rather than later, because the array does not own the cache. The exercise's sweep, in powers of two, puts the knee between 32 and 64 kibibytes, which is 8,192 to 16,384 ints: consistent with the prediction. Do the same for level two before you run the lab, and write the prediction down first.
+
+Think-aloud checks for part eight.
+
+First question. Using the road trip: Montana's speed limit is abolished, but a new 100-kilometre stretch of road works elsewhere drops your speed there from 100 to 50 kilometres per hour. Your truck still does 150 in Montana. What is the trip's speedup now? Pause here and answer before you go on.
+
+The answer, step by step. Montana: 1500 kilometres at 150, 10 hours. Road works: 100 kilometres at 50, 2 hours. The remaining 900 kilometres at 100: 9 hours. The new time is 21 hours, so the speedup is 25 divided by 21, about 1.19. Check with the generalised law: fractions 0.6, 0.04 and 0.36 of the old 25 hours, factors 1.5, 0.5 and 1: 0.4 plus 0.08 plus 0.36 is 0.84, and one over 0.84 is about 1.19. The road works, four per cent of the old time, ate a quarter of the gain.
+
+Second question. A summary table shows two rows with ratios 1.00 and 0.97, and a RatioSD of 0.04 on the second row. Is the second method faster? Pause.
+
+The answer. Not shown. A 3 per cent difference with a ratio dispersion of 4 per cent is within the noise. You would need a quieter machine or more iterations before claiming it; at best, report "no measurable difference at this noise level".
+
+Part nine. Pitfalls and misconceptions.
+
+This part covers four frames: pitfalls in setting up the measurement, pitfalls in writing the benchmark, pitfalls in reading the result, and a table of misconceptions.
+
+Pitfalls in setting up the measurement. Five of them.
+
+Measuring a Debug build, or measuring with a debugger attached.
+
+Running a laptop on battery or on a power-saving plan, and reporting the number without saying so.
+
+Comparing numbers from two runs, or from two machines, instead of two methods in one run.
+
+Putting the IterationSetup attribute on a microbenchmark. That turns invocation batching off, and the timer overhead dominates. Use it only for operations of about 100 milliseconds or more.
+
+Too many cases. Params values multiply, the run takes an hour, and you stop it early.
+
+Pitfalls in writing the benchmark. Five of them.
+
+Returning nothing. The work may be optimised away; you saw the loads vanish. Return the result.
+
+Constant inputs that let the JIT fold or specialise the code, such as static readonly bounds and literals. Use Params, or setup data.
+
+Doing setup inside the benchmark method: allocating, filling arrays, creating a Random generator.
+
+Variants that do not compute the same thing. Check that they agree in the global setup; the lab's SumBenchmarks class does this.
+
+Operations so short that call overhead dominates. Batch several per operation.
+
+Pitfalls in reading the result. Five of them.
+
+Concluding from the Mean alone when the StdDev is of the same order as the difference.
+
+Ignoring BenchmarkDotNet's warnings: bimodal distribution, outliers removed, or the MinIterationTime warning that an iteration was too short.
+
+Reporting absolute nanoseconds instead of a ratio, or omitting the CPU and the runtime.
+
+Turning nanoseconds into CPE with the base clock of a turbo-boosting laptop.
+
+Believing that a microbenchmark speedup survives in the application. Check with a profiler and with Amdahl's law; class 14 does this.
+
+Misconceptions. The frame is a two-column table of beliefs and what is true. Five rows.
+
+Belief: the JIT compiles each method once. What is true: it may compile it three times or more, Tier 0, OSR and Tier 1, as you saw in the listings.
+
+Belief: a faster kernel makes the program that much faster. What is true: only by Amdahl's law. S is at most one over one minus alpha.
+
+Belief: more iterations make the StdDev smaller. What is true: they make the Error smaller, like one over the square root of n. The StdDev is the machine's noise.
+
+Belief: half the profile is in X, so X can give at most two times. What is true: only if the profile is of the old program.
+
+Belief: unused results are always removed. What is true: sometimes the loads go and the loop stays; sometimes nothing goes. Read the code.
+
+Checklist for part nine. You should be able to list five pitfalls for each stage, setting up, writing, and reading. You should be able to say when IterationSetup is acceptable and what it costs. And you should be able to correct each of the five misconceptions in one sentence.
+
+Part ten. In-class exercises.
+
+This part covers eight frames: four exercises, each followed by its answer. Each question is read, then there is a pause cue, then the answer from the deck.
+
+Exercise 1.
+
+A routine is 70 per cent of the run time. You make it five times faster.
+
+Question one. What is the overall speedup?
+
+Question two. What is the best overall speedup any optimisation of this routine can give?
+
+Question three. After your change, what fraction of the new run time is spent in the routine?
+
+Pause here and answer before you go on.
+
+The answers.
+
+One. S equals one over the quantity 0.3 plus 0.7 over 5, which is one over 0.44, about 2.27.
+
+Two. S infinity equals one over 0.3, about 3.33.
+
+Three. The new time is 0.44, of which the routine is 0.14. The fraction is 0.14 divided by 0.44, about 32 per cent.
+
+The routine went from 70 per cent to 32 per cent of the profile. The next profile will point somewhere else. That is the normal progress of optimisation.
+
+Exercise 2.
+
+Two implementations of a parser take T A of n equals 500 plus 2 n, and T B of n equals 100 plus 4 n cycles, for n input bytes.
+
+Question one. Which has the lower CPE, and which has the lower overhead?
+
+Question two. For which n is A faster?
+
+Question three. Your benchmark uses only n equals 64. Which one does it pick, and is that the right choice for 4 kilobyte messages?
+
+Pause here and answer before you go on.
+
+The answers.
+
+One. A has a CPE of 2 and an overhead of 500. B has a CPE of 4 and an overhead of 100.
+
+Two. By Proposition 3, n star equals 500 minus 100, divided by 4 minus 2, which is 200. A is faster for n greater than 200.
+
+Three. At n equals 64, T A is 628 and T B is 356, so the benchmark picks B. For n equals 4096, T A is 8692 and T B is 16484, so A is almost two times faster. One size picked the wrong winner.
+
+Exercise 3.
+
+Question one. A benchmark class has a Params attribute with four sizes, 1,024, 32,768, 1,048,576 and 33,554,432; three benchmark methods; and it runs on two runtimes, dot NET 8 and dot NET 10. How many cases run?
+
+Question two. One set of iteration samples has a StdDev s of 2.0 microseconds over n equals 15 iterations, with a mean of 100 microseconds. What Error will BenchmarkDotNet print, and what is the CV?
+
+Pause here and answer before you go on.
+
+The answers.
+
+One. 4 times 3 times 2 is 24 cases. This is question 9, part a, of list L01. Each runs in its own process, so tiering, PGO and heap state cannot leak from one case to another.
+
+Two. Error equals 1.069 times 2.0, about 2.14 microseconds, by Proposition 4. The CV equals 2.0 divided by 100, which is 2 per cent: within the lab target.
+
+With n equal to 100 iterations, the same s would give an Error of about 0.68 microseconds, and the CV would stay at about 2 per cent.
+
+Exercise 4.
+
+After an optimisation, a profile of the new program shows 25 per cent of its time in the optimised function, which you know is now four times faster.
+
+Question one. What overall speedup did the change give?
+
+Question two. What fraction of the original time did the function take?
+
+Pause here and answer before you go on.
+
+The answers.
+
+One. Take the new time as 1: 0.75 in other code, plus 0.25 in the function. The old time is 0.75 plus 4 times 0.25, which is 1.75. So S is 1.75.
+
+Two. Alpha equals 1.0 divided by 1.75, about 57 per cent. Check: one over the quantity 0.43 plus 0.57 over 4 is about 1.75.
+
+This is the same inversion as worked example 4. The profile of today's code is the wrong input for explaining yesterday's speedup.
+
+Checklist for part ten. You should be able to compute a forward Amdahl speedup, its ceiling, and the new profile share. You should be able to find a crossover and show that a single benchmark size can pick the wrong winner. You should be able to count the cases in a sweep and compute Error and CV from StdDev. And you should be able to invert a new-time profile into the speedup and the original fraction.
+
+Going deeper on parts nine and ten. Every pitfall is a broken assumption.
+
+The pitfalls of part nine are easier to remember as the assumptions they violate. A Debug build or an attached debugger violates "the program measured is the program shipped". A discarded result or constant inputs violate the same assumption from the compiler's side. Timing the first calls violates "identically distributed": you sample several tiers. A single run violates "enough samples to estimate the spread". Comparing with last week's number violates "the run factor cancels", Proposition 5. Quoting a microbenchmark ratio as an application speedup violates Amdahl's "the rest is unchanged" in the other direction: the rest is most of the program. Optimising before profiling violates "alpha is known". And quoting nanoseconds without the CPU violates "the result can be reproduced".
+
+When you meet a new pitfall in a later class, ask which assumption it breaks. You will almost always find it in this list.
+
+The in-class exercises of part ten use the same moves as the worked examples: a forward Amdahl computation, a ceiling, an inversion, a crossover, a reading of a table. If one of them felt hard, go back to the matching worked example in the "going deeper" section of part four, which does the same move on smaller numbers.
+
+Part eleven. Wrap-up.
+
+This part covers five frames: the lab brief, the readings, the self-check questions, the summary, and the next class. The self-check questions are voiced later, in the self-test support part, with pause cues.
+
+The lab brief.
+
+The lab lives in the folder Labs, lab-01-measurement, and its code is in Labs, Bench, Lab01, SumBenchmarks.
+
+The task: benchmark summing an integer array across sizes from 4 kilobytes to 1 gigabyte with BenchmarkDotNet, using Params over the sizes and the memory diagnoser. Plot nanoseconds per element against size, on a log scale.
+
+The target: a CV below 3 per cent for every size, and the level-one, level-two, level-three and main-memory knees identified and matched to your CPU's published cache sizes.
+
+Record the CPU model and all the environment data from the report header.
+
+Time the same loop with a naive Stopwatch, on the first call and on the hundredth call, and explain the gap with Tier 0, OSR and Tier 1. Then repeat with DOTNET TieredCompilation set to zero.
+
+Amdahl: with p equal to 0.3 and your measured speedup from the vector version of the sum, using Vector of T, compute S and S infinity.
+
+And one instruction: do not copy numbers from this deck into the report. Measure them on your machine.
+
+The readings, with their role in the class.
+
+Core: CS APP third edition, by Bryant and O'Hallaron, section 1.9, Important Themes, including section 1.9.1, Amdahl's law.
+
+Core: CS APP third edition, section 5.2, Expressing Program Performance, which defines CPE.
+
+For dot NET: Watson, Writing High-Performance dot NET Code, second edition, chapter 1, Performance Measurement and Tools.
+
+The model: Hennessy and Patterson, Computer Architecture: A Quantitative Approach, sixth edition, chapter 1, Fundamentals of Quantitative Design and Analysis, section 1.9.
+
+For dot NET: Alls, High-Performance Programming in C sharp and dot NET, chapter 5, Application Profiling and Tracing.
+
+Extra: Kokosa, second edition, chapter 3, Memory Measurements; and Agner Fog's Optimizing software in C plus plus, section 17, and Optimizing subroutines in assembly language, section 18.
+
+The tool: the BenchmarkDotNet documentation, its overview article.
+
+Optional: Akinshin, Pro dot NET Benchmarking, 2019, chapters 1 to 4 and 9. It is in the course's book folder, as an e-book without fixed page numbers, so it is cited by chapter.
+
+The summary of the class, six points.
+
+One. Time equals the instruction count times CPI times the cycle time. Loops are characterised by CPE, the slope of T of n.
+
+Two. Amdahl bounds the payoff: S is at most one over one minus alpha. The generalised form includes side effects. Profiles of new code need inverting.
+
+Three. dot NET runs a method as Tier 0, OSR and Tier 1 code. The real listings differ sixfold in instructions per element.
+
+Four. Unused results and static readonly constants change what is compiled. Read the disassembly.
+
+Five. BenchmarkDotNet handles process isolation, warm-up, overhead and statistics. Error is the half-width of a 99.9 per cent confidence interval.
+
+Six. Report a ratio against a baseline in one run, with its dispersion, the CPU model, the runtime and the power state. Never a lone number.
+
+The next class. Class 02, Data representation and bit-level tricks.
+
+It covers three things. What the bits of int, uint, float, double, decimal and Half mean. Why dividing an int by 16 costs more instructions than dividing a uint by 16, read from real JIT output. And four ways to count bits, from a 64-iteration loop to a single popcount instruction, measured with today's tools.
+
+To prepare, read CS APP third edition, sections 2.1 to 2.2.
+
+Checklist for part eleven. You should be able to state the lab's targets, a CV below 3 per cent at every size and the four cache knees matched to your CPU, and the three extra tasks: the Stopwatch first-call versus hundredth-call gap, the run with tiering off, and the Amdahl calculation with p of 0.3. And you should be able to recite the six summary points.
+
+The five foundations of this class, said explicitly.
+
+Every model in this course can be stated in five moves: the formal problem, the conditions of its solution, the assumptions and what each one buys, the formal statement of the result, and how it is measured or tested. Class 01 has four models. Here they are, each in the five moves.
+
+The first model: the processor performance equation.
+
+The problem. Explain the execution time of a program on one core in terms of quantities that different people control.
+
+The solution conditions. Time is the product of three factors: instruction count, cycles per instruction, and cycle time. The cycles per instruction is the frequency-weighted average of the per-class values.
+
+The assumptions and what each buys. A fixed clock period buys the conversion from cycles to seconds. A measured, average CPI, including stalls, buys an identity instead of an estimate. Without the first, the equation still holds in cycles but not in seconds; without the second, it is a lower bound.
+
+The formal statement. CPU time equals IC times CPI times the cycle time; and CPI equals the sum over instruction classes of the fraction of instructions in that class times its CPI.
+
+How it is measured. Instructions retired and total cycles are read from the hardware counters; their ratio is the CPI, or its reciprocal, the IPC. Time is read from BenchmarkDotNet. On the course's reference machine counters need an elevated shell, which is why the deck reports none.
+
+The second model: Amdahl's law and its generalisation.
+
+The problem. Predict the overall speedup of a program when one part, or several parts, change speed.
+
+The solution conditions. The new time is the sum, over disjoint parts, of each part's old fraction divided by its factor; the speedup is one over that sum.
+
+The assumptions and what each buys. Disjoint parts in time buy the right to add times; with overlap, the critical path and a maximum replace the sum. No interaction between parts buys a fixed rest; with interaction, give the affected part its own factor, below one if it slows down. Fractions measured on the old time buy the forward formula; with fractions of the new time, use the inversion.
+
+The formal statement. S equals one divided by the quantity one minus alpha plus alpha over k, with the ceiling one over one minus alpha; and in general S equals one over the sum of f i over k i.
+
+How it is tested. A sampling profiler gives the fractions, the alphas, as the share of samples in each function; a microbenchmark gives one k; the whole program, measured before and after, tests the prediction.
+
+The third model: the linear cost model and cycles per element.
+
+The problem. Separate the fixed cost of a routine from its cost per element, and decide which of two versions to use at a given size.
+
+The solution conditions. Fit a straight line of cycles against n; the slope is the CPE, the intercept the overhead; two lines cross at n star, the overhead difference divided by the slope difference.
+
+The assumptions and what each buys. Linearity buys a single CPE for all sizes; it fails at each cache knee, where the slope changes, so a fit is valid only within one plateau. A stable clock buys the conversion from nanoseconds to cycles; a cycle counter avoids needing it. Different slopes with crossing overheads buy a finite crossover; otherwise one version wins everywhere.
+
+The formal statement. T of n is approximately a plus CPE times n; version 2 beats version 1 exactly when n is greater than a 2 minus a 1, divided by c 1 minus c 2. And CPE is bounded below by the latency of the loop-carried chain and by operations per element divided by the issue rate.
+
+How it is measured. A size sweep with the Params attribute; nanoseconds per element times the clock, or total cycles divided by n from the counters; the lab's plot of nanoseconds per element against working-set size shows the plateaus and knees.
+
+The fourth model: a benchmark as a statistical experiment.
+
+The problem. Estimate the cost of a method, and compare two methods, from noisy samples, with a stated uncertainty.
+
+The solution conditions. Report the mean or the median with its Error, the dispersion as a coefficient of variation, and the comparison as a ratio from the same run with its RatioSD.
+
+The assumptions and what each buys. Independent, identically distributed samples buy the confidence interval; warm-up and a separate process are how the experiment earns them. Approximate normality of the mean buys the use of Student's t; with few samples and long tails, prefer the median. A multiplicative run factor shared by both methods buys its cancellation in a same-run ratio.
+
+The formal statement. Error equals the 0.9995 quantile of Student's t with n minus one degrees of freedom, times s, divided by the square root of n; and the log of a same-run ratio contains no run factor.
+
+How it is tested. BenchmarkDotNet's warm-up, iteration count and outlier removal; checking that the coefficient of variation is below 3 per cent; looking at the histogram for a second hump; repeating the run; and recording the environment so somebody else can repeat it.
+
+Think-aloud checks for the foundations.
+
+First question. For Amdahl's law, name the assumption that a fully overlapped input and output thread violates, and the formula that replaces the sum. Pause here and answer before you go on.
+
+The answer. Disjointness in time. When two parts run at the same time, the run lasts as long as the longer of them, so the new time is a maximum along the critical path, not a sum of fractions.
+
+Second question. Which assumption of the benchmark model does warm-up exist to satisfy, and which does a same-run baseline exist to satisfy? Pause.
+
+The answer. Warm-up makes the samples identically distributed, by waiting until the code stops changing tier. The same-run baseline makes the run factor, clock and thermal state, common to both methods, so it cancels in the ratio.

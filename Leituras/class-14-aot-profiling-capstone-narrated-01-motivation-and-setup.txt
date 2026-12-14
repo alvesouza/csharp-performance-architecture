@@ -1,0 +1,173 @@
+Class 14, Whole-program performance: linking, startup, A O T and profiling, part 1 of 5: motivations and the formal setup for linking and dot net. A narrated script for listening, one track of the full class narration.
+
+How to listen.
+
+This is the listening version of class 14 of the course High-Performance C sharp through Computer Architecture. It is the last class of the course. It follows the rebuilt slide deck frame by frame, together with the unit rules file for unit 14. Every definition, proposition, derivation, worked example and measured number on the slides is here.
+
+Formulas are spoken in words. Tables are read as enumerations. Code, commands and machine code are never read aloud: you hear the order of operations, the inputs, and the trap, and machine instructions are named as words.
+
+Every measured number comes from the course machine, an Intel Core i7-9750H laptop processor, running Windows 11 and dot net 10, release 10.0.1, unless the slide says otherwise. The deck marks its numbers in two ways: observed, meaning run on that machine; and documented, meaning taken from Microsoft's documentation or the rules file, not measured here. The narration keeps that distinction out loud.
+
+The class has nine teaching parts. Part one, where this sits and three motivations. Part two, the formal setup for linking: object files, symbols, relocation, static and dynamic linking. Part three, the formal setup for dot net: assemblies, method stubs, tiers, ReadyToRun, Native A O T, and the vocabulary of profilers. Part four, the mechanisms of linking: the linker's rules, the library scan, the relocation algorithm, lazy binding, and the dot net analogue. Part five, startup, tiering and Native A O T: the startup decomposition, tiered compilation, guarded devirtualization, the Native A O T pipeline, trimming, the deployment modes, the break-even, and code size. Part six, Amdahl's law and the statistics of sampling profilers. Part seven, eight worked examples. Part eight, the capstone walk-through and its code. Part nine, the empirical side: the tool chain and honest startup measurement. Then the support parts: pitfalls and misconceptions, in-class exercises with pauses, a spoken formula sheet, the implementation routines, the lab brief, the reading route, a self-test, a glossary, the whole topic in five lines, and a closing word on what comes after the course.
+
+A word on vocabulary before we start. JIT is the just-in-time compiler, said as the word "jit". A O T is ahead-of-time compilation; Native A O T is the dot net deployment mode that compiles the whole program to one native executable. ReadyToRun is the dot net format that stores precompiled code inside an ordinary assembly; the slides abbreviate it R 2 R. P G O is profile-guided optimization; Dynamic P G O is the JIT's version, which gathers the profile while the program runs. O S R is on-stack replacement. I L is the intermediate language that the C sharp compiler emits. C L R is the common language runtime. I L C is the I L compiler that Native A O T uses. P L T is the procedure linkage table and G O T is the global offset table, two structures of dynamic linking. P C is the program counter. P M U is the performance monitoring unit, the hardware counters. I P C is instructions per cycle, and M P K I is misses per thousand instructions. G C is the garbage collector. T L B is the translation lookaside buffer. M S V C is the Microsoft Visual C plus plus toolchain. S D K is the dot net software development kit. A P I is an application programming interface, and H T T P is the web protocol. E T W is Event Tracing for Windows. The book Computer Systems, A Programmer's Perspective, by Bryant and O'Hallaron, third edition, is CS APP. The Book of the Runtime, the design notes of the dot net runtime, is B O T R. MS Learn is Microsoft's documentation site. Watson is Writing High-Performance dot net Code, second edition; Richter is CLR via C sharp, fourth edition. "pp" on a slide means percentage points, and it is said that way here.
+
+Part one. Where this sits, and three motivations.
+
+The agenda has seven items. One, motivation: startup, the wrong hotspot, and guessing. Two, the formal setup: object files, symbols and relocation; then assemblies, stubs, tiers, ReadyToRun, Native A O T, and profiler vocabulary. Three, the mechanism: linker rules, lazy binding, the startup decomposition, tiering and P G O, trimming, the break-even between A O T and JIT, Amdahl's law, and the statistics of sampling. Four, worked examples: CS APP practice problems 1.1 and 1.2, 7.1, 7.4 and 7.5, and homework problem 7.10, plus questions 8 to 11 of list L14. Five, the capstone: a JSON log aggregator. Six, the empirical side: BenchmarkDotNet, dotnet-counters, dotnet-trace, PerfView, Linux perf, and a startup methodology. Seven, pitfalls, in-class exercises, the lab and the readings.
+
+Where this sits. The previous class, class 13, was the operating system, I O and async. This class is the last one. It goes from kernels of code to whole programs: how code gets linked, loaded and compiled, by the JIT, by ReadyToRun or by Native A O T; how sampling profilers see a program; and a method for the capstone. After this class, the capstone lab applies classes 04 to 13 to one realistic tool.
+
+The model-course mapping has three entries. Carnegie Mellon 15-213, lecture 7, Linking, which is CS APP chapter 7. MIT 6.172, lectures 19 to 22, whole-program tuning: Leiserchess, Tuning a TSP Algorithm, and Graph Optimization. And CS APP section 5.14, Identifying and Eliminating Performance Bottlenecks, which covers profilers and Amdahl's law.
+
+The learning goals. By the end of this class you can do seven things. One: explain symbol resolution, relocation, static against dynamic linking, and lazy binding, and map each onto dot net: method stubs, ReadyToRun fix-ups, and Native A O T. Two: decompose startup time and say which terms the JIT, ReadyToRun and Native A O T remove. Three: make a program trim-compatible and A O T-compatible, with source generators and zero warnings in the I L 2000 and I L 3000 series. Four: decide between A O T and JIT with a break-even argument, not a slogan. Five: use Amdahl's law and the statistics of sampling to choose what to fix and how long to profile. Six: use dotnet-counters, dotnet-trace, PerfView, perf and BenchmarkDotNet in the right order. Seven: run and document the loop: profile, then a hypothesis, then one change, then re-measure.
+
+Motivation one. A tool that mostly starts.
+
+A build system starts a command-line tool 5,000 times a day, and each run does about 50 milliseconds of work.
+
+The observed warm start of a small program on this course's machine, the i7-9750H with Windows 11 and dot net 10.0.1: the JIT build takes about 260 milliseconds, and the Native A O T build about 60 milliseconds. These come from question 11 of list L14, rounded.
+
+So the startup share of each run is, for the JIT, 260 out of 310, which is 83.9 per cent; and for A O T, 60 out of 110, which is 54.5 per cent.
+
+The time saved per day is 5,000 runs times 200 milliseconds, which is 1,000 seconds, about 16.7 minutes.
+
+The slide draws two bars to scale. The JIT bar is 260 milliseconds of startup followed by 50 of work. The A O T bar is 60 of startup followed by the same 50 of work.
+
+The key idea: for short-lived processes, startup is the performance. No amount of loop tuning fixes 84 per cent of the time spent before Main does useful work.
+
+Motivation two. The 3 times that became 5 per cent.
+
+A developer makes a parsing method 3 times faster in a micro-benchmark. End to end, the tool gets 5 per cent faster.
+
+Amdahl's law, which comes later in the class, says the overall speedup S equals 1 divided by the sum of 1 minus alpha and alpha over k, where alpha is the share of the time spent in the part you changed and k is how much faster you made it. With k equal to 3 and S equal to 1.05, the method was only about 7 per cent of the run.
+
+Here is the algebra. 1 over S equals 1 minus alpha plus alpha over 3. So alpha equals 1 minus 1 over S, times 3 over 2. With S equal to 1.05: 1 minus 1 over 1.05, times 1.5, which is about 0.071.
+
+Or there is a second explanation: the micro-benchmark measured something the real run does not do. Warm caches, no G C pressure, and tier-one code.
+
+The key idea: a micro-benchmark answers "how much faster is B than A?". Only a whole-program profile answers "does it matter?".
+
+Motivation three. You cannot guess where the time goes.
+
+A log aggregator is profiled with 2,000 C P U samples. Before reading the profile, most people bet on Dictionary lookups. The profile says: parsing, including string Split and the garbage collection it triggers, 60 per cent; aggregation, including Dictionary, 24 per cent; reading lines, 15 per cent.
+
+The slide draws it as inclusive samples to scale: Main at the bottom with 2,000 samples; above it, ParseLine with 1,200, Aggregate with 480, and Read with 300. The source is question 8 of list L14, which is worked example 5 later in this class.
+
+The key idea: profile first. The guess is wrong often enough that skipping the profile is the most expensive shortcut in performance work.
+
+The road map: the life of a program. Six stages in a row. C sharp source; compile, where Roslyn produces I L; link or publish, with I L C and the linker; load, by the operating system loader and the runtime; JIT and tier-up, or none at all under A O T; and steady state. A brace over the middle stages, from link through JIT, says: this class, where startup time comes from. A brace under the last two stages, from JIT through steady state, says: profilers, where run time goes.
+
+Checklist for part one. You should be able to compute the startup share of each run for the JIT and A O T builds in motivation one, and the time saved per day, quoting the machine. You should be able to solve Amdahl's law for alpha from a local 3 times and an end-to-end 1.05. You should be able to give the two explanations for a micro-benchmark win that does not show up end to end. You should be able to say what the profile in motivation three showed, and why it matters that the guess was wrong.
+
+Part two. The formal setup for linking.
+
+Setup one. Three kinds of object file. The definitions come from CS APP third edition, section 7.3.
+
+A relocatable object file, with the extension dot o or dot obj, contains code and data that can be combined with others at link time.
+
+An executable object file contains code and data that can be copied into memory and run directly.
+
+A shared object file, dot so on Linux or dot dll on Windows, is a relocatable file that can be loaded and linked dynamically, at load time or at run time.
+
+The linker combines relocatable files into an executable in two steps. First, symbol resolution: each reference is tied to exactly one definition. Second, relocation: assign addresses, and patch every reference. The source is CS APP sections 7.2 and 7.3.
+
+Setup two. Symbols. The definitions come from CS APP section 7.5.
+
+Global symbols are defined by a module and can be referenced by others: non-static functions and global variables.
+
+External symbols are referenced by a module but defined elsewhere.
+
+Local symbols are static functions and static variables: visible only inside their module.
+
+Automatic variables, the ones on the stack, get no linker symbol at all.
+
+Functions and initialized globals are strong symbols; uninitialized globals are weak. That is section 7.6.1.
+
+The dot net analogue. Public and internal members are metadata rows that other code binds to by token. Locals exist only as JIT stack slots and G C-info entries, as class 09 showed. C sharp has no weak symbols.
+
+Setup three. Relocation. The definitions come from CS APP section 7.7.
+
+The assembler does not know final addresses. For each reference to an unknown location it emits a relocation entry with four fields: the offset, which is where the reference sits in the section; the symbol; the type; and the addend.
+
+Two relocation types matter. R X86 64 PC32: a 32-bit address relative to the program counter, used by calls, jumps and loads relative to the instruction pointer. And R X86 64 32: a 32-bit absolute address.
+
+After merging the sections, the linker knows every run-time address and patches each reference. Worked example 4 runs this algorithm by hand on a call instruction.
+
+Setup four. Static linking, dynamic linking, and loading.
+
+The picture: main dot o and the members of libx dot a both flow into a static executable. A dashed arrow brings in libc dot so, loaded and bound at load time or run time.
+
+Static linking: library code is copied into the executable, and unreferenced members are left out. That is section 7.6.2.
+
+Dynamic linking: the executable records which shared libraries it needs, and the dynamic linker maps and binds them at load time or later. That is section 7.10.
+
+Loading, section 7.9: the loader maps the segments into memory and jumps to the entry point.
+
+The key idea: every one of these steps costs time, at build, load or run time. Which steps run at which moment is exactly what distinguishes the JIT, ReadyToRun and Native A O T.
+
+Checklist for part two. You should be able to define the three kinds of object file and the two steps of linking. You should be able to classify symbols as global, external or local, say which variables get no symbol, and say which symbols are strong and which weak. You should be able to name the four fields of a relocation entry and the two relocation types. You should be able to contrast static linking, dynamic linking and loading, with their CS APP sections.
+
+Part three. The formal setup for dot net, and the vocabulary of profilers.
+
+Setup five. What a dot net assembly is.
+
+An assembly, a dot dll or dot exe file, holds I L, which is a stack-machine bytecode, and metadata tables: types, methods, fields, and references to other assemblies. The source is Richter, chapters 1 and 2.
+
+References are by name and token, not by address: there is nothing to relocate at build time.
+
+At run time the C L R loads assemblies on first use, builds type layouts, called method tables, and compiles methods on their first call.
+
+A framework-dependent app ships its I L plus a small native apphost; the shared runtime is installed separately.
+
+The key idea: a JIT-based dot net program "links" late. Symbol resolution and code generation happen at run time, method by method, and that work is a large part of its startup. The source is the rules file, section "The dot net analogue".
+
+Setup six. Method entry points and stubs.
+
+The definition. Every method starts with an entry point that is a small stub, called the precode. The first call through it invokes the JIT; the JIT compiles the method and back-patches the entry point, so later calls jump straight to the compiled code.
+
+This is lazy binding for code generation: you pay only for methods actually called.
+
+With tiered compilation the entry point is patched again when a better version exists, as the next frames show.
+
+The startup cost per method touched is type loading plus JIT time. A program that touches 5,000 methods before its first output pays 5,000 JIT compilations. The sources are the rules file and Watson, chapter 3, JIT Compilation.
+
+Setup seven. Tiers, O S R and Dynamic P G O. Four definitions.
+
+Tier zero: fast compilation, minimal optimization.
+
+Tier one: full optimization, for methods called often enough.
+
+O S R, on-stack replacement: a long-running loop in tier-zero code moves to optimized code without waiting for the next call.
+
+Dynamic P G O, the default since dot net 8: hot tier-zero code is first re-jitted with instrumentation that records the types seen at virtual and interface call sites, branch frequencies and more; tier one then uses that profile.
+
+The knobs for experiments are environment variables. DOTNET TieredPGO set to 0 turns off Dynamic P G O. DOTNET TieredCompilation set to 0 turns off tiering. DOTNET TC QuickJitForLoops controls whether methods with loops start at tier zero. And DOTNET ReadyToRun set to 0 ignores precompiled code. The rules file lists the first two by their short names, TieredPGO and TieredCompilation. The sources are the rules file, section "Tiered compilation and Dynamic P G O", and class 03.
+
+Setup eight. ReadyToRun. The definition comes from the Book of the Runtime, readytorun-overview.
+
+ReadyToRun stores precompiled native code inside the I L assembly. The code reaches other methods and types through indirection cells that the runtime fixes up at load or at first use, so the native code stays valid when a dependency is serviced. That property is called version resilience.
+
+Four consequences. Startup improves, because most methods need no JIT on first call. Hot methods are still re-jitted at tier one with Dynamic P G O, so the steady state stays JIT quality. Files are larger, since they hold I L and native code, and the JIT is still present. And the switch is the publish property PublishReadyToRun set to true. The source is the rules file, section "ReadyToRun".
+
+Setup nine. Native A O T and trimming. The definitions come from MS Learn, Native AOT deployment.
+
+Native A O T: the whole program plus the runtime is compiled ahead of time and statically linked into one native executable. There is no JIT at run time.
+
+Trimming: before compiling, unreachable code is removed by a whole-program reachability analysis.
+
+The benefits: fast startup, a smaller working set, a single file, and no runtime install.
+
+The limits: no runtime code generation, so no Reflection Emit and no loading assemblies at run time; reflection works only on what the trimmer sees or is told about; no Dynamic P G O; one build per operating system and architecture; and a native toolchain on the build machine. The source is the rules file, section "Native A O T".
+
+Setup ten. Profiler vocabulary. Four definitions.
+
+A sample is a snapshot of one thread's instruction pointer and call stack, taken every period. The period is set by a timer, or by an overflow of a P M U counter.
+
+The exclusive samples of a function f, also called self samples, are the samples with f on top of the stack. The inclusive samples are the samples with f anywhere on the stack. Inclusive equals exclusive plus the inclusive samples of the callees.
+
+A flame graph has one box per stack frame. Width is the share of samples. The vertical axis is stack depth. The horizontal order is alphabetical, because frames are merged by name; it is not time.
+
+The C P U view counts samples of running threads only. The thread-time view also records where threads were blocked. The source is the rules file, section "Sampling profilers".
+
+Checklist for part three. You should be able to say what an assembly contains and why there is nothing to relocate at build time. You should be able to describe the precode stub and back-patching, and call it lazy binding for code generation. You should be able to define tier zero, tier one, O S R and Dynamic P G O, and name the four environment knobs. You should be able to define ReadyToRun, version resilience, Native A O T and trimming, and list Native A O T's benefits and limits. You should be able to define a sample, exclusive and inclusive samples, a flame graph, and the C P U and thread-time views.

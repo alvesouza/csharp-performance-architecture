@@ -98,10 +98,11 @@
 
 {\footnotesize\noindent\textbf{Instructions.} Scope: \texttt{rules/06\_memory-hierarchy.md} and the deck
 \texttt{Aula/\allowbreak class-06/\allowbreak class-06-memory-hierarchy.pdf}. Questions 1--5 are real exercises from Bryant and
-O'Hallaron, \textit{Computer Systems: A Programmer's Perspective}, 3rd ed.\ (CS:APP), Ch.~6; their
-statements are reproduced from the book PDF and what they refer to follows in a \emph{Referenced
-material} block. Questions 6--10 are original (C\# and cache-geometry exercises; the C\#/.NET books have no
-exercises) and say so in their \emph{Origin} line. \texttt{Listas/check/L06-check.py} replays every access
+O'Hallaron, \textit{Computer Systems: A Programmer's Perspective}, 3rd ed.\ (CS:APP), Ch.~6, and Question 6
+from Bakhvalov, \textit{Performance Analysis and Tuning on Modern CPUs}, 2nd ed., Ch.~3; their
+statements are reproduced from the book PDFs and what they refer to follows in a \emph{Referenced
+material} block. Questions 7--10 are original (C\# and cache-geometry exercises; the C\#/.NET books and
+Drepper's paper have no exercises) and say so in their \emph{Origin} line. \texttt{Listas/check/L06-check.py} replays every access
 pattern on a small LRU cache simulator and asserts every number; the C\# program in
 \texttt{Listas/check/L06/} checks the array layouts of Question 9. Show your steps.\par}
 
@@ -420,37 +421,47 @@ numbers the doubled cache holds only half of the grid. The printed part B also l
 \end{sol}
 
 % ---------------------------------------------------------------- Q6
-\questao{Geometry of a real L1 and TLB reach (basic).}
-\origem{original exercise on cache geometry and the TLB, built on \texttt{rules/06\_memory-hierarchy.md},
-``Cache organization'' and ``TLB'' (self-check questions 1 and 7); deck class 06, slides ``Cache
-organisation'' and ``Hardware prefetching and the TLB''.}
+\questao{Locality, line size, page size and the TLB (basic).}
+\fonte{Bakhvalov, \textit{Performance Analysis and Tuning on Modern CPUs}, 2nd ed.\ (2024), Ch.~3
+``CPU Microarchitecture'', Questions and Exercises, Questions 3, 4, 7 and 8, printed p.~75 [PDF p.~75];
+no answer in the book (the chapter text, \S3.6--3.8, and the Chapter Summary, p.~76, contain the facts).}
 
-An x86-64 core has a 32 KiB, 8-way set-associative L1 data cache with 64-byte lines; addresses are 48
-bits. Its L1 data TLB has 64 entries for 4 KiB pages, and its L2 cache is 1 MiB.
-\begin{enumerate}[label=(\alph*)]
-\item Give $S$, $s$, $b$ and $t$.
-\item Which bits of a \texttt{double}'s address choose the set? Two addresses that differ by exactly
-4096 bytes: same set or not?
-\item What is the TLB reach? Describe an access pattern that fits in L2 but keeps missing in the TLB.
+\begin{enumerate}[label=\arabic*.]
+\setcounter{enumi}{2}
+\item Describe spatial and temporal locality.
+\item What is the size of the cache line in the majority of modern processors?
+\setcounter{enumi}{6}
+\item What is the default page size in x86 and ARM architectures?
+\item What role does the TLB (Translation Lookaside Buffer) play?
 \end{enumerate}
 \resolespaco
 \begin{sol}
-\begin{notacao}
-\item $S=C/(E\,B)$; $b=\log_2 B$; $s=\log_2 S$; $t=m-s-b$; TLB reach $=$ entries $\times$ page size.
-\end{notacao}
-\passo{a}{$S=32768/(8\cdot 64)=64$, $s=6$, $b=6$, $t=48-6-6=36$.}
-\passo{b}{Bits 5--0 are the offset, bits 11--6 the set index. A difference of $4096=2^{12}$ leaves bits
-11--0 unchanged: same set (and same offset). This is why page-sized strides pile up in one set: only 8
-such blocks can be cached at once.}
-\passo{c}{Reach $=64\times 4\text{ KiB}=256$ KiB. Take a 512 KiB array: it fits in the 1 MiB L2 but spans
-128 pages, twice the TLB's 64 entries. Reading it in random order (or one element per page, round after
-round) needs a translation that is usually not in the TLB, so most accesses pay a page walk although the
-data come from L2. A sequential scan of the same array misses the TLB only once per page (once every 512
-\texttt{double}s).}
-\resposta{(a) $S=64$, $s=6$, $b=6$, $t=36$. (b) Bits 11--6; same set. (c) 256 KiB; e.g.\ page-strided
-or random access over a 512 KiB array.}
-\refbib{\texttt{rules/06\_memory-hierarchy.md}, ``Cache organization'', ``TLB''; CS:APP 3e \S6.4.1,
-\S9.6.2.}
+\passo{3, locality}{\emph{Temporal locality}: a location that was accessed is likely to be accessed again
+soon, so keeping it in a cache pays (a loop accumulator, a hot lookup table). \emph{Spatial locality}:
+locations near an accessed one are likely to be accessed soon, which is why a miss brings a whole cache
+line, not one byte (a stride-1 scan of an \texttt{int[]} uses all 16 \texttt{int}s of each 64-byte line).
+Bakhvalov \S3.6, p.~53, gives these two definitions as the properties the hierarchy is built on.}
+\passo{4, line size}{64 bytes (\S3.6.1, p.~54); the notable exception is the L2 cache of Apple M1/M2 and
+later, which works on 128-byte lines. Consequences in C\#: 64 B is the unit of transfer (an \texttt{int[]}
+stride of 16 elements touches a new line every access) and the unit of coherence (two counters closer than
+64 B written by different threads false-share, unit 11).}
+\passo{7, page size}{The book: 4 KB on x86 and 16 KB on ARM (Chapter Summary, p.~76). Precisely, ARMv8
+supports 4, 16 and 64 KB granules; Apple's macOS uses 16 KB while most ARM Linux distributions use 4 KB.
+Both ISAs also offer huge pages (2 MB and 1 GB on x86).}
+\passo{8, the TLB}{Every load and store uses a virtual address that must be translated to a physical one
+through the page tables, a radix tree whose walk costs several dependent memory accesses. The TLB is a
+small cache of recent translations, looked up in parallel with the L1 (\S3.7.1, p.~63), so a hit costs
+nothing extra and a miss triggers a page walk by hardware walkers. It is itself a hierarchy: on Golden
+Cove (\S3.8.4, p.~71) the L1 DTLB has 96 entries for 4 KB pages (reach $96\times 4\text{ KB}=384$ KB), the
+shared STLB 2048 entries (8 MB); with 2 MB pages the L1 DTLB's 32 entries reach 64 MB. A working set that
+fits in L2 but is spread over more pages than the TLB holds can therefore still be slow (random or
+page-strided access); huge pages raise the reach.}
+\resposta{(3) Temporal: reuse of the same address soon; spatial: use of nearby addresses soon. (4) 64 bytes
+(128 B for Apple's L2). (7) 4 KB on x86; 16 KB on ARM per the book (4 KB is also common on ARM Linux).
+(8) It caches virtual-to-physical translations so that most accesses skip the page-table walk; its reach
+(entries $\times$ page size) is a capacity limit just like a cache's.}
+\refbib{Bakhvalov 2e \S3.6--3.8; \texttt{rules/06\_memory-hierarchy.md}, ``Cache organization'', ``TLB'';
+CS:APP 3e \S6.2, \S6.4, \S9.6.2.}
 \end{sol}
 
 % ---------------------------------------------------------------- Q7

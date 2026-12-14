@@ -509,14 +509,25 @@ $1/C$; both meet when $k\ge L\cdot C$.
 \end{notacao}
 \passo{a}{$k\ge 4\times 2=8$; CPE $=1/C=0.5$. With $k=4$, CPE $=L/k=1$.}
 \passo{b}{FP multiply: $L=5$, $C=2$: $k\ge 10$, CPE $0.5$. FP add: $L=3$, $C=1$: $k\ge 3$, CPE $1$.}
-\passo{c}{x86-64 without AVX-512 has 16 vector registers; 16 accumulators plus the loaded values and
-loop temporaries do not fit, so the JIT spills accumulators to the stack. Each spilled accumulator adds a
-store and a load per iteration, and the store-to-load forwarding latency joins the chain. In the
-disassembly: \texttt{vmovsd qword ptr [rsp+...]} stores and reloads inside the loop body.}
-\resposta{(a) 8 accumulators, CPE 0.5. (b) 10 for FP multiply, 3 for FP add. (c) Register spills:
-stack loads and stores in the loop, slower than 8--10 accumulators.}
-\refbib{\texttt{rules/04\_pipelines-ilp.md}, ``Two bounds'', ``Limiting factors''; CS:APP 3e \S5.9.1,
-\S5.11.1.}
+\passo{c}{First, nothing is gained: beyond $k=L\cdot C=10$ the multiply is already at the throughput bound
+$1/C$, so 16 accumulators cannot beat 8--10. Whether they also cost registers depends on the code the JIT
+emits. x86-64 without AVX-512 has 16 vector registers (\texttt{xmm0--15}). On .NET 10 (Tier1, i7-9750H) the
+$16\times16$ loop does \emph{not} spill: each load folds into the memory operand of \texttt{vmulsd}
+(\texttt{vmulsd xmm14, xmm14, qword ptr [rax+8*r10]}), so the 16 registers hold exactly the 16
+accumulators. The visible cost is in the prologue and epilogue: Windows treats \texttt{xmm6--15} as
+callee-saved, so the method saves and restores ten registers with \texttt{vmovaps}. Spills start above 16:
+with 20 accumulators some of them live in stack slots, and the loop body shows
+\texttt{vmovsd qword ptr [rsp+...]} stores and reloads, one store and one reload per spilled chain per
+iteration, with store-to-load forwarding latency added to that chain. Measured in deck 04: CPE 1.21 at
+$16\times16$, 1.53 at $20\times20$ (CS:APP 3e \S5.11.1). The general rule stays: when accumulators plus
+temporaries exceed the register file, the compiler spills.}
+\resposta{(a) 8 accumulators, CPE 0.5. (b) 10 for FP multiply, 3 for FP add. (c) No speed-up over 8--10
+(the throughput bound is already reached). On .NET 10 x64 the 16 accumulators still fit in
+\texttt{xmm0--15} because loads fold into \texttt{vmulsd}; the disassembly shows only ten
+\texttt{vmovaps} saves/restores of \texttt{xmm6--15} in the prologue/epilogue. Register spills
+(\texttt{vmovsd [rsp+...]} stores and reloads inside the loop, slower) appear at 20 accumulators.}
+\refbib{\texttt{rules/04\_pipelines-ilp.md}, ``Two bounds'', ``Limiting factors''; deck class 04,
+``Register limits: 16 accumulators fit, 20 spill''; CS:APP 3e \S5.9.1, \S5.11.1.}
 \end{sol}
 
 % ---------------------------------------------------------------- Q8

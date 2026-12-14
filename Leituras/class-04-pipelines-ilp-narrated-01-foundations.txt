@@ -1,0 +1,181 @@
+Class 04, Pipelines and Instruction-Level Parallelism. Part 1 of 5: the opening, motivation and formal setup.
+
+Class 04. Pipelines, Instruction-Level Parallelism and the Code-Optimisation Playbook. A narrated listening version.
+
+High-Performance C sharp through Computer Architecture. A self-study course.
+
+How to listen.
+
+This is the spoken version of class 04, built from the rebuilt class 04 slide deck, every frame of it, and from the unit rules file for pipelines and instruction-level parallelism. It carries the same content as those two sources, re-voiced for the ear. Where the deck and the rules file disagree, the narration follows the deck, which is newer, and mentions the rules-file variant once.
+
+There are thirteen teaching parts, in the order of the deck. Part one places the class in the course. Part two is the motivation. Part three is the formal setup: latency, throughput, cycles per element, pipelines, hazards, dependences and the characteristics of an operation. Part four is pipelining, with a proposition, its corollary and three worked examples. Part five is the out-of-order superscalar core. Part six is the two bounds, latency and throughput, and how many accumulators a loop needs. Part seven is the optimisation playbook in C sharp, listing by listing. Part eight is bounds-check elimination. Part nine is five more worked examples. Part ten is the empirical side: measuring cycles per element with BenchmarkDotNet and a calibrated clock. Part eleven is pitfalls. Part twelve is five in-class exercises. Part thirteen is the wrap-up: the lab, the readings, the self-check questions, the summary and the next class.
+
+Then come seven support parts, which are where listening beats reading: a pitfall review, a spoken formula sheet, the implementation routines, the reading route and exercises, a self-test, a glossary, and the whole topic in five lines.
+
+The file is long, so it is also available as five separate tracks. Track one holds parts one to three, the foundations. Track two holds parts four to six, the core theory. Track three holds parts seven and eight, the playbook and bounds checks. Track four holds parts nine to thirteen, the worked examples, the measurement, the pitfalls, the exercises and the wrap-up. Track five holds the support parts.
+
+Three conventions. First, every formula is spoken in words, the way you would dictate it to someone writing on a board, and then its meaning is said. Second, no code is ever read aloud. C sharp, C, assembly listings and benchmark attributes are described as the order of operations they perform: what goes in, which group of instructions does what, in sequence, and the one trap. Third, every table and every pipeline diagram is walked as a spoken enumeration, cycle by cycle where the point depends on it.
+
+One scope rule governs the whole course: every performance claim is a ratio against a baseline, measured in the same run, on a CPU you name. Absolute nanoseconds from someone else's machine are not evidence.
+
+When this narration quotes a measured number, it names the machine and the runtime with it. The course's reference machine is the Intel Core i7-9750H, a Coffee Lake laptop part, running dot NET 10. Numbers that come from a textbook, from its reference machine, or from an exercise, are said to come from there, not from that machine.
+
+Two book names recur. The book by Bryant and O'Hallaron, Computer Systems: A Programmer's Perspective, third edition, is called CS APP here. The book by Hennessy and Patterson, Computer Architecture: A Quantitative Approach, sixth edition, is called Hennessy and Patterson.
+
+Part one. Where this class sits.
+
+This part covers the title frame, the agenda, the frame called where this sits, and the learning goals.
+
+The class title is Pipelines, I L P and the Code-Optimisation Playbook. I L P stands for instruction-level parallelism: the ability of one core to work on several instructions at the same time. The course is High-Performance C sharp through Computer Architecture.
+
+The agenda has ten items. One, motivation: the same order n work, at very different speeds. Two, definitions: latency, throughput, cycles per element, pipeline, hazards, dependences. Three, pipelining: throughput, latency and their limits. Four, the out-of-order superscalar core. Five, the two bounds and the number of accumulators. Six, the CS APP playbook in C sharp, listing by listing. Seven, bounds-check elimination in RyuJIT, the dot NET just-in-time compiler. Eight, worked examples, from CS APP chapters 4 and 5, from Hennessy and Patterson chapter 3, and from the course exercise list L04. Nine, the empirical side: cycles per element with BenchmarkDotNet, clock calibration, statistics, hardware performance counters, and profiling. Ten, pitfalls, exercises, the lab and the readings.
+
+Where this sits. The previous class, class 03, was the machine code the JIT emits.
+
+This class is about how a modern core executes that code, and how to restructure loops so the core can execute several operations per cycle.
+
+The next class, class 05, is what happens when the core guesses a branch wrong.
+
+The model-course lectures behind this class are two. CMU 15-213, lecture 15, Code Optimization, which follows CS APP chapter 5. And MIT 6.172, fall 2018, lecture 2, Bentley Rules for Optimizing Work.
+
+The learning goals. By the end of this class you can do six things.
+
+One. Explain pipelining, hazards and out-of-order superscalar execution well enough to predict a loop's speed.
+
+Two. Compute a loop's latency bound and throughput bound from latency, issue time and capacity.
+
+Three. Find the critical path, the loop-carried dependency chain, in C sharp and in its disassembly.
+
+Four. Apply code motion, local accumulators, unrolling, multiple accumulators and reassociation in C sharp, and know why the JIT will not do the last two for double.
+
+Five. Recognise when RyuJIT removes bounds checks, and when Unsafe is justified.
+
+Six. Measure cycles per element with BenchmarkDotNet and a clock calibration, and compare it with the prediction.
+
+The unit rules file words its sixth goal differently: use the Bentley rules as a checklist, to reduce the work before doing the work faster. The deck keeps the Bentley rules too, in part eight, and adds measurement as the sixth goal. Both are covered here.
+
+Checklist for part one. You should be able to say what this class adds to class 03, name the class that follows it, and name the two model-course lectures behind it.
+
+Part two. Motivation.
+
+This part covers three frames: the combine family from CS APP chapter 5, the same family measured on the course machine, and the question of this class.
+
+The combine family. CS APP chapter 5 takes one task, combining all the elements of a vector, here the product of a double array, and rewrites it seven times. The frame walks the seven versions in three columns: the version, the change it makes, and the limit it attacks.
+
+combine1 calls an accessor for every element and re-reads the length every iteration. Its limit is procedure-call overhead.
+
+combine2 hoists the length out of the loop. The limit it attacks is loop inefficiency.
+
+combine3 accesses the array directly but accumulates through a pointer. The frame gives it no limit attacked: it is a step on the way, and it exposes the next problem.
+
+combine4 accumulates in a local variable. The limit it attacks is redundant memory references.
+
+combine5 unrolls the loop k by one: k elements per iteration, one accumulator. The limit it attacks is loop overhead.
+
+combine6 unrolls k by k: k elements per iteration and k accumulators. The limit it attacks is the latency bound.
+
+combine7 unrolls k by one a, where a stands for reassociate: it changes the parentheses. The limit it attacks is also the latency bound.
+
+All seven compute the same product of a double array, with the same order n cost, and the same result up to rounding.
+
+Measured on the course machine. The frame shows four rows, each with its mean time, its ratio against combine1, and an estimated cycles per element. These were measured with BenchmarkDotNet 0.15.8, DefaultJob, on dot NET 10.0.1, Windows 11, on the Intel Core i7-9750H, the product of 1,000 doubles. The cycles per element are derived as 8 times the version's time divided by the time of a calibration loop called IntChain, explained in part ten.
+
+combine1, with calls and a field accumulator: a mean of 6,835.6 nanoseconds, ratio 1.00, about 14.5 cycles per element.
+
+combine4, with a local accumulator: 1,726.3 nanoseconds, ratio 0.26, 3.65 cycles per element.
+
+combine6, two by two, meaning two elements per iteration and two accumulators: 915.2 nanoseconds, ratio 0.14, 1.94 cycles per element.
+
+Sixteen by sixteen: 573.9 nanoseconds, ratio 0.08, 1.21 cycles per element.
+
+Same work, 12 times apart. And the step from combine4 to two by two changes one register name in the loop, as you will see in the next sections, and halves the time.
+
+The question of this class.
+
+All the versions execute the same number of multiplications. The fastest one actually executes more instructions in total than combine4, because it has extra combining at the end, and yet it is several times faster.
+
+So instruction count is not the cost model. What is?
+
+The answer of this class: a loop runs at the speed of its longest chain of dependent operations, unless it runs out of execution resources first. Both limits can be computed before you measure.
+
+The key idea of the frame: the core is a parallel machine. Your loop is fast when it hands the core many independent operations, and slow when every operation waits for the previous one.
+
+Checklist for part two. You should be able to name the seven combine versions and the limit each one attacks. You should be able to quote the four measured rows on the i7-9750H under dot NET 10: combine1 at 14.5 cycles per element, combine4 at 3.65, two by two at 1.94, sixteen by sixteen at 1.21. And you should be able to state the cost model of this class: the longest dependency chain, unless resources run out first.
+
+Part three. Formal setup.
+
+This part covers five frames: definitions of latency, throughput and cycles per element; the definition of a pipeline; hazards; dependences; and the characteristics of an operation from CS APP section 5.7.2.
+
+Definitions: latency, throughput, cycles per element.
+
+The latency of an operation is the number of cycles from when its inputs are ready to when its result is usable by a dependent operation.
+
+Throughput is the rate at which operations complete in steady state, in operations per cycle.
+
+C P E, cycles per element, comes from CS APP section 5.2. For a loop over n elements, fit the time as a straight line: T of n is approximately a plus C P E times n. Here a is a fixed overhead, the call, the setup and the tail, and C P E is the slope.
+
+Latency and throughput are different questions: pipelined hardware raises throughput without lowering latency. Cycles per element is the unit in which both limits of this class are stated, and the unit in which we measure.
+
+Definition: pipeline. This comes from CS APP section 4.4 and Hennessy and Patterson appendix C.
+
+A pipeline splits the work of each instruction into k stages, separated by pipeline registers. On each clock edge every instruction moves one stage forward, so up to k instructions are in flight at once.
+
+Two facts follow. The clock period equals the delay of the slowest stage plus the register overhead. And in steady state one instruction completes per cycle, even though each one takes k cycles.
+
+The frame draws the classic picture: four instructions, numbered 0 to 3, going through five stages. The stages are instruction fetch, I F; instruction decode, I D; execute, E X; memory, M E M; and write-back, W B. Each instruction starts one cycle after the previous one. Walk it cycle by cycle.
+
+Cycle 1: instruction 0 is in fetch.
+
+Cycle 2: instruction 0 is in decode, instruction 1 is in fetch.
+
+Cycle 3: instruction 0 executes, instruction 1 decodes, instruction 2 is fetched.
+
+Cycle 4: instruction 0 is in memory, instruction 1 executes, instruction 2 decodes, instruction 3 is fetched.
+
+Cycle 5: instruction 0 writes back and is done. Instruction 1 is in memory, instruction 2 executes, instruction 3 decodes. The pipeline is now as full as four instructions can make it.
+
+Cycle 6: instruction 1 completes. Cycle 7: instruction 2 completes. Cycle 8: instruction 3 completes.
+
+So each instruction still takes five cycles from fetch to write-back, but after the first one finishes, one more finishes every cycle. Four instructions take eight cycles, not twenty.
+
+Definition: hazards. This follows Hennessy and Patterson appendix C, section C.2.
+
+A hazard is a situation that prevents the next instruction from executing in its designated cycle. There are three kinds.
+
+A data hazard: an instruction needs a result that is not yet produced. Forwarding, also called bypass, hides some of them by sending a result straight from the unit that made it to the unit that needs it; the rest stall. And the important sentence for this class: loop-carried dependencies are data hazards that repeat every iteration.
+
+A control hazard: the next fetch address depends on a branch that is not yet resolved. The answer is to predict and speculate, which is class 05.
+
+A structural hazard: two instructions need the same unit in the same cycle, for example when there is only one divider.
+
+Hazards are why the ideal of one instruction per cycle per pipeline is not reached. Most of this class is about data hazards.
+
+Definition: dependences. This follows Hennessy and Patterson section 3.1. Take two instructions, i before j.
+
+A true dependence, also called a data dependence or read after write, R A W: j reads a value that i writes.
+
+An anti-dependence, write after read, W A R: j writes a name that i reads.
+
+An output dependence, write after write, W A W: both write the same name.
+
+Write after read and write after write are name dependences. No value flows between the two instructions; they merely happen to use the same register name. Renaming the register removes them. Only true dependences constrain an out-of-order core.
+
+Two more definitions. A loop-carried dependence is a true dependence from iteration t to iteration t plus one. The example is acc equals acc times d of i: each iteration needs the accumulator the previous iteration produced.
+
+The critical path is the longest chain of true dependences through the whole loop.
+
+Definition: operation characteristics, from CS APP section 5.7.2.
+
+Three numbers describe an operation. L, the latency: the cycles until the result is usable. The issue time: the minimum number of cycles between two independent operations on one unit; an issue time of 1 means the unit is fully pipelined. And C, the capacity: the number of units that can perform the operation.
+
+The frame reproduces CS APP figure 5.12, for that book's reference machine, an Intel Core i7 of the Haswell generation. These are book numbers, not numbers from the course machine. Walk the table by operation, integer first, then floating point.
+
+Addition. Integer: latency 1, issue 1, capacity 4. Floating point: latency 3, issue 1, capacity 1.
+
+Multiplication. Integer: latency 3, issue 1, capacity 1. Floating point: latency 5, issue 1, capacity 2.
+
+Division. Integer: latency 3 to 30, issue 3 to 30, capacity 1. Floating point: latency 3 to 15, issue 3 to 15, capacity 1. Division is the one operation that is not fully pipelined: its issue time equals its latency.
+
+Your core differs. The course machine is a Coffee Lake, of the Skylake family. Take L and C from Agner Fog's instruction tables or from the uops dot info site, or measure them, as this class does in part ten. The rules file adds the same warning in its own words: do not reuse textbook numbers for a different CPU.
+
+Checklist for part three. You should be able to define latency, throughput and cycles per element, and write the straight-line fit T of n approximately a plus C P E times n. You should be able to walk the five-stage pipeline diagram cycle by cycle and say why four instructions take eight cycles. You should be able to name the three hazards and the three dependences, and say which dependences renaming removes. You should be able to define a loop-carried dependence and the critical path. And you should be able to quote CS APP's Haswell numbers: floating-point add latency 3 and capacity 1, floating-point multiply latency 5 and capacity 2, integer add latency 1 and capacity 4.

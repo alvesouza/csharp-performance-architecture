@@ -1,0 +1,321 @@
+Class 13, The operating system, I O, and async, part 5 of 5: pitfalls, exercises, the lab, and review. A narrated script for listening, one track of the full class narration.
+
+Two abbreviations come up all the time. I O means input and output. IOCP means I O completion ports, the Windows completion mechanism. Other names, such as epoll, kqueue and io uring, are explained when they first appear.
+
+Part eight. The deck's pitfalls, misconceptions, in-class exercises, and the lab.
+
+The deck has four pitfall frames: blocking where you should wait; ValueTask and allocation; bytes, buffers and files; and Pipelines and contexts. They are given in full in the support part on pitfalls, as error and correction. One symptom summary belongs here: low CPU, a rising thread count, a rising pool queue, and latency in seconds. The cause: a blocking call on an async path.
+
+Misconceptions. Six, each with its correction.
+
+"Async makes I O faster." Correction: one operation takes as long as before; async serves more operations per thread.
+
+"Async runs on another thread." Correction: while waiting, it runs on no thread; before and after, on whichever thread the context chooses.
+
+"More threads fix latency." Correction: only if the bottleneck is blocked threads, and then removing the blocking is the fix.
+
+"ValueTask is always faster." Correction: only when synchronous completion is common.
+
+"Linux async file I O is like sockets." Correction: it runs blocking calls on pool threads.
+
+"A system call is a slow function call." Correction: it is a trap, with a mode switch, kernel work, and disturbance to caches and the translation lookaside buffer.
+
+In-class exercise one. How many threads? Origin: an original exercise on Little's law, built on the corollary frame.
+
+A request uses 4 milliseconds of CPU and then waits 96 milliseconds for a database. Requests arrive at 500 per second. One: how many threads are held on average if each request blocks a thread for its whole duration? Two: how many are busy on average with await? Three: what does the ratio tell you, and what is the ceiling of one core in requests per second?
+
+Pause here and answer before going on.
+
+One. Blocking: L equals lambda times the quantity c plus w, which is 500 times 0.100, which is 50 threads.
+
+Two. Async: L equals lambda c, which is 500 times 0.004, which is 2 busy threads on average.
+
+Three. The ratio is 1 plus w over c, which is 1 plus 96 over 4, which is 25. The CPU ceiling per core is 1 over c, which is 250 requests per second. So 500 requests per second needs at least 2 cores' worth of CPU, whatever the I O model.
+
+The key idea: async removes the w term from the thread count; it never removes the c term from the CPU budget.
+
+In-class exercise two. Interrupt budget. Origin: an original exercise on proposition 1, built on Modern Operating Systems problems 5.8 and 5.12, worked example 3.
+
+A network card receives 100,000 packets per second. Handling one interrupt costs 5 microseconds of CPU. One: what share of one core goes to interrupts with one interrupt per packet? Two: with interrupt coalescing of 32 packets per interrupt, at the same 5 microseconds per interrupt? Three: what does coalescing cost in exchange?
+
+Pause here and answer before going on.
+
+One. u equals r c, which is 100,000 times 5 microseconds, which is 0.5: half a core.
+
+Two. r is 100,000 over 32, which is 3,125 interrupts per second. u is 3,125 times 5 microseconds, which is 1.5625 per cent of a core.
+
+Three. Latency: a packet may wait until 31 more arrive, or a timer fires, before anyone looks at it. Batching trades per-event CPU for delay; it is the same trade as Nagle's algorithm, file stream buffering and pipelined completions.
+
+In reality the per-interrupt cost grows a little with the batch size; the point is the 1 over k factor.
+
+In-class exercise three. Another split. Origin: an original exercise on advance-to, built on worked example 7.
+
+The packets are: "ab", newline, "cd"; then newline, "ef"; then "g", newline. Using the same reader loop as worked example 7: one, which lines does the correct version produce, the one that advances to the remaining buffer's start and end? Two, which lines does the buggy version produce, the one that advances to the end of the whole result buffer? Three, which test would have caught the bug with the fewest packets?
+
+Pause here and answer before going on.
+
+One. Correct: packet 1 gives "ab" and keeps "cd". Packet 2 completes "cd" and keeps "ef". Packet 3 completes "efg". Lines: ab, cd, efg.
+
+Two. Buggy: packet 1 gives "ab" and drops "cd". Packet 2 starts with a newline, so it yields an empty line, and drops "ef". Packet 3 gives "g". Lines: ab, an empty line, g.
+
+Three. Any message split once mid-line: two packets, for example "a" and then "b", newline; the buggy version yields just "b". Test every split point of a message. Both outputs were asserted by a small simulation in the deck's scratch numbers script.
+
+In-class exercise four. Read the counters. Origin: an original exercise on diagnosis, built on the dotnet-counters frame.
+
+Under load, a service shows CPU at 96 per cent, a thread pool thread count stable at 12 on a 12-thread machine, a thread pool queue length of 0 to 3, and a 99th-percentile latency that is high and rising with load. One: is this thread-pool starvation? Two: which tool do you open next, and what do you look for? Three: would converting the handlers to async help?
+
+Pause here and answer before going on.
+
+One. No. Starvation is low CPU with a growing thread count and queue. Here the CPU is saturated and the pool is calm: the service is CPU-bound.
+
+Two. A CPU sampling profile, from dotnet-trace or PerfView's CPU stacks, as in class 14. Find the widest frames and attack c, as in classes 04 to 10. Check the per cent time in garbage collection and the allocation rate.
+
+Three. Not by itself. Async removes waiting from thread counts, not CPU work. It helps only if part of the latency is queueing behind blocked threads, which the counters rule out.
+
+The lab brief.
+
+The folder is the lab 13 OS I O async folder under Labs, with new projects Lab13 EchoServer and Lab13 LoadGen.
+
+The task: a TCP line-echo server, first with a stream reader and sync-over-async, version one, then with Pipelines and ValueTask, version two. Load it with C concurrent clients, for example 100, 500 and 1,000.
+
+Measure: requests per second and the 50th and 99th percentile latencies at the client; the dotnet-counters thread count and pool queue length; and allocations per request, as the allocation rate divided by the request rate.
+
+The targets: no starvation in version two, meaning a queue length near 0 at the highest C; version two at least 2 times the requests per second of version one; and at least 80 per cent fewer bytes allocated per request.
+
+Record: CPU, core count, operating system, which says IOCP or epoll path, runtime version, and client and server placement.
+
+The next class: whole-program performance, the capstone. How a program gets from disk to its first instruction: linking, loading, the JIT, ReadyToRun, and Native AOT. How sampling profilers see a whole program, including the thread-time views used today. And Amdahl's law to decide what to fix, with the capstone method: profile, hypothesis, one change, re-measure. To prepare: read Computer Systems: A Programmer's Perspective, chapter 7, Linking, and section 5.14; and install dotnet-trace and dotnet-counters as global dotnet tools.
+
+Checklist for part eight. You should be able to correct the six misconceptions. You should be able to compute 50 against 2 threads and the ratio 25, the half-core and 1.5625 per cent interrupt shares, both outputs of the ab, cd, efg split, and diagnose the CPU-bound counters. You should be able to state the lab's task, measures, targets and what to record.
+
+Support part one. Pitfalls.
+
+Each pitfall is said as the error, then the correction. Four groups, as in the deck.
+
+Group one, blocking where you should wait.
+
+The error is reading result, calling wait, or calling get-awaiter then get-result on a pool thread. The correction is await all the way up, because under load this starves the pool, as worked example 6 shows.
+
+The error is wrapping synchronous I O in Task Run to "make it async". The correction is a truly asynchronous API, because Task Run still blocks a thread, just a different one.
+
+The error is blocking inside parallel-for bodies or inside lock regions while waiting for I O. The correction is to keep waits out of those regions and use asynchronous waits.
+
+The error is async void outside event handlers. The correction is to return a Task, because with async void exceptions crash the process and callers cannot await.
+
+The error is "fixing" starvation with set-min-threads of 1000. The correction is removing the blocking call, because extra threads cost memory and scheduling, and the next traffic spike exceeds them.
+
+Group two, ValueTask and allocation.
+
+The error is awaiting a ValueTask twice, storing it in a field for later, or awaiting it concurrently. The correction is to await it exactly once, or call as-task once.
+
+The error is returning ValueTask from methods that almost always suspend. The correction is Task, because ValueTask gives no gain there and adds restrictions.
+
+The error is assuming async methods "allocate a lot" or "allocate nothing". The correction is proposition 3: it depends on suspension and on the return type. Measure.
+
+The error is making every tiny helper async with an await at the end. The correction is to let a method that only forwards return the inner task directly, watching using scopes and exception stacks when you do, because each layer can add a state machine.
+
+The error is pooling builders everywhere. The correction is to pool only hot, frequently suspending methods, because pooling costs bookkeeping on cold ones.
+
+Group three, bytes, buffers and files.
+
+The error is ignoring short reads. The correction is read-exactly, read-at-least, or a loop, because a read may return fewer bytes than asked.
+
+The error is tiny reads and writes. The correction is to buffer or use Pipelines, because each costs a system call, by proposition 2.
+
+The error is a stream reader's read-line-async per small message in a server hot path. The correction is Pipelines, because the stream reader allocates one string per line and copies through a decoder.
+
+The error is reading all text or all lines of a multi-gigabyte file. The correction is streaming, because those calls put the whole file in memory, on the large object heap.
+
+The error is touching a buffer still owned by an in-flight operation. The correction is to leave it alone until the operation completes.
+
+The error is benchmarking file I O with a warm page cache and calling it disk speed. The correction is to state the cache state and test cold runs properly.
+
+Group four, Pipelines and contexts.
+
+The error is advancing to the end of the whole result buffer when the last message is incomplete. The correction is advancing consumed to the start of the remaining buffer and examined to its end, because otherwise the partial message is lost, as worked example 7 shows.
+
+The error is passing an examined position before the end when you looked at everything. The correction is examined at the end, because otherwise the reader wakes on the same bytes and spins.
+
+The error is forgetting to complete the reader and the writer. The correction is to complete both, because otherwise the other side waits forever.
+
+The error is holding a read-only sequence after advance-to. The correction is to copy or finish with it first, because its segments are back in the pool and will be overwritten.
+
+The error is forgetting configure-await false in libraries used by UI apps, which deadlocks with a blocking result read. The correction is configure-await false in library code. And the opposite error is adding it in ASP dot net Core and believing it changes throughput there; it does not, because there is no synchronization context.
+
+Support part two. Spoken formula sheet.
+
+Pause after each item's name, say the formula yourself, then hear the answer.
+
+Formula one, per-event share. u equals r times c. The ceiling is r max equals 1 over c per core. Batching k events into one divides the rate, and the share, by k.
+
+Formula two, batching reads. T of b equals the ceiling of N over b, times c sys, plus N times c copy. It falls toward the floor N times c copy.
+
+Formula three, Little's law. L equals lambda times W, for a stable system over a long period.
+
+Formula four, blocking threads. N block equals lambda times the quantity c plus w.
+
+Formula five, async threads. N async equals lambda times c.
+
+Formula six, the ratio. N block over N async equals 1 plus w over c.
+
+Formula seven, the async throughput ceiling. From 1 over the quantity c plus w, to 1 over c per thread of CPU.
+
+Formula eight, the single-threaded server. Mean time 12 plus one third of 75 equals 37 milliseconds; 27.0 requests per second; multithreaded, 1000 over 12 equals 83.3.
+
+Formula nine, interrupt cost. 34 words pushed and 34 popped, 68 times 5 nanoseconds equals 340 nanoseconds; ceiling about 2.94 million per second.
+
+Formula ten, the printer. 50 times 80 times 6 equals 24,000 characters per minute, 400 per second; times 50 microseconds equals 2 per cent.
+
+Formula eleven, the network packet. 4.096 milliseconds of copies plus 0.8192 milliseconds of wire plus 1 microsecond plus 2 milliseconds of interrupts equals 6.9162 milliseconds; about 148,058 bytes per second.
+
+Formula twelve, the starvation ramp. Capacity equals 240 plus 40 t requests per second. Backlog equals the integral from 0 to 9 of 600 minus 240 minus 40 t, which is 1620 requests.
+
+Formula thirteen, allocations per call on dot net 10.0.1. ValueTask synchronous, 0.0; Task with cached 5, 0.0; Task uncached, 72.0; Task suspending, 191.9 bytes.
+
+Formula fourteen, read counts. 1 gibibyte in 1 kibibyte reads is 1,048,576 calls; in 64 kibibyte reads, 16,384 calls.
+
+Support part three. Implementation routines, described.
+
+Routine one, the Pipelines line-echo server. Wrap the socket in a network stream, make a pipe reader and writer, then loop: read, cut every complete line and write it back with a newline, flush, advance consumed to the remaining start and examined to the end, and stop when the reader reports completion; then complete both ends. The trap: advancing to the end of the whole buffer.
+
+Routine two, try-read-line. Find the newline; if absent, return false; otherwise slice out the line and slice the buffer past the newline. The trap: copying bytes instead of slicing views.
+
+Routine three, ValueTask fast path. A non-async public method returns a ValueTask wrapping a buffered byte when one is available, and otherwise calls a private async refill routine that reads from the stream, throws at end of stream, and returns the first byte. The trap: marking the public method async, which builds a state machine on every call.
+
+Routine four, pooled async path. Mark a hot async ValueTask method with the pooling builder attribute, await the socket receive, and decode the received bytes. The trap: pooling cold methods.
+
+Routine five, the async-over-sync fix. Replace a blocking result read of the HTTP client's get-string-async with an await of it, all the way up. The trap: hiding the symptom with more threads.
+
+Routine six, positioned parallel reads. Open a handle with the asynchronous option, split the file into 1 mebibyte blocks, and in an async parallel loop rent a pooled buffer, read the block at its explicit offset, count newlines into that block's own slot, and return the buffer. The trap: a shared file position, or a shared counter.
+
+Routine seven, the allocation-per-call harness. Warm up 1000 calls, read total allocated bytes precisely, run N calls waiting only on incomplete ones, read again, and divide by N. The trap: no warm-up, which counts tier-0 and first-call allocations.
+
+Routine eight, the split-point parser test. Feed packets through an in-memory pipe one at a time, parse lines after each, advance correctly, and assert the exact list of lines for every split of a message. The trap: testing only whole messages.
+
+Support part four. Reading route.
+
+Addresses only.
+
+Bryant and O'Hallaron, Computer Systems: A Programmer's Perspective, third edition, chapter 8, Exceptional Control Flow, including sections 8.1.2, 8.1.3, 8.2 and 8.2.5; and chapter 10, System-Level I O, including sections 10.1 to 10.5 and 10.8 to 10.9. Practice problems 10.1, 10.2 and 10.5 on printed pages 931 and 944 to 946, with answers on printed pages 951 to 952.
+
+Richter, CLR via C sharp, fourth edition, chapter 28, I O-Bound Asynchronous Operations; and chapters 27 to 28 for the thread pool.
+
+Tanenbaum and Bos, Modern Operating Systems, fourth edition, chapter 2, Processes and Threads, with problem 17 on printed page 175, PDF page 206; chapter 5, Input and Output, with problems 8 and 12 on printed page 430, PDF page 461, and problem 15 on printed pages 430 to 431, PDF pages 461 to 462; and chapter 11, Case Study 2: Windows 8.
+
+Stallings, Computer Organization and Architecture, eighth edition, chapter 7, Input and Output, and chapter 8, Operating System Support.
+
+Watson, Writing High-Performance dot net Code, second edition, chapter 4, Asynchronous Programming.
+
+Wagner, More Effective C sharp, second edition, items 27 to 34, on async.
+
+Alls: chapter 8, File and Stream I O; chapter 9, on networked applications; chapter 16, Asynchronous Programming.
+
+Albahari, C sharp 5.0 in a Nutshell: chapter 14, Concurrency and Asynchrony; chapter 15, Streams and I O; chapter 16, Networking.
+
+Online: Microsoft Learn pages on System IO Pipelines and on dotnet-counters; the Book of the Runtime document on runtime async code generation; and Toub, Performance Improvements in dot net 11.
+
+Exercises: list L13, questions 1 to 10, with check programs in the L13 async I O folder and the L13 CS:APP I O folder. The lab is lab 13, OS I O async.
+
+Support part five. Self-test.
+
+Eight questions from the deck. Pause after each and answer aloud.
+
+Question one. Classify interrupt, trap, fault and abort, and give a dot net-visible example of each.
+
+Pause here and answer before going on.
+
+Question two. Why does a context switch cost more than the register save and restore itself?
+
+Pause here and answer before going on.
+
+Question three. Contrast epoll and IOCP. What does dot net do on Linux for sockets, and for files?
+
+Pause here and answer before going on.
+
+Question four. When does an async method allocate, and what exactly is allocated at the first incomplete await?
+
+Pause here and answer before going on.
+
+Question five. State the four usage rules of ValueTask and the bug each one prevents.
+
+Pause here and answer before going on.
+
+Question six. Explain step by step how reading a task's result in a request handler leads to starvation, and which counters show it.
+
+Pause here and answer before going on.
+
+Question seven. In the pipe reader's advance-to, with consumed and examined, what happens if examined is too early, and if consumed is too late?
+
+Pause here and answer before going on.
+
+Question eight. Why must lab results state the runtime version and the cache state?
+
+Pause here and answer before going on.
+
+The rules file has a different eighth question: what does dot net 11 runtime async change compared to the compiler state machine, and why should lab results state the runtime version? The frame on runtime async in part five answers it.
+
+Support part six. Glossary.
+
+Abort: a nonrecoverable synchronous exception that never returns.
+
+Advance-to: the pipe reader call that marks bytes as consumed, released, and as examined, not to be returned again until more arrive.
+
+Awaitable: an expression with a get-awaiter method whose awaiter has is-completed, on-completed and get-result.
+
+Backpressure: a slow consumer making the producer wait, keeping memory bounded.
+
+Completion I O: the kernel performs the operation into your buffer and reports when it is done, as IOCP and io uring do.
+
+Context switch: the kernel saves one thread's context, restores another's, and passes control to it.
+
+Continuation: the rest of an async method after an await.
+
+Coordinated omission: a closed-loop load generator failing to measure the requests it never sent while the server was stuck.
+
+Descriptor: a small integer naming an open file in a process; on Windows, a handle.
+
+Epoll: the Linux readiness mechanism that reports which descriptors are ready.
+
+Execution context: the ambient state, such as async-local values, that flows across every await.
+
+Fault: a potentially recoverable synchronous exception, such as a page fault, that might return to the current instruction.
+
+Interrupt: an asynchronous exception signalled by an I O device.
+
+IOCP: Windows I O completion ports, a completion-based I O mechanism.
+
+Kqueue: the BSD and macOS readiness mechanism.
+
+Little's law: L equals lambda times W for a stable system.
+
+Page cache: the kernel's in-memory cache of file pages.
+
+Pipelines: the System IO Pipelines library of pipe readers and writers over pooled buffers.
+
+Readiness I O: the kernel says when a descriptor is ready, and a non-blocking call then copies the data.
+
+Short count: a read that returns fewer bytes than requested, which is not an error.
+
+Starvation: all pool threads blocked while the continuations that would free them wait in the queue.
+
+Synchronization context: the object that decides where a continuation runs.
+
+System call: a trap into the kernel requesting a service.
+
+Thread pool: the runtime's set of worker threads with local and global queues and hill-climbing growth.
+
+Trap: an intentional synchronous exception, such as a system call, that returns to the next instruction.
+
+ValueTask: a struct holding an inline result, a Task, or a reusable value-task source.
+
+Support part seven. The whole topic in five lines.
+
+One. System calls, interrupts and context switches cost time directly and through cold caches; per-event cost times rate is the CPU share, so batch work per event.
+
+Two. Little's law turns waiting time into threads: blocking needs lambda times c plus w threads, async needs lambda times c.
+
+Three. The operating system reports I O by readiness, epoll and kqueue, or by completion, IOCP and io uring; dot net hides which, not the cost, and completion I O owns your buffer until it finishes.
+
+Four. An async method allocates only when it suspends or returns an uncached Task; ValueTask, value-task sources and pooling remove the rest, and blocking pool threads on async work causes starvation that looks like low CPU and huge latency.
+
+Five. Pipelines parse bytes in place with pooled buffers and backpressure, and advance-to marks consumed against examined.

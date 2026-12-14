@@ -1,0 +1,371 @@
+Class 03, Machine Code, Calling Conventions and the JIT. Part 5 of 6: the empirical side, pitfalls, in-class exercises and wrap-up.
+
+Part ten. The empirical side.
+
+This part covers eight frames: getting the JIT's output; BenchmarkDotNet methodology; the experiment, one call site and two jobs; the measured results; reading the statistics; hardware performance counters; profiling; and threats to validity for JIT experiments.
+
+Getting the JIT's output.
+
+The frame gives four command-line recipes and one attribute, described here as what each does. Any Release build of dot NET 7 or later works; no special runtime is needed. In PowerShell you set each variable on the environment drive before the command.
+
+Recipe one. Set DOTNET JitDisasm to the pattern K03 colon star, then run the program in Release configuration. It prints every method of the class K03, at every tier.
+
+Recipe two. Set DOTNET JitDisasmSummary to 1 and run in Release. It prints the list of methods jitted, with tier and size.
+
+Recipe three. Set DOTNET JitStdOutFile to a file name such as jit dot txt, to write the output to that file instead of the console.
+
+Recipe four. Add DOTNET TieredPGO set to 0 to get the same output without Dynamic PGO.
+
+And the attribute: put DisassemblyDiagnoser, with a maximum depth of 2 and print-source turned on, on a benchmark class. BenchmarkDotNet then writes the listing of the measured code into its artifacts folder.
+
+Three points.
+
+First. With tiering on, JitDisasm prints every tier. Read the last listing whose header says Tier1, or FullOpts.
+
+Second. Background tier-up compiles on another thread, so lines of two listings can interleave in the output. Re-run if a listing looks scrambled.
+
+Third. Run the method enough times, and with pauses, to reach Tier1. The course's dump program loops 8 rounds with 200-millisecond sleeps.
+
+BenchmarkDotNet methodology: what it does for you.
+
+The frame draws six stages in a row. Generate and build a project. Start a new process per job. A pilot stage chooses the number of invocations per iteration. Warm-up iterations. Measured iterations. And finally outlier removal and statistics.
+
+Four points.
+
+A job is a runtime plus JIT settings plus environment variables. A "PGO off" job is just DOTNET TieredPGO set to 0 in that process.
+
+Warm-up runs long enough for tier-up, so the measured iterations run Tier1 code, with PGO if it is on.
+
+Returning the result from the benchmark method makes BenchmarkDotNet consume it, so the JIT cannot delete the work.
+
+The design rule: one JIT decision per comparison. Same data, same loop, one difference: PGO on or off; sealed or not; struct or class.
+
+The experiment: one call site, two jobs.
+
+The benchmark class is DispatchBench. It carries a Config attribute pointing at a nested configuration class, PgoConfig. That configuration adds two jobs. The first is the default job with the identifier PGO-on. The second is the default job with the identifier PGO-off, marked as the baseline, and with the environment variable DOTNET TieredPGO set to 0.
+
+There are four benchmark methods, each returning the sum it computes.
+
+InterfaceMono calls SumAreas on an IShape array that holds only Circles.
+
+InterfaceMixed calls SumAreasMixed on an array of three types in random order.
+
+SealedDirect calls SumAreasSealed on a SealedCircle array.
+
+StructGeneric calls SumAreasStruct on an SCircle array.
+
+Each array has N equal to 10,000 elements. Because the baseline is a job, not a method, the Ratio column is the PGO-on time divided by the PGO-off time, for each method.
+
+The code is in the scratch project of this deck, using the same pattern as the lab, under Labs, Bench, Lab03.
+
+The rules file shows the same two-job pattern with the identifiers "PGO on" and "PGO off" and without marking either as baseline; the deck makes PGO-off the baseline job so that the Ratio column reads directly as the effect of PGO.
+
+Measured: dispatch variants, PGO on versus off.
+
+These numbers were measured with BenchmarkDotNet 0.15.8, the default job, on dot NET 10.0.1, RyuJIT x86-64-v3, Windows 11, on the Intel Core i7-9750H, with N equal to 10,000. The Error columns are in the scratch report. For each method: the time with PGO off, the time with PGO on, the nanoseconds per element with PGO on, the Ratio, and the RatioSD.
+
+InterfaceMono. PGO off, 71.77 microseconds. PGO on, 29.26 microseconds. 2.9 nanoseconds per element. Ratio 0.41. RatioSD 0.06.
+
+InterfaceMixed. PGO off, 212.45 microseconds. PGO on, 141.33 microseconds. 14.1 nanoseconds per element. Ratio 0.67. RatioSD 0.05.
+
+SealedDirect. PGO off, 25.29 microseconds. PGO on, 22.82 microseconds. 2.3 nanoseconds per element. Ratio 0.91. RatioSD 0.12.
+
+StructGeneric. PGO off, 18.16 microseconds. PGO on, 16.22 microseconds. 1.6 nanoseconds per element. Ratio 0.90. RatioSD 0.06.
+
+Three readings.
+
+First. PGO buys 2.4 times on the monomorphic interface site, against a lab target of a Ratio of at most 0.5. That gain is the guard plus the inlined body of the GDV listing.
+
+Second. The mixed site gains less, a ratio of 0.67, and stays 5 times slower per element than the monomorphic one. Two thirds of the elements still take the guard plus the indirect call, and a random receiver type is hard to predict. That last part is a hypothesis for class 05 and for hardware counters.
+
+Third. Sealed and struct are already direct without PGO, so their ratios stay near 1, within about one RatioSD.
+
+Derived numbers from the measured table, computed, not measured anew. All inputs are the deck's measurements on the Intel Core i7-9750H under dot NET 10.0.1, 10,000 elements per call.
+
+Per element with profile-guided optimisation off: InterfaceMono about 7.18 nanoseconds, InterfaceMixed about 21.25, SealedDirect about 2.53, StructGeneric about 1.82. With it on, as the deck says: 2.9, 14.1, 2.3 and 1.6.
+
+The ratio as a speed-up: a ratio of 0.41 means the PGO-on job runs in 41 per cent of the baseline's time, so it is 1 divided by 0.41, about 2.44 times faster, which the deck rounds to 2.4. The mixed site's 0.67 is about 1.49 times faster.
+
+Mixed against mono: with profile-guided optimisation on, 141.33 over 29.26 is about 4.83, the deck's "5 times slower per element". With it off, 212.45 over 71.77 is about 2.96. With PGO off both loops run the same instruction stream, an interface call per element, yet the mixed one is about three times slower. The code did not change; only the sequence of receiver types did. That is the strongest evidence in the table for the deck's hypothesis that unpredictable call targets cost time, and part eight's cost model, which predicted 5.76 nanoseconds for the mixed loop against 14.13 measured, points the same way.
+
+The sealed and struct ratios, read with their spread. SealedDirect's ratio 0.91 with RatioSD 0.12 spans roughly 0.79 to 1.03 at one standard deviation, which includes 1: no evidence that PGO changed it. StructGeneric's 0.90 with RatioSD 0.06 spans roughly 0.84 to 0.96, which just excludes 1; the deck calls both "near 1, within about one RatioSD", and a claim that PGO speeds up the struct loop by 10 per cent would need more runs or a statistical test before it is believed. InterfaceMono's 0.41 with RatioSD 0.06 spans 0.35 to 0.47, far from 1: that effect is real at any reasonable threshold.
+
+Reading the statistics. Five points.
+
+Mean and Median: the centre of the per-operation times. Prefer the median if the distribution is skewed.
+
+Error: the half-width of the 99.9 per cent confidence interval of the mean. Two means whose intervals overlap are not shown to differ.
+
+StdDev, and the coefficient of variation, CV, which is sigma divided by mu, the standard deviation over the mean: run-to-run noise. If the CV is of the order of the effect you claim, the machine is too noisy for that claim.
+
+Ratio and RatioSD: the method's time over the baseline's, computed per run. Report the ratio, with CPU and runtime. Absolute nanoseconds do not transfer between machines.
+
+Statistical tests between two configurations exist in BenchmarkDotNet, through the StatisticalTestColumn. Use them when the effect is small.
+
+The reference is the class 01 rules file, under statistics to read, and the BenchmarkDotNet documentation.
+
+An extra example on the coefficient of variation, an illustration, not from the book. A method has a mean of 30 microseconds and a standard deviation of 1.5. Its CV is 1.5 over 30, which is 0.05, 5 per cent. A claimed improvement of 3 per cent is smaller than the run-to-run noise, so it cannot be claimed from this machine without many more runs or a statistical test; a claimed improvement of 50 per cent, like the PGO effect on InterfaceMono, is ten times the noise and stands on its own.
+
+PMU counters: why the fast version is fast.
+
+The CPU's performance-monitoring unit, the PMU, counts events: cycles, instructions retired, branch mispredictions, and cache misses.
+
+In BenchmarkDotNet you request them with the HardwareCounters attribute, listing for example InstructionRetired and BranchMispredictions. On Windows it uses ETW, Event Tracing for Windows, and needs an elevated, administrator process. On Linux, perf stat gives the same counters.
+
+What to expect for this experiment. These are hypotheses to test, not measured here. First, fewer instructions per element with GDV or sealed, because there is no call, no stub and no prologue. Second, for InterfaceMixed, mispredicted indirect branches when the receiver type is random, class 05.
+
+Instructions per element and instructions per cycle turn "it is faster" into "it executes k fewer instructions per element at the same IPC".
+
+These counters were not run for this deck, because the course machine was not elevated. The lab asks you to try.
+
+Profiling: finding the call site that matters.
+
+A microbenchmark answers "how fast is this loop". A profiler answers "which loop matters", which is Amdahl's law from class 01.
+
+CPU sampling: PerfView or dotnet-trace on Windows, perf on Linux. Look for time spent in runtime dispatch helpers and stubs, or in Tier0 code.
+
+JIT events in the trace, method jitting started and finished, with the tier, show what was compiled and when. A hot method still at Tier0 after start-up is a finding.
+
+Then go back to the listing of that one method.
+
+The pitfall on this frame: profiling a short run. Most samples land in Tier0 code and in the JIT itself. Profile the steady state.
+
+Threats to validity for JIT experiments. Seven.
+
+One. Wrong tier. A Stopwatch around the first calls measures Tier0 or instrumented code, and on-stack-replacement transitions.
+
+Two. Monomorphic benchmark, polymorphic production. A one-type array flatters GDV. Build the type mix your application has.
+
+Three. Inlining into the harness. Mark the method under test NoInlining if the question is about its own code.
+
+Four. Dead-code elimination. Return the result; never discard it.
+
+Five. Runtime version. Dot NET 8, 10 and 11 emit visibly different code. State the version.
+
+Six. Frequency and noise. Laptops boost and throttle. Compare methods within one run, as ratios.
+
+Seven. Code alignment. The listings show align padding before loops. A loop crossing a fetch boundary can shift timings by a few per cent between builds.
+
+The five foundations of the empirical side: the JIT experiment as a model of its own.
+
+The formal problem: estimate the effect of one JIT decision, here profile-guided optimisation, on the steady-state time of one loop, on one named machine and runtime.
+
+The conditions for a valid answer. The two configurations differ in exactly that decision; both run the same data through the same loop; both are measured after warm-up, in Tier1; both run in the same session, as two jobs of one BenchmarkDotNet run; and the result is reported as a ratio with its spread, with the CPU and runtime named.
+
+The assumptions, and what each buys. Process isolation per job buys independence: the PGO-off environment variable cannot leak into the PGO-on process. Warm-up buys steady state: the measured iterations run the final tier. Returning the result buys the work's survival: the JIT cannot delete it. A ratio buys portability: absolute nanoseconds change between machines, while the ratio of two loops on one machine is the claim that can be checked elsewhere. And a realistic type mix buys external validity: a one-type array answers a question about one-type programs only.
+
+The formal statement of the result: on the i7-9750H under dot NET 10.0.1, Dynamic PGO took the monomorphic interface loop to a ratio of 0.41 against PGO off, and the mixed loop to 0.67, while the sealed and struct loops stayed near 1.
+
+How it is tested further. The listings from DisassemblyDiagnoser must show the mechanism that the ratio claims, a guard and an inlined body; hardware counters, when an elevated process is available, should show fewer instructions per element and, for the mixed loop, more mispredicted indirect branches; and the lab repeats the experiment on your own machine.
+
+Checklist for part ten. You should be able to name the environment variables and the attribute that produce JIT listings, and say which listing to read and how to make sure the method reaches Tier1. You should be able to list BenchmarkDotNet's six stages and the design rule of one JIT decision per comparison. You should be able to describe the two-job experiment and recite its results on the i7-9750H under dot NET 10.0.1: ratios of 0.41, 0.67, 0.91 and 0.90, and 2.9, 14.1, 2.3 and 1.6 nanoseconds per element with PGO on. You should be able to explain Error, CV and RatioSD. You should be able to say what PMU counters would add and what a profiler is for. And you should be able to list the seven threats to validity.
+
+Think-aloud checks for part ten.
+
+Question one. Your colleague measures PGO's effect by running the program twice, once with DOTNET TieredPGO set to 0 in the morning and once without it in the afternoon, timing each with a Stopwatch around the first 100 calls. Name two independent flaws.
+
+Pause here and answer before you go on.
+
+First, the two runs are at different times, on a laptop whose clock boosts and throttles, so the difference mixes PGO with frequency and noise; compare two jobs in one run, as ratios. Second, the first 100 calls run Tier0 and instrumented code, and on-stack replacement transitions, so neither run measured the steady-state Tier1 code where PGO acts. A third, if the array holds one type: the result flatters guarded devirtualisation.
+
+Question two. The InterfaceMixed loop with PGO off runs about three times slower per element than InterfaceMono with PGO off, although both make an interface call per element. What would you measure to confirm the explanation?
+
+Pause here and answer before you go on.
+
+The branch-misprediction counter, through BenchmarkDotNet's hardware counters or perf stat, per element. If the explanation is right, the mixed loop shows many more mispredicted branches per element while executing about the same number of instructions per element. If instead its instruction count were much higher, the explanation would be wrong and the dispatch stub would be doing more work for mixed types.
+
+Part eleven. Pitfalls.
+
+This part covers three frames of pitfalls: reading the wrong code; devirtualisation myths; and changing the runtime to win a benchmark.
+
+Pitfalls, one of three: reading the wrong code.
+
+Reading Tier0 or instrumented code and concluding the JIT is bad. Check the header: it should say Tier1, Tier1 with Dynamic PGO, or FullOpts.
+
+Reading the callee's listing to decide whether it was inlined. Inlining is visible only in the caller.
+
+Copying assembly from a blog. A different CPU, runtime and tier give different code.
+
+Forgetting this, or a hidden argument, when matching registers to parameters. In MakeBig, the argument a is in rdx, not rcx.
+
+Pitfalls, two of three: devirtualisation myths.
+
+"Sealed makes interface calls fast." Only where the call site's static type is the sealed class.
+
+Benchmarks with a single receiver type. PGO makes them look better than a real, polymorphic workload.
+
+Expecting struct-like specialisation from generics over classes. Canon code is shared.
+
+AggressiveInlining everywhere. It causes code growth and instruction-cache pressure, and it is still only a hint.
+
+The highlighted pitfall: a "sealed versus open" benchmark through an IShape array measures nothing about sealed, because both call sites see only the interface.
+
+Pitfalls, three of three: changing the runtime to win a benchmark.
+
+Turning off tiering in production because it helped the benchmark. Start-up gets slower and PGO is lost.
+
+Turning off PGO to stabilise measurements, then shipping with it on. You measured a different program.
+
+Measuring PGO effects with too few calls. The method never leaves Tier0.
+
+Comparing two runs taken at different times instead of two methods in one run.
+
+Checklist for part eleven. You should be able to name four ways to read the wrong code, four devirtualisation myths, and four ways of changing the runtime that invalidate a benchmark, and say the correction for each.
+
+Think-aloud check for part eleven.
+
+Question. A benchmark compares an IShape array of sealed circles with an IShape array of open circles and finds no difference. The author concludes that sealed is useless. What is wrong with the experiment, and how would you fix it?
+
+Pause here and answer before you go on.
+
+Both loops call Area through the static type IShape, so the JIT cannot use sealing at either call site: the experiment measured two identical call sites. To test sealing, the loop's static type must be the class itself: an array of SealedCircle against an array of Circle, ideally with Circle's Area virtual and a derived class present, so that the open version cannot be proven exact. Then compare with PGO on and off, because PGO can guard the open version and hide most of the difference.
+
+Part twelve. In-class exercises.
+
+This part covers five exercises. For each one, the question is read, then there is a pause cue, then the answer from the deck.
+
+Exercise 1.
+
+A static method G takes six longs, a, b, c, d, e and f, and is called on Windows x64.
+
+Question a. Where are e and f at the first instruction of G?
+
+Question b. Where would they be under System V?
+
+Pause here and answer before you go on.
+
+The answer. Part a. The return address is at rsp itself, then 32 bytes of shadow space, then the stack arguments in order. So e is at rsp plus hex 28, which is 8 plus 32, 40; and f is at rsp plus hex 30, which is 40 plus 8, 48. Part b. In registers: e in r8 and f in r9, because System V passes six integer arguments in rdi, rsi, rdx, rcx, r8 and r9.
+
+Exercise 2.
+
+A long array a is in rcx, and an int i, already sign-extended, is in rdx. Give the single memory operand for a of i and for a dot Length. What changes for a short array?
+
+Pause here and answer before you go on.
+
+The answer. The address of a of i is a plus 16 plus 8 i, so the operand is a qword at rcx plus 8 times rdx plus hex 10. The length is a dword at rcx plus hex 08. For a short array, the element is a word at rcx plus 2 times rdx plus hex 10, usually loaded with a sign-extending move, movsx, into a 32-bit register. The length is still at offset 8.
+
+Exercise 3.
+
+Which code do you expect for a static method Div4 that takes an int x and returns x divided by 4? And for Div4u, which takes a uint x and returns x divided by 4?
+
+Pause here and answer before you go on.
+
+The answer. Signed: the bias trick with k equal to 2 and bias b equal to 3 for negative numbers. Copy ecx into eax; shift eax arithmetically right by 31; and eax with 3; add ecx into eax; shift eax arithmetically right by 2. That is by analogy with the observed Div8; it is a prediction, so check it with JitDisasm. Unsigned: no bias is needed, just one logical shift right by 2, a shr. The lesson: if the value is never negative, saying so in the type saves instructions.
+
+Exercise 4.
+
+You find two listing headers for the same method. The first says: assembly listing for method SumAreas of K03, taking an IShape array and returning double, at Tier1-OSR. The second says: the same method at Tier1, followed by a line saying "with Dynamic PGO: fgCalledCount is 18". Which one do you analyse, and what does each tell you?
+
+Pause here and answer before you go on.
+
+The answer. Analyse the Tier1 one, with Dynamic PGO. It is what later calls run, and what a benchmark measures in steady state. The OSR version is only entered mid-loop by a call that started in Tier0; it continues that call's frame. In this run it also had the guard, but it is not the code later calls execute. fgCalledCount is the method-entry count recorded by the instrumented tier.
+
+Exercise 5.
+
+A hot loop calls shape dot Area, where shape is a ShapeBase, an abstract class. Production data has 12 subclasses in roughly equal shares. Name two code changes that would give a direct, inlinable call, and the price of each.
+
+Pause here and answer before you go on.
+
+The answer. Change one: group by type first, with one array per concrete type, then a loop per array whose static type is the concrete or sealed class. The calls become direct, but it is a data-layout change, which is class 07. Change two: make the loop generic over a struct implementing an interface, with one instantiation per shape kind. The code is specialised, but there is one copy per type, which costs code size. Guarded devirtualisation alone will not help much: the profile is flat, megamorphic.
+
+Checklist for part twelve. You should be able to place stack arguments on Windows x64 and System V, write the operand for any primitive array element and the length, predict signed and unsigned division by a power of two, choose the right listing among several tiers, and propose and price two ways to devirtualise a megamorphic call site.
+
+Two extra exercises in the style of part twelve, with answers.
+
+Extra exercise A, an illustration, not from the book. On Windows x64, a static method takes, in order, a long a, a double b, a long c, a double d and a long e. Where is each at entry?
+
+Pause here and answer before you go on.
+
+Positions count, not types. a in rcx; b in xmm1; c in r8; d in xmm3; e, the fifth position, on the stack at rsp plus 40, hex 28. Under System V: a in rdi, b in xmm0, c in rsi, d in xmm1, e in rdx, all in registers.
+
+Extra exercise B, an illustration, not from the book. Predict the Tier1 code for a static method that divides a uint by 16, and for one that takes the remainder of a uint modulo 16.
+
+Pause here and answer before you go on.
+
+For the unsigned division, a single logical shift right by 4, because no negative values exist and the floor is the right rounding. For the remainder, a single and with 15, because the remainder of an unsigned number modulo 2 to the k is its low k bits. Both are predictions by the reasoning of exercise 3; check them with JitDisasm.
+
+Part thirteen. Wrap-up.
+
+This part covers the lab brief, the readings, the self-check questions, the summary, and the next class.
+
+The lab brief. The lab lives in Labs, lab-03-machine-code-jit.
+
+A hot loop calls Area through an interface. Set up two BenchmarkDotNet jobs, PGO on, and PGO off as the baseline, over InterfaceMono, SealedDirect and InterfaceMixed, with DisassemblyDiagnoser.
+
+The target: guarded devirtualisation plus inlining visible for InterfaceMono with PGO on, and a Ratio of at most 0.5 against PGO off.
+
+Annotate the listing: the type check, the inlined body, and the fallback call. Explain why InterfaceMixed gains less.
+
+Dump Tier0 versus Tier1 with DOTNET JitDisasm. Then mark Area NoInlining and explain the change.
+
+Describe your operating system's calling convention from the prologues and epilogues you see.
+
+Measure on your own machine, and record the CPU model and the dot NET version.
+
+The readings. Seven, with their role.
+
+CS APP, third edition, sections 3.1 to 3.8: machine-level representation, meaning encodings, data movement, arithmetic, control, procedures and arrays. The core reading.
+
+Watson, Writing High-Performance dot NET Code, second edition, chapter 3, JIT Compilation. For dot NET.
+
+Kusswurm, Modern X86 Assembly Language Programming, second edition, chapters 1 to 3. For x86-64.
+
+Fog, optimizing assembly, section 4, ABI standards; and optimizing cpp, section 9, optimizations in the compiler. Reference.
+
+Richter, CLR via C sharp, fourth edition, chapter 1, The CLR's Execution Model. For dot NET.
+
+The Book of the Runtime document clr-abi, in the dot NET runtime repository on GitHub, under docs, design, coreclr, botr. The runtime.
+
+Toub, Performance Improvements in dot NET 10, the JIT section, and in dot NET 11, the deabstraction section. Current.
+
+The self-check questions. They are read here as a list; the self-test at the end of this file asks them again with pause cues and answers.
+
+One. Under Windows x64, where are the first four integer arguments of F, which takes five longs a to e, and where is e?
+
+Two. Which instructions make up an array bounds check? Name two loop shapes that let the JIT remove it.
+
+Three. Describe what Tier0, the instrumented tier, Tier1 and OSR each do. Which variable disables Dynamic PGO?
+
+Four. Why does sealed help even when the call site already sees only one type at run time, and when does it not help at all?
+
+Five. What does guarded devirtualisation emit when the profile shows 90 per cent Circle and 10 per cent Square?
+
+Six. Why does SumAreas of T over a struct produce a direct call, while the same generic over a class may not?
+
+Seven. Why can inlining a small method speed up its caller by much more than the saved call and return?
+
+Eight. You read a JitDisasm listing with many loads and stores relative to rbp in the loop. What should you check first?
+
+The rules file words question eight differently: a listing with no loop unrolling and many spills. The point is the same.
+
+The summary. Five lines.
+
+C sharp becomes IL at build time and machine code at run time. The JIT is where optimisation happens, tier by tier.
+
+Operands are Imm plus base plus index times scale, with the scale in 1, 2, 4, 8. An array access is one operand, and lea is cheap arithmetic.
+
+Calls follow the platform ABI plus the runtime's additions: this, the return buffer, and the generic context. Their cost is mostly the optimisations they block.
+
+Inlining is the enabling optimisation. Virtual and interface calls block it until they are devirtualised, by sealed or exact types, struct generics, or PGO guards.
+
+Evidence, not belief: DOTNET JitDisasm for the code, BenchmarkDotNet ratios for the effect, PMU counters and profilers for the why and the where.
+
+The next class. Class 04: Pipelines, ILP and the code-optimisation playbook.
+
+You can now read the loop the JIT emits. Next: how a pipelined, superscalar, out-of-order core executes it.
+
+Why SumLen's four-instruction loop is limited by one dependency chain, and how two accumulators can nearly double its speed.
+
+The CS APP sequence combine1 to combine7, in C sharp, with real listings and measured cycles per element.
+
+Before class, read CS APP section 4.4 and sections 5.1 to 5.7.
+
+Checklist for part thirteen. You should be able to state the lab's target, a Ratio of at most 0.5 for InterfaceMono with PGO on against PGO off, and the four things the lab asks you to annotate or explain. You should be able to name the core reading, CS APP sections 3.1 to 3.8. And you should be able to say the five summary lines in your own words.
+
+Think-aloud check for part thirteen.
+
+Question. The lab asks you to mark Area NoInlining and explain the change. What do you expect to see in the PGO-on listing of InterfaceMono, and in its ratio?
+
+Pause here and answer before you go on.
+
+The guard can stay, because the profile still shows one dominant type, but the body behind it can no longer be inlined: the fast path becomes a direct call to Circle's Area instead of three floating-point instructions. The call keeps its costs: argument set-up, the callee's frame, and values held in callee-saved registers across it. So the PGO-on time should rise towards the PGO-off time, and the ratio should move from 0.41 towards 1. How far it moves on your machine is the measurement; the direction is the prediction, and it shows that devirtualisation pays mainly through the inlining it enables.

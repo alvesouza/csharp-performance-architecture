@@ -34,7 +34,13 @@ depends on the data.
 
 - Misprediction rate measured (counters) or inferred: report mispredictions per element for
   sorted vs random.
-- `BranchFree` on random data within 10% of `BranchySorted` (Ratio <= 1.10).
+- `BranchFree` on random data measured against `BranchySorted` (Ratio column, with its error) and
+  explained in `REPORT.md`: how many instructions per element each loop runs (from the disassembly)
+  and why a predicted branch can beat the mask. There is no fixed ratio to reach: on the course's
+  i7-9750H (deck 05, "Reading the results") `BranchFree` on random data took 2.146 ms against
+  1.325 ms for `Branchy` on sorted data, a ratio of 1.62, while it was 0.30 of `Branchy` on random
+  data (7.205 ms). Report both ratios on your CPU; a `BranchFree` that stays slower than the
+  sorted branchy loop, with a correct explanation, meets the target.
 - Hardware dependency: predictor design and misprediction penalty of your core (Fog
   microarchitecture §3 and your core's chapter).
 

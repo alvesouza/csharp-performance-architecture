@@ -1,0 +1,209 @@
+Class 13, The operating system, I O, and async, part 3 of 5: the eight worked examples. A narrated script for listening, one track of the full class narration.
+
+Two abbreviations come up all the time. I O means input and output. IOCP means I O completion ports, the Windows completion mechanism. Other names, such as epoll, kqueue and io uring, are explained when they first appear.
+
+Part six. Worked examples.
+
+This part covers eight worked examples. Each opens with its source, gives the question, pauses, and then gives the steps and the answer.
+
+Worked example one. Who owns the file position? Source: Bryant and O'Hallaron, Computer Systems: A Programmer's Perspective, third edition, sections 10.3 and 10.8 to 10.9, practice problems 10.1, 10.2 and 10.5, printed pages 931 and 944 to 946, with answers in the book on printed pages 951 to 952. Also list L13, questions 1 and 2.
+
+The deck shows excerpts of the book's three programs. Open, Read and the other capitalised names are the book's error-checking wrappers.
+
+Problem 10.1. The program opens foo dot txt read-only and gets descriptor fd1. It closes fd1. It opens baz dot txt read-only and gets fd2. It prints fd2. What is the output?
+
+Problem 10.2. The file foobar dot txt contains the six characters f, o, o, b, a, r. The program opens foobar dot txt twice, read-only, getting fd1 and fd2. It reads one byte through fd1 into c, then one byte through fd2 into c. It prints c. What is the output?
+
+Problem 10.5. Same file. The program opens foobar dot txt twice, getting fd1 and fd2. It reads one byte through fd2 into c. It calls dup2 with fd2 and fd1. It reads one byte through fd1 into c. It prints c. What is the output?
+
+The method: draw the three kernel tables of setup 6 after each call.
+
+Pause here and answer before going on.
+
+Problem 10.1. Descriptors 0, 1 and 2 are open at the start. The open returns 3. The close frees it. The next open returns the lowest free one again. So fd2 equals 3.
+
+Problem 10.2. Two open calls create two open-file entries, with two positions. Reading through fd2 reads byte 0. So c equals f.
+
+Problem 10.5. After reading through fd2, its entry has position 1. Dup2 of fd2 and fd1 points fd1 at that same entry. So the read through fd1 reads byte 1, and c equals o.
+
+The deck's picture for 10.5 after dup2: fd1, which is 3, and fd2, which is 4, both point to the entry with position 1; fd1's original entry, at position 0, is closed.
+
+The answers: 10.1, fd2 equals 3; 10.2, c equals f; 10.5, c equals o. These match the book, and they were observed in the list's runs compiled with MinGW-w64, in the L13 CS:APP I O check folder.
+
+In dot net: two file streams on one file have independent positions. Random-access read, with a handle, a buffer and an offset, has no shared position at all, which is why concurrent readers use it. And leaked handles, never disposed, exhaust the per-process table.
+
+Worked example two. What threads buy a server. Source: Tanenbaum and Bos, Modern Operating Systems, fourth edition, chapter 2, problem 17, printed page 175, PDF page 206; no answer in the book. Also list L13, question 3.
+
+The statement, verbatim: “In this problem you are to compare reading a file using a single-threaded file server and a multithreaded server. It takes 12 msec to get a request for work, dispatch it, and do the rest of the necessary processing, assuming that the data needed are in the block cache. If a disk operation is needed, as is the case one-third of the time, an additional 75 msec is required, during which time the thread sleeps. How many requests per sec can the server handle if it is single threaded? If it is multithreaded?”
+
+The method. Single thread: the thread is held for CPU and for sleep, so throughput is 1 over the mean holding time. Multithreaded: sleeps overlap with other threads' CPU work, so only the CPU time limits throughput. That is the corollary of Little's law.
+
+Pause here and answer before going on.
+
+Step one. The mean time per request, single thread: 12 plus one third of 75, which is 37 milliseconds.
+
+Step two. Throughput: 1000 over 37, which is 27.0 requests per second.
+
+Step three. Multithreaded, with enough threads and a disk that keeps up: only 12 milliseconds of CPU per request remain. 1000 over 12 is 83.3 requests per second.
+
+Step four. The ratio 37 over 12 is 3.08, which equals 1 plus w over c, with w equal to 25 milliseconds of mean wait. That is exactly the corollary.
+
+The deck's picture: a single thread runs 12 milliseconds of CPU, sleeps 75 on the disk, and only then runs the next 12. With two threads, while thread A sleeps 75 milliseconds, thread B runs one 12-millisecond request after another.
+
+The answer: about 27 requests per second single-threaded, and 83 and one third multithreaded. The solutions manual on disk for the third edition solves the third-edition version, with 15 and 90 milliseconds, by the same method: 40 milliseconds, and 25 and 66 and two thirds requests per second.
+
+The interpretation for dot net, four points. Async reaches the multithreaded figure without one blocked thread per waiting request: the 75 milliseconds become an incomplete await, and the thread returns to the pool. It does not make the 12 milliseconds shorter: CPU work per request is the ceiling, 1 over c per core. To pass 83 and one third requests per second, you must cut c, as in classes 04 to 10, or add cores, as in classes 11 to 12. And the hidden hypothesis "the disk keeps up" matters: if the disk serves one request at a time, it becomes the bottleneck at 1000 over 75, about 13 misses per second, that is 40 requests per second at a one-in-three miss rate.
+
+The key idea: async raises the throughput ceiling from 1 over the quantity c plus w, to 1 over c per thread of CPU. It never raises it beyond that.
+
+Worked example three. Interrupts per second. Source: Tanenbaum and Bos, Modern Operating Systems, fourth edition, chapter 5, problems 8 and 12, printed page 430, PDF page 461; no answers in the book. Also list L13, questions 4 and 5.
+
+The statements, verbatim.
+
+Problem 5.8: “Suppose that a computer can read or write a memory word in 5 nsec. Also suppose that when an interrupt occurs, all 32 CPU registers, plus the program counter and PSW are pushed onto the stack. What is the maximum number of interrupts per second this machine can process?”
+
+Problem 5.12: “A typical printed page of text contains 50 lines of 80 characters each. Imagine that a certain printer can print 6 pages per minute and that the time to write a character to the printer's output register is so short it can be ignored. Does it make sense to run this printer using interrupt-driven I O if each character printed requires an interrupt that takes 50 microsec all-in to service?”
+
+The method: proposition 1. Cost per event c, rate r, share r c, ceiling 1 over c.
+
+Pause here and answer before going on.
+
+Problem 5.8, step one. Entry pushes 32 plus 2, that is 34 words, and the return pops the same 34. That is 68 word accesses times 5 nanoseconds, which is 340 nanoseconds per interrupt.
+
+Step two. The ceiling is 1 over c, that is 10 to the 9 over 340, about 2.94 million interrupts per second, with an empty handler.
+
+Problem 5.12, step three. The rate: 50 times 80 times 6 is 24,000 characters per minute, which is 400 characters per second.
+
+Step four. The share: 400 times 50 microseconds is 20 milliseconds per second, which is 2 per cent of the CPU. Busy-waiting would burn 100 per cent.
+
+The answers: about 2.9 times 10 to the 6 interrupts per second, as an upper bound; and yes, interrupt-driven printing costs 2 per cent of the CPU.
+
+The interpretation. A 10 gigabit Ethernet card sees millions of packets per second, so one interrupt per packet would approach the ceiling. Network cards coalesce interrupts, and IOCP and epoll hand out completions in batches. That is proposition 1 with k greater than 1.
+
+Worked example four. Copies, interrupts and wire time. Source: Tanenbaum and Bos, Modern Operating Systems, fourth edition, chapter 5, problem 15, printed pages 430 to 431, PDF pages 461 to 462; no answer in the book. Also list L13, question 6.
+
+The statement, verbatim: “A local area network is used as follows. The user issues a system call to write data packets to the network. The operating system then copies the data to a kernel buffer. Then it copies the data to the network controller board. When all the bytes are safely inside the controller, they are sent over the network at a rate of 10 megabits per sec. The receiving network controller stores each bit a microsecond after it is sent. When the last bit arrives, the destination CPU is interrupted, and the kernel copies the newly arrived packet to a kernel buffer to inspect it. Once it has figured out which user the packet is for, the kernel copies the data to the user space. If we assume that each interrupt and its associated processing takes 1 msec, that packets are 1024 bytes, ignore the headers, and that copying a byte takes 1 microsec, what is the maximum rate at which one process can pump data to another? Assume that the sender is blocked until the work is finished at the receiving side and an acknowledgement comes back. For simplicity, assume that the time to get the acknowledgement back is so small it can be ignored.”
+
+The method: nothing overlaps, because the sender waits. Add up every stage of one packet, then the rate is bytes over time.
+
+Pause here and answer before going on.
+
+Step one, copies. User to kernel, kernel to controller, controller to kernel, and kernel to user: 4 times 1024 times 1 microsecond, which is 4.096 milliseconds.
+
+Step two, wire. 8192 bits at 10 to the 7 bits per second is 0.8192 milliseconds, plus 1 microsecond for the last bit.
+
+Step three, interrupts. The receiver on arrival, 1 millisecond, plus the sender woken by the acknowledgement, 1 millisecond: 2 milliseconds.
+
+Step four. The total is 6.9162 milliseconds per packet. The rate is 1024 bytes over 6.9162 milliseconds, about 148,058 bytes per second, about 1.18 megabits per second.
+
+The deck draws one packet's 6.9162 milliseconds as a bar: copies are 59.2 per cent, interrupts 28.9 per cent, and the wire 11.9 per cent.
+
+The answer: about 148 kilobytes per second, under 12 per cent of the 10 megabit per second link. The solutions manual on disk for the third edition, with 4 copies, 2 interrupts and 0.83 milliseconds on the wire, gets 6.93 milliseconds and 147,763 bytes per second: the same up to rounding. Counting only the receiver's interrupt gives 173,084 bytes per second.
+
+The interpretation. The wire is 12 per cent of the time; copies and interrupts are the other 88 per cent. Faster links make that ratio worse, not better. Every modern fast I O technique attacks one of the two big bars. Copies: scatter and gather I O, DMA straight into user buffers, registered buffers in io uring, and pooled buffers parsed in place, as in Pipelines. Interrupts and transitions: coalescing, batching many operations per system call, and completion queues drained in bulk. And the blocked sender, stop-and-wait, is the third loss: pipelining several packets in flight would overlap the stages, which is exactly what async I O lets one thread do.
+
+The key idea: account for time per stage before optimizing. The slowest-looking component, the wire, is often not the bottleneck.
+
+Worked example five. What does an async method allocate? Source: list L13, question 7, an original exercise on the async state machine.
+
+Three methods. Vt-sync takes an int x, awaits a default ValueTask, and returns x plus 1000; it returns a ValueTask of int. Task-sync takes x, awaits the already-completed task, and returns x; it returns a Task of int. Task-suspend takes x, awaits Task Yield, and returns x plus 1000; it returns a Task of int.
+
+Predict, for each call, whether it allocates, and what. Part a: vt-sync of i. Part b: task-sync of 5. Part c: task-sync of 1000 plus i. Part d: task-suspend of i. Then: why are the bytes per call of d much larger than those of c, and how can d be made cheaper when it is hot?
+
+The method: apply proposition 3. Does any await find is-completed false? If not, what object, if any, must carry the result?
+
+Pause here and answer before going on.
+
+Part a awaits a completed ValueTask: no suspension, and the result is inline in the returned struct. 0 bytes.
+
+Part b: no suspension, and the Task of int for 5 comes from the runtime's small-value cache. 0 bytes.
+
+Part c: no suspension, but 1000 plus i is not cached, so there is one completed Task of int per call.
+
+Part d: Task Yield always suspends. Box the state machine, plus the execution-context reference; allocate the task; queue the continuation.
+
+Observed, in bytes per call over 10 to the 5 calls after warm-up, on the i7-9750H under dot net 10.0.1: part a, 0.0; part b, 0.0; part c, 72.0; part d, 191.9. The check program asserts that a and b are 0, that c is at least 64, and that d is greater than c. Bytes depend on the runtime version.
+
+Reducing part d: a ValueTask of T over a reusable value-task source; or the pooling builder; or suspend once per buffer, not once per item.
+
+How the number was measured. The per-call routine takes a body that maps an int to a ValueTask. Its order of operations: first, warm up by calling the body 1000 times and waiting each result through as-task, to get tier-up and caches done. Then read the process's total allocated bytes, precisely. Then call the body N times; whenever the returned ValueTask is not completed, wait on it through as-task. Then read the total allocated bytes again, subtract, and divide by N. The suspend row calls it with an async lambda that awaits task-suspend.
+
+Three remarks. Get-total-allocated-bytes with precise set counts bytes allocated by the whole process; the lambda wrapper itself is included in every row equally. Warm up first, because tier-0 code and first-call initialization allocate too, as in class 03. And the cross-check is BenchmarkDotNet's memory diagnoser, the Allocated column, on the same methods. The source is the L13 async I O check program; the blocking wait there is a test harness in a console app, not server code.
+
+Worked example six. Quantifying starvation. Source: list L13, question 9, an original exercise on sync-over-async.
+
+An ASP dot net Core service on a 6-core, 12-thread machine, with a pool minimum of 12 worker threads, handles each request by calling the HTTP client's get-string-async for a URL and reading its result, which blocks. The downstream call takes W equal to 50 milliseconds. Assume that when every worker is blocked, the pool injects one extra thread every 0.5 seconds, and ignore CPU time.
+
+Part a: by Little's law, how many workers are blocked at 200 requests per second? At 600? What rate can 12 blocked-style threads sustain?
+
+Part b: a traffic step from 0 to 600 requests per second arrives. How long until the pool has enough threads, and how many requests queue up meanwhile, given that capacity grows linearly as threads are injected?
+
+Part c: the counters during the incident, at t equal to 0, 5, 10 and 15 seconds: thread count 12, 22, 32, 33; queue length 0, 1,380, 1,640, 0; CPU 3, 6, 9 and 9 per cent. Which numbers say starvation, not CPU saturation?
+
+Part d: give the fix, and the threads it needs at 600 requests per second.
+
+Pause here and answer before going on.
+
+Part a. L equals lambda W. 200 times 0.05 is 10 threads, which fits in 12. 600 times 0.05 is 30. Twelve threads sustain 12 over 0.05, which is 240 requests per second.
+
+Part b. 18 threads are missing, injected at 2 per second: 9 seconds. Capacity at time t is 12 plus 2 t threads, over 0.05, which is 240 plus 40 t requests per second. The backlog is the integral from 0 to 9 of 600 minus 240 minus 40 t, d t. That is 3240 minus 1620, which is 1620 requests: about 2.7 seconds of extra wait at 600 requests per second, and it still has to drain.
+
+The deck's picture: demand is a flat line at 600; capacity is a ramp from 240 at time zero up to 600 at 9 seconds. The triangle between them is the backlog, 1620. Little's law gave the target, 30 threads. The transient is a separate calculation, because the system is not stable while the pool ramps.
+
+Part c. The counters, as a table read aloud. At 0 seconds: thread count 12, queue length 0, CPU 3 per cent, requests served 0 per second. At 5 seconds: 22 threads, queue 1,380, CPU 6 per cent, 440 requests per second served. At 10 seconds: 32 threads, queue 1,640, CPU 9 per cent, 600 served. At 15 seconds: 33 threads, queue 0, CPU 9 per cent, 600 served.
+
+The reading: the thread count rises about 2 per second, the queue is long, and the CPU stays under 10 per cent. Threads exist but are blocked. CPU saturation would show high CPU and a stable thread count. Worse: the HTTP completion's own continuation needs a pool thread, so with a thread cap the service can stall completely.
+
+Part d. The fix: await the HTTP client's get-string-async instead of reading its result. A waiting request holds no thread; the pool only needs threads for the CPU work, well under 12; and latency is W again.
+
+Worked example seven. Short reads and partial messages. Source: list L13, question 10, an original exercise building on Computer Systems: A Programmer's Perspective, sections 10.4 to 10.5, on short counts and Rio.
+
+Part a: a stream returns at most 3 bytes per read, as a socket under load can. A read asking for 10 bytes returns 3. Is that an error? How do you read exactly 10 bytes, and what if the stream ends first?
+
+Part b: a line protocol arrives in three packets. Packet one is "alpha", newline, "be". Packet two is "ta", newline, "gam". Packet three is "ma", newline. The reader parses every complete line in the result's buffer, then calls either advance-to with the remaining buffer's start and the remaining buffer's end, where the remaining buffer is what is left after the last newline, or advance-to with the end of the whole result buffer. Which lines does each version produce?
+
+Part c: why is the Pipelines version cheaper than a stream reader's read-line-async in a server hot path?
+
+The method: for part a, the read contract of setup 5. For part b, draw the pipe's buffer after each packet, with the consumed and examined marks.
+
+Pause here and answer before going on.
+
+The buffer, packet by packet, for the correct version. Packet one: the buffer is "alpha", newline, "be"; it yields "alpha" and keeps "be". Packet two: the buffer is "beta", newline, "gam"; it yields "beta" and keeps "gam". Packet three: the buffer is "gamma", newline; it yields "gamma".
+
+For the buggy version. Packet one: the buffer is "alpha", newline, "be"; it yields "alpha", and "be" is released. Packet two: the buffer is "ta", newline, "gam"; it yields "ta", and "gam" is released. Packet three: the buffer is "ma", newline; it yields "ma".
+
+Part a. Not an error: a short count. Read-exactly on the stream, since dot net 7, loops and throws an end-of-stream exception if the stream ends. Read-at-least, with a minimum and with throw-on-end-of-stream set to false, returns what it got. Observed: read returned 3, and read-exactly filled all 10 bytes.
+
+Part b. Correct: alpha, beta, gamma. Buggy: alpha, ta, ma. Both were asserted in the async I O check program, observed on the course machine.
+
+Part c. No string per line, no copy through a decoder; pooled segments parsed in place; partial messages stay in the pipe; and backpressure.
+
+The check program, as an order of operations. For each chunk in the list of packets: write the chunk's ASCII bytes to the pipe's writer, which stands for one network packet. Await a read from the pipe's reader, and take its buffer. While a newline position can be found in the buffer: add the text before the newline as a line, and slice the buffer to start just past the newline. Then, in the correct version, advance-to with the remaining buffer's start and end, keeping the partial line. In the buggy version, advance-to with the end of the result's whole buffer, losing the partial line.
+
+A pipe in memory replays the three packets deterministically. That is the way to unit-test a parser for every split point, without a socket. The conversion of each line to a string is test code; a server parses the span in place.
+
+Worked example eight. Four ways to misuse a ValueTask. Source: list L13, question 8, an original exercise on the ValueTask rules.
+
+A socket's receive-async with a memory of bytes returns a ValueTask of int that may be backed by a single reusable value-task source per socket. What can go wrong in each of four snippets, and what is the fix?
+
+Snippet a: store the receive's ValueTask in a variable, await it into n, and if n is zero, await the same variable again.
+
+Snippet b: call receive-async and read its result directly.
+
+Snippet c: start two receives on two sockets, keep both ValueTasks, and pass them to Task When-All.
+
+Snippet d: a public async method returning ValueTask of Order that always awaits a database query for a single order.
+
+Pause here and answer before going on.
+
+Part a, double await. After the first await, the source may have been reset and reused by the next receive: the second await can see another operation's result, throw, or hang. Await once, and keep the int.
+
+Part b, reading the result before completion. That is not supported by a value-task source, and it is sync-over-async, as in worked example 6. Use await; if a blocking API is unavoidable, call as-task first.
+
+Part c, it does not compile: When-All takes Tasks. Await When-All of the two as-task conversions, or await them one after the other, each consumed exactly once.
+
+Part d, not a bug, and no gain. A method that nearly always suspends allocates its box anyway; ValueTask only adds restrictions for callers. Return Task of Order, unless a measured cache-hit path completes synchronously often.
+
+The key idea: parts a to c are the rules of the ValueTask frame; part d is the cost model of proposition 3.
+
+Checklist for part six. You should be able to replay the three file-descriptor programs and give 3, f and o. You should be able to compute 37 milliseconds, 27.0 and 83.3 requests per second, and the ratio 3.08. You should be able to compute 340 nanoseconds and 2.94 million interrupts per second, and the 2 per cent printer share. You should be able to add up 6.9162 milliseconds per packet and its three shares. You should be able to predict 0, 0, 72 and 191.9 bytes. You should be able to compute 30 threads, 9 seconds and a backlog of 1620, and read the counters. You should be able to replay the line parser in both versions. You should be able to name the four ValueTask misuses and their fixes.

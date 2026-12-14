@@ -5,12 +5,39 @@
 \author{Self-study course}
 \date{}
 
-\lstset{language=[Sharp]C}
+\lstset{language=[Sharp]C,morekeywords={var,readonly,record,init,ref,in,out,sealed,static,unsafe,fixed,where,stackalloc,nint,unmanaged,scoped}}
+\lstdefinestyle{asm}{language={},basicstyle=\ttfamily\tiny,keywordstyle={},commentstyle=\color{gray}\itshape,morecomment=[l]{;}}
+\newcommand{\cs}[1]{\texttt{#1}}
+\newcommand{\src}[1]{{\par\footnotesize\color{gray}Source: #1\par}}
 
 \begin{document}
 
 \begin{frame}
   \titlepage
+\end{frame}
+
+% =================================================================== OPENING
+\begin{frame}{Agenda}
+  \begin{columns}[T]
+    \begin{column}{0.48\textwidth}
+      \begin{enumerate}
+        \item Motivation: bytes loaded vs.\ bytes used
+        \item Formal setup: alignment, objects, values, arrays, boxing
+        \item Layout theory: offsets, padding, the sorting theorem
+        \item What .NET actually does (measured offsets, JIT listings)
+        \item Value-type semantics: copies, defensive copies, boxing
+      \end{enumerate}
+    \end{column}
+    \begin{column}{0.48\textwidth}
+      \begin{enumerate}\setcounter{enumi}{5}
+        \item AoS, SoA, hot/cold, existential processing, ECS
+        \item Padding on purpose: \cs{PaddedLong}
+        \item Worked examples (CS:APP 3.44, 3.45, 6.18/6.20; list L07)
+        \item Empirical side: BenchmarkDotNet, statistics, PMU, profilers
+        \item Pitfalls, in-class exercises, lab, readings
+      \end{enumerate}
+    \end{column}
+  \end{columns}
 \end{frame}
 
 \begin{frame}{Where this sits}
@@ -27,9 +54,9 @@
       \small
       \textbf{Model-course anchors}
       \begin{itemize}
-        \item No backbone course has a dedicated lecture. Closest: CMU 15-213 Machine-Level Programming lectures
-              (L3--6) covering CS:APP 3.9 (structures, alignment).
-        \item Main text: Fabian, \emph{Data-Oriented Design}.
+        \item No backbone course has a dedicated lecture. Closest: CMU 15-213 machine-level lectures (L3--6)
+              covering CS:APP \S3.9 (structures, alignment).
+        \item Main text: Fabian, \emph{Data-Oriented Design}; .NET side: Kokosa 2e ch.~4 and 13.
       \end{itemize}
     \end{column}
   \end{columns}
@@ -37,86 +64,215 @@
 
 \begin{frame}{Learning goals}
   \begin{enumerate}
-    \item Draw the memory layout of a .NET object, a struct, and arrays of each (x64).
-    \item Compute struct sizes with alignment and padding; use \texttt{[StructLayout]} deliberately.
-    \item Decide between \texttt{class} and \texttt{struct}; use \texttt{readonly struct}, \texttt{in} and \texttt{ref} to avoid copies.
-    \item Find and remove boxing on hot paths (generic constraints instead of interfaces/\texttt{object}).
-    \item Compute the useful-bytes ratio of a loop for AoS and SoA layouts, and convert between them.
-    \item Apply hot/cold splitting and the existential-processing idea from data-oriented design.
+    \item Draw the memory layout of a .NET object, a boxed value, an array of classes and an array of structs (x64).
+    \item Compute field offsets, padding and size of a struct; prove when an order is optimal; use \cs{[StructLayout]} deliberately.
+    \item Decide between \cs{class}, \cs{struct}, \cs{readonly struct}, \cs{record struct} from the access pattern.
+    \item Find and remove boxing and defensive copies on hot paths, and confirm it in the JIT output.
+    \item Compute the useful-bytes ratio of a loop for AoS and SoA and predict the ranking; convert between them.
+    \item Apply hot/cold splitting, existential processing and component arrays (Fabian ch.~1, 3, 4).
+    \item Measure all of it: \cs{Unsafe.SizeOf}, allocated bytes, BenchmarkDotNet, hardware counters.
   \end{enumerate}
 \end{frame}
 
-\begin{frame}{Motivation: how much of each line do you use?}
+% =================================================================== MOTIVATION
+\begin{frame}{Motivation 1: how much of each line do you use?}
   \begin{itemize}
-    \item A cache miss brings 64 bytes. If your loop uses 8 of them, 7/8 of the memory bandwidth is wasted.
+    \item A cache miss brings 64 bytes. If the loop uses 8 of them, 7/8 of the memory traffic is waste.
     \item Object-oriented modelling groups data by \emph{entity} (a particle, an order).
           Loops process data by \emph{operation} (update all positions).
-    \item Data-oriented design (Fabian ch.~1): lay data out for the operations that run most, not for the nouns in the domain.
+    \item Data-oriented design (Fabian ch.~1): lay data out for the transforms that run most, not for the nouns of the domain.
   \end{itemize}
   \[
     \text{useful-bytes ratio} \;=\; \frac{\text{bytes the loop reads or writes per element}}{\text{bytes brought into cache per element}}
   \]
   \keyidea{When a loop is memory-bound (Class 06), its speed is roughly bandwidth $\times$ useful-bytes ratio.
-  Layout is the lever.}
+  Layout is the lever; the arithmetic does not change.}
 \end{frame}
 
-\begin{frame}{A reference-type object on x64}
+\begin{frame}{Motivation 2: the same data, two loop shapes (CS:APP PP 6.18 vs 6.20)}
+  \begin{columns}[T]
+    \begin{column}{0.5\textwidth}\small
+      \texttt{struct \{ int x; int y; \} grid[32][32];}\\
+      2 KiB direct-mapped cache, 32-byte blocks, cold start.
+      \begin{itemize}
+        \item Two passes, \texttt{.x} then \texttt{.y}: \textbf{512 misses} of 2048 reads (25\%).
+        \item One pass reading both: \textbf{256 misses} (12.5\%).
+        \item Two arrays \texttt{int x[1024], y[1024]}, two passes: \textbf{256 misses}.
+      \end{itemize}
+      Simulated in \texttt{Listas/check/L07-check.py}; full solution later in this class.
+    \end{column}
+    \begin{column}{0.47\textwidth}
+      \centering
+      \begin{tikzpicture}[c/.style={draw,minimum height=0.42cm,minimum width=0.5cm,inner sep=0,font=\tiny}]
+        \node[font=\scriptsize] at (2,0.8) {one 32-byte block, AoS};
+        \foreach \k in {0,...,3} {
+          \node[c,fill=ok!30] at ({1.0*\k},0) {x};
+          \node[c,fill=gray!10] at ({1.0*\k+0.5},0) {y};
+        }
+        \node[font=\tiny,align=center] at (1.75,-0.6) {an \texttt{.x} pass uses 16 of 32 bytes};
+        \node[font=\scriptsize] at (2,-1.3) {one 32-byte block, SoA};
+        \foreach \k in {0,...,7} \node[c,fill=ok!30] at ({0.5*\k},-2.0) {x};
+        \node[font=\tiny,align=center] at (1.75,-2.6) {an \texttt{x} pass uses all 32 bytes};
+      \end{tikzpicture}
+    \end{column}
+  \end{columns}
+  \medskip
+  \small Same reads, same arithmetic: the miss count halves when the layout matches the loop.
+\end{frame}
+
+\begin{frame}[fragile]{Motivation 3: the same update, three layouts}
+\begin{lstlisting}
+class  ParticleC { public float X, Y, Vx, Vy; }   // object on the heap
+struct ParticleS { public float X, Y, Vx, Vy; }   // 16 bytes, inline
+sealed class ParticlesSoA { public float[] X, Y, Vx, Vy; } // one array per field
+
+// the hot loop in all three: x += vx * dt; y += vy * dt;   for 1,000,000 particles
+\end{lstlisting}
+  \begin{itemize}\small
+    \item Same algorithm, same number of floating-point operations.
+    \item Different bytes per particle: the class version also streams an 8-byte reference and a 16-byte object header + MT pointer,
+          and needs a dependent load per element.
+    \item By the end of this class you will predict the ranking from a byte count, read it in the JIT output,
+          and check it with BenchmarkDotNet on this machine.
+  \end{itemize}
+\end{frame}
+
+% =================================================================== FORMAL SETUP
+\begin{frame}{Definition 1: alignment, offset, size (CS:APP \S3.9.3)}
+  \begin{block}{Alignment rule (x86-64)}
+    A primitive object of $K$ bytes must have an address that is a multiple of $K$:
+    $K=1$ \cs{byte}/\cs{char}(C); $K=2$ \cs{short}; $K=4$ \cs{int}, \cs{float}; $K=8$ \cs{long}, \cs{double}, pointers/references.
+  \end{block}
+  For a record with fields $f_1,\dots,f_k$ in storage order, sizes $s_i$ and alignments $a_i$ (powers of two):
+  \begin{align*}
+    o_1 &= 0, & o_i &= \Big\lceil \tfrac{o_{i-1}+s_{i-1}}{a_i} \Big\rceil a_i \quad (i \ge 2),\\
+    A &= \max_i a_i, & \text{size} &= \Big\lceil \tfrac{o_k+s_k}{A} \Big\rceil A .
+  \end{align*}
+  \begin{itemize}\small
+    \item Gaps between fields: \emph{internal padding}. Bytes after $f_k$: \emph{trailing padding}, so that every element of an array is aligned too.
+    \item $A$ is the alignment of the record itself.
+  \end{itemize}
+\end{frame}
+
+\begin{frame}{Definition 2: a reference-type object on x64}
   \centering
   \begin{tikzpicture}[c/.style={draw,minimum height=0.55cm,font=\scriptsize},arr/.style={-{Stealth},thick}]
     \node[c,fill=gray!20,minimum width=2.0cm] (h) at (0,0) {object header};
     \node[c,fill=accent!20,minimum width=2.0cm,anchor=west] (m) at (h.east) {MT pointer};
-    \node[c,fill=ok!15,minimum width=3.6cm,anchor=west] (f) at (m.east) {fields (runtime-ordered)};
-    \node[font=\tiny,below] at (h.south) {8 B, at offset $-8$};
+    \node[c,fill=ok!15,minimum width=3.6cm,anchor=west] (f) at (m.east) {fields (auto layout)};
+    \node[font=\tiny,below] at (h.south) {8 B, offset $-8$};
     \node[font=\tiny,below] at (m.south) {8 B, offset 0};
     \node[font=\tiny,below] at (f.south) {offset 8 \ldots};
     \node[draw,fill=accent!10,font=\scriptsize] (ref) at (-2.6,1.2) {reference};
     \draw[arr] (ref.east) -| (m.north);
   \end{tikzpicture}
   \begin{itemize}\small
-    \item Every object pays 16 bytes of overhead (header + method-table pointer); the minimum object size on 64-bit is 24 bytes.
-    \item A reference points at the MT pointer; the header (hash code, lock state) sits just before it.
-    \item Class fields use \textbf{auto layout}: the runtime reorders them to reduce padding. You do not control the order.
-    \item Arrays: MT pointer, length, then the elements (Class 03: first element at offset 16).
-    \item Every object is separately allocated and tracked by the GC (Classes 08--09).
+    \item A reference points at the MethodTable (MT) pointer; the header (hash code, thin-lock bits, sync-block index) sits just before it (Kokosa ch.~4).
+    \item Size $= \max\big(24,\ 8\lceil (16+F)/8 \rceil\big)$ bytes, $F$ = bytes of the laid-out fields.
+          Minimum 24: \cs{new object()} measures 24 B.
+    \item Every object is a separate allocation that the GC tracks (Classes 08--09).
+    \item Classes use \textbf{auto layout}: the runtime orders the fields (references first, then by size).
   \end{itemize}
 \end{frame}
 
-\begin{frame}{Value types live inline}
+\begin{frame}{Definition 3: value types are stored inline}
   \centering
   \begin{tikzpicture}[c/.style={draw,minimum height=0.45cm,font=\tiny,inner sep=1pt},arr/.style={-{Stealth}}]
-    \node[font=\scriptsize,anchor=west] at (-0.6,-0.2) {\texttt{ParticleClass[]}: an array of references};
-    \node[c,fill=gray!20,minimum width=0.8cm] at (0,0.4) {hdr};
+    \node[font=\scriptsize,anchor=west] at (-0.6,-0.2) {\texttt{ParticleC[]}: an array of references};
+    \node[c,fill=gray!20,minimum width=0.8cm] at (0,0.4) {MT|len};
     \foreach \i in {0,...,3} \node[c,fill=gray!10,minimum width=0.6cm] (r\i) at ({0.75+0.6*\i},0.4) {ref};
     \foreach \i/\x/\y in {0/7.2/2.0,1/3.4/2.0,2/9.1/2.0,3/5.3/2.0} {
       \node[c,fill=accent!15,minimum width=1.5cm] (o\i) at (\x,\y) {hdr|MT|fields};
     }
     \foreach \i in {0,...,3} \draw[arr] (r\i.north) -- (o\i.south);
-    \node[font=\scriptsize,anchor=west] at (-0.6,-1.1) {\texttt{ParticleStruct[]}: the values themselves, back to back};
-    \node[c,fill=gray!20,minimum width=0.8cm] at (0,-1.7) {hdr};
-    \foreach \i in {0,...,5} \node[c,fill=ok!20,minimum width=1.5cm] at ({1.15+1.5*\i},-1.7) {fields};
+    \node[font=\scriptsize,anchor=west] at (-0.6,-1.1) {\texttt{ParticleS[]}: the values themselves, back to back};
+    \node[c,fill=gray!20,minimum width=0.8cm] at (0,-1.7) {MT|len};
+    \foreach \i in {0,...,5} \node[c,fill=ok!20,minimum width=1.5cm] at ({1.15+1.5*\i},-1.7) {X Y Vx Vy};
   \end{tikzpicture}
   \begin{itemize}\small
-    \item A struct is stored where it is declared: in a local, a field, or an array element. No header, no MT pointer.
-    \item \texttt{struct[]}: one allocation, contiguous, prefetcher-friendly. \texttt{class[]}: $n+1$ allocations and a dependent load per element.
-    \item The price: assignment and parameter passing \textbf{copy} the whole value.
+    \item A struct lives where it is declared: in a local (register or stack), in a field of its container, or as an array element.
+          No header, no MT pointer, no separate GC object.
+    \item \cs{struct[]}: one allocation, contiguous, prefetcher-friendly. \cs{class[]}: $n+1$ allocations and a dependent load per element.
+    \item The price: assignment and by-value parameter passing \textbf{copy} the whole value.
   \end{itemize}
 \end{frame}
 
-\begin{frame}[fragile]{Alignment and padding (CS:APP 3.9.3)}
-  \begin{columns}[T]
-    \begin{column}{0.5\textwidth}
-\begin{lstlisting}
-struct Bad  { byte A; long B; byte C; }
-struct Good { long B; byte A; byte C; }
+\begin{frame}{Definition 4: arrays on x64}
+  \centering
+  \begin{tikzpicture}[c/.style={draw,minimum height=0.5cm,font=\scriptsize,inner sep=1pt}]
+    \node[c,fill=gray!20,minimum width=1.4cm] (h) at (0,0) {header};
+    \node[c,fill=accent!20,minimum width=1.4cm,anchor=west] (m) at (h.east) {MT};
+    \node[c,fill=warn!15,minimum width=1.4cm,anchor=west] (l) at (m.east) {length};
+    \node[c,fill=ok!20,minimum width=1.4cm,anchor=west] (e0) at (l.east) {elem 0};
+    \node[c,fill=ok!20,minimum width=1.4cm,anchor=west] (e1) at (e0.east) {elem 1};
+    \node[c,minimum width=1.0cm,anchor=west] (dots) at (e1.east) {\ldots};
+    \node[font=\tiny,below] at (m.south) {+0};
+    \node[font=\tiny,below] at (l.south) {+8 (4 B + pad)};
+    \node[font=\tiny,below] at (e0.south) {+16};
+    \node[font=\tiny,below] at (e1.south) {+16+S};
+  \end{tikzpicture}
+  \begin{itemize}\small
+    \item Bytes of \cs{new T[n]}: $\max(24,\ 8\lceil(24 + nS)/8\rceil)$ with $S$ the element size (8 for a reference).
+    \item Measured on .NET 10 (\texttt{Listas/check/L07}): \cs{ParticleS[1000]} = 16{,}024 B; \cs{ParticleC[1000]} = 8{,}024 B
+          --- references only, all \cs{null}; the 1000 objects ($1000 \times 32$ B) are separate allocations.
+    \item The JIT reads the length at \texttt{[rcx+0x08]} and the first element at \texttt{[rcx+0x10]}: you will see both in the listings.
+  \end{itemize}
+\end{frame}
 
-Unsafe.SizeOf<Bad>();    // 24
-Unsafe.SizeOf<Good>();   // 16
+\begin{frame}[fragile]{Definition 5: boxing and unboxing}
+\begin{lstlisting}
+int n = 42;
+object o = n;           // box: allocate header + MT + 4-byte value, copy n into it
+int m = (int)o;         // unbox: type check, then copy the value out
+IComparable<int> c = n; // also a box: a struct seen through an interface
 \end{lstlisting}
-      \small
-      \begin{itemize}
-        \item Each field is aligned to its size; the struct size is a multiple of its largest alignment.
-        \item C\# structs default to \texttt{LayoutKind.Sequential}: declaration order is kept, so order fields largest first.
-      \end{itemize}
+  \centering
+  \begin{tikzpicture}[c/.style={draw,minimum height=0.5cm,font=\scriptsize,inner sep=1pt}]
+    \node[c,fill=ok!20,minimum width=1.3cm] (v) at (0,0) {42};
+    \node[font=\tiny,below] at (v.south) {stack/register};
+    \node[c,fill=gray!20,minimum width=1.3cm] (h) at (4,0) {header};
+    \node[c,fill=accent!20,minimum width=1.3cm,anchor=west] (m) at (h.east) {MT \cs{Int32}};
+    \node[c,fill=ok!20,minimum width=1.0cm,anchor=west] (b) at (m.east) {42};
+    \node[c,fill=gray!5,minimum width=0.6cm,anchor=west] at (b.east) {pad};
+    \draw[-{Stealth},thick] (v.east) -- node[above,font=\tiny] {copy + allocate} (h.west);
+  \end{tikzpicture}
+  \begin{itemize}\small
+    \item A boxed \cs{int} is a full object: 24 B measured (\cs{object o = 5}, \cs{IComparable c = 5}); a boxed 24-byte struct: 40 B.
+    \item Each box: an allocation, later GC work, and a pointer to chase. On a hot path this is the cost you came to avoid.
+  \end{itemize}
+\end{frame}
+
+\begin{frame}{Definition 6: AoS, SoA and the traffic of a loop}
+  Entities $i=1,\dots,n$, fields $j$ with sizes $s_j$; a loop uses the set of fields $U$.
+  \begin{align*}
+    \text{AoS (struct array):}\quad & B_{\text{AoS}} = n\,S, & S &= \text{padded struct size}\\
+    \text{class array:}\quad & B_{\text{cls}} = n\,(8 + O), & O &= \text{object size}\\
+    \text{SoA (one array per field):}\quad & B_{\text{SoA}} = n \textstyle\sum_{j\in U} s_j &&
+  \end{align*}
+  \[
+    \rho = \frac{n\sum_{j\in U}s_j}{B} \qquad \text{(useful-bytes ratio of a layout with traffic } B\text{)}
+  \]
+  \begin{itemize}\small
+    \item Hypotheses for $B$: the arrays are much larger than the caches, the pass streams once, objects are contiguous, $S \le 64$.
+    \item $\rho_{\text{SoA}} = 1$ always; AoS and class pay for the fields the loop does not touch.
+  \end{itemize}
+\end{frame}
+
+% =================================================================== LAYOUT THEORY
+\begin{frame}{Layout step by step: \texttt{\{byte A; long B; byte C\}}}
+  \begin{columns}[T]
+    \begin{column}{0.5\textwidth}\small
+      Apply Definition 1 (sequential order):
+      \begin{enumerate}
+        \item $o_A = 0$, end 1.
+        \item $o_B = \lceil 1/8\rceil 8 = 8$ (7-byte gap), end 16.
+        \item $o_C = 16$, end 17.
+        \item $A=8$: size $= \lceil 17/8 \rceil 8 = 24$.
+      \end{enumerate}
+      Reordered \texttt{\{long B; byte A; byte C\}}: $0, 8, 9$, end 10, size 16.
+
+      \medskip
+      Measured: \cs{Unsafe.SizeOf} gives 24 and 16 (\texttt{L07/Program.cs}, .NET 10).
     \end{column}
     \begin{column}{0.47\textwidth}
       \centering
@@ -135,33 +291,308 @@ Unsafe.SizeOf<Good>();   // 16
         \foreach \x in {0,8,16,24} \node[font=\tiny] at (\x,-2.0) {\x};
       \end{tikzpicture}
 
-      \scriptsize A = blue, C = red. Bad wastes 14 of 24 bytes; an array of 1M \texttt{Bad} is 8 MB larger than one of \texttt{Good}.
+      \scriptsize A = blue, C = red. Bad wastes 14 of 24 bytes: an array of $10^6$ is 8 MB larger, and a scan moves 50\% more bytes.
     \end{column}
   \end{columns}
 \end{frame}
 
-\begin{frame}[fragile]{\texttt{[StructLayout]} and friends}
-\begin{lstlisting}
-[StructLayout(LayoutKind.Auto)]              // let the runtime reorder fields
-struct Packed { public byte A; public long B; public byte C; }
+\begin{frame}{Proposition 1: the sorting theorem}
+  \begin{block}{Proposition}
+    Let every field size $s_i$ be a multiple of its alignment $a_i$, all $a_i$ powers of two, and store the fields in
+    order of \textbf{non-increasing} alignment $a_1 \ge a_2 \ge \dots \ge a_k$. Then
+    \begin{enumerate}
+      \item there is no internal padding: $o_i = \sum_{j<i} s_j$;
+      \item $\text{size} = \lceil \sum_j s_j / A \rceil A$, which is the \textbf{minimum} over all field orders.
+    \end{enumerate}
+  \end{block}
+  \small Hypothesis check: primitives ($s=a$) and arrays of primitives ($s$ a multiple of $a$) satisfy it;
+  nested structs satisfy it because their size is a multiple of their alignment (Definition 1).
+\end{frame}
 
-[StructLayout(LayoutKind.Sequential, Pack = 1)] // 10 bytes, B misaligned: slower access
-struct Wire { public byte A; public long B; public byte C; }
-
-[StructLayout(LayoutKind.Explicit)]          // a union: same 8 bytes seen two ways
-struct DoubleBits { [FieldOffset(0)] public double D; [FieldOffset(0)] public ulong U; }
-
-[StructLayout(LayoutKind.Sequential, Size = 64)] // pad to a cache line (Class 11)
-struct PaddedCounter { public long Value; }
-\end{lstlisting}
+\begin{frame}{Proof of Proposition 1}
+  \textbf{(1) No gaps, by induction on $i$.}
   \begin{itemize}\small
-    \item \texttt{Pack} and \texttt{Explicit} exist mainly for interop and binary formats; \texttt{Size} for padding.
-    \item Overlapping a reference with another field in \texttt{Explicit} layout is rejected at type load.
-    \item For structs that contain references the runtime may not honour \texttt{Sequential} for the managed layout:
-          measure with \texttt{Unsafe.SizeOf}, do not assume.
+    \item $i=1$: $o_1=0$.
+    \item Suppose $o_{i-1} = \sum_{j<i-1}s_j$ and $o_{i-1}$ is a multiple of $a_{i-1}$.
+          Since $a_{i-1} \mid s_{i-1}$, the end $e = o_{i-1}+s_{i-1}$ is a multiple of $a_{i-1}$.
+    \item Powers of two with $a_{i-1} \ge a_i$ give $a_i \mid a_{i-1}$, hence $a_i \mid e$ and
+          $o_i = \lceil e/a_i\rceil a_i = e$. No gap.
+  \end{itemize}
+  \textbf{(2) Minimality.}
+  \begin{itemize}\small
+    \item Any order stores all data bytes: $\text{size} \ge \sum_j s_j$.
+    \item Any size is a multiple of $A$ (Definition 1). So $\text{size} \ge \lceil \sum_j s_j/A\rceil A$.
+    \item By (1) the sorted order ends at $\sum_j s_j$ and rounds up to exactly that bound. \hfill$\square$
+  \end{itemize}
+  \pitfall{The theorem minimizes size, not access cost: a hot loop may still prefer the fields it uses together to sit together.}
+\end{frame}
+
+\begin{frame}{Corollary: what padding can and cannot save}
+  \begin{itemize}
+    \item Waste of a layout $= \text{size} - \sum_j s_j$. After sorting, only the trailing padding $< A$ remains.
+    \item Example: \texttt{\{byte a; long b; byte c; int d\}} has $\sum s_j = 14$, $A=8$.
+      \begin{itemize}\small
+        \item Declared order: $o = 0, 8, 16, 20$; size 24 (10 bytes wasted).
+        \item Sorted \texttt{\{long b; int d; byte a; byte c\}}: $o = 0, 8, 12, 13$; size $\lceil 14/8\rceil 8 = 16$ (2 bytes wasted, the minimum).
+        \item $10^6$ elements: 24 MB vs.\ 16 MB --- a third less traffic for every scan.
+      \end{itemize}
+    \item Measured with \cs{Unsafe.SizeOf} on .NET 10: 24 and 16 (list L07, Question 7).
+  \end{itemize}
+  \keyidea{In C\# you get the sorted order for free in classes (auto layout); in structs you get it by writing the fields largest first or by \cs{[StructLayout(LayoutKind.Auto)]}.}
+\end{frame}
+
+\begin{frame}{What the runtime does with a class (measured)}
+  \small \cs{sealed class Mixed \{ byte a; long b; byte c; int d; object? r; \}} --- offsets from the MT pointer, read with
+  \cs{Unsafe.ByteOffset} on .NET 10 x64 (probe in the scratch folder of this deck):
+  \medskip
+
+  \centering
+  \begin{tikzpicture}[x=0.32cm,b/.style={draw,minimum height=0.5cm,inner sep=0,font=\tiny,anchor=west}]
+    \node[b,fill=gray!20,minimum width=2.56cm] at (-8,0) {header};
+    \node[b,fill=accent!20,minimum width=2.56cm] at (0,0) {MT};
+    \node[b,fill=warn!20,minimum width=2.56cm] at (8,0) {r (ref)};
+    \node[b,fill=ok!25,minimum width=2.56cm] at (16,0) {b (long)};
+    \node[b,fill=ok!15,minimum width=1.28cm] at (24,0) {d};
+    \node[b,fill=accent!30,minimum width=0.32cm] at (28,0) {a};
+    \node[b,fill=accent!30,minimum width=0.32cm] at (29,0) {c};
+    \node[b,fill=gray!5,minimum width=0.64cm] at (30,0) {};
+    \foreach \x in {-8,0,8,16,24,32} \node[font=\tiny] at (\x,-0.6) {\x};
+  \end{tikzpicture}
+  \begin{itemize}\small
+    \item Declared order a, b, c, d, r; stored order r, b, d, a, c: reference first, then by decreasing size.
+    \item Fields end at 30; object $= 8\lceil (8+30)/8 \rceil = 40$ B including the header. Measured: 40 B per \cs{new Mixed()}.
+    \item You cannot fix field order in a class, and you do not need to: the runtime already applies Proposition 1.
   \end{itemize}
 \end{frame}
 
+\begin{frame}{What the runtime does with a struct (measured)}
+  \begin{columns}[T]
+    \begin{column}{0.55\textwidth}\small
+      \begin{tabular}{@{}lcl@{}}
+        \toprule
+        struct (declared order) & size & offsets \\
+        \midrule
+        \cs{\{byte, long, byte\}} & 24 & 0, 8, 16 \\
+        \cs{[Auto] \{byte, long, byte\}} & 16 & a 8, b 0, c 9 \\
+        \cs{\{byte a; object o; byte c\}} & 16 & a 8, o 0, c 9 \\
+        \cs{Pack=1 \{byte; uint\}} & 5 & 0, 1 \\
+        \bottomrule
+      \end{tabular}
+
+      \smallskip
+      \scriptsize \cs{Unsafe.SizeOf} and \cs{Unsafe.ByteOffset}, .NET 10.0.1 x64.
+    \end{column}
+    \begin{column}{0.42\textwidth}\small
+      \begin{itemize}
+        \item Plain structs default to \cs{LayoutKind.Sequential}: declaration order kept.
+        \item A struct that contains a reference is laid out \emph{automatically} anyway: the \cs{Sequential} promise concerns the
+              unmanaged (marshaled) layout.
+        \item \cs{Auto} lets the runtime sort; \cs{Pack} lowers alignment.
+      \end{itemize}
+    \end{column}
+  \end{columns}
+  \pitfall{Do not reason about a managed struct's layout from its source; measure it with \cs{Unsafe.SizeOf} / \cs{Unsafe.ByteOffset}
+  (or ObjectLayoutInspector).}
+\end{frame}
+
+\begin{frame}[fragile]{\texttt{[StructLayout]} and friends}
+\begin{lstlisting}
+[StructLayout(LayoutKind.Auto)]                  // let the runtime reorder fields
+struct Packed { public byte A; public long B; public byte C; }        // 16 B
+
+[StructLayout(LayoutKind.Sequential, Pack = 1)]  // 10 B, B misaligned
+struct Wire { public byte A; public long B; public byte C; }
+
+[StructLayout(LayoutKind.Explicit)]              // a union: same 8 bytes seen two ways
+struct DoubleBits { [FieldOffset(0)] public double D; [FieldOffset(0)] public ulong U; }
+
+[StructLayout(LayoutKind.Explicit, Size = 128)]  // padding on purpose (later in this class)
+struct PaddedLong { [FieldOffset(64)] public long Value; }
+\end{lstlisting}
+  \begin{itemize}\small
+    \item \cs{Pack} and \cs{Explicit} exist mainly for interop and binary formats; \cs{Size} for padding.
+    \item Overlapping a reference with another field in \cs{Explicit} layout is rejected at type load.
+    \item \cs{Pack = 1} ``to save memory'' trades bytes for misaligned loads (a line-crossing access is slower).
+  \end{itemize}
+\end{frame}
+
+\begin{frame}{Object and array sizes: one formula, checked}
+  \centering\small
+  \begin{tabular}{lccc}
+    \toprule
+    Allocation & formula & predicted & measured (.NET 10) \\
+    \midrule
+    \cs{new object()} & $\max(24, 16)$ & 24 & 24 \\
+    \cs{ParticleC} (4 floats) & $16+16$ & 32 & 32 \\
+    class with 8 floats/ints & $16+32$ & 48 & 48 \\
+    \cs{Mixed} (above) & $8\lceil 38/8\rceil$ & 40 & 40 \\
+    boxed \cs{int} / \cs{long} & $\max(24, 16+8)$ & 24 & 24 / 24 \\
+    boxed \cs{Vec3} (3 doubles) & $16+24$ & 40 & 40 \\
+    \cs{ParticleS[1000]} & $24+16000$ & 16{,}024 & 16{,}024 \\
+    \cs{ParticleC[1000]} & $24+8000$ & 8{,}024 & 8{,}024 \\
+    \bottomrule
+  \end{tabular}
+
+  \medskip
+  \begin{itemize}\small
+    \item Measured as $\Delta$\cs{GC.GetAllocatedBytesForCurrentThread()} over $10^4$--$10^5$ allocations, result stored in a static
+          (so the JIT cannot remove or stack-allocate it): \texttt{Listas/check/L07/Program.cs} and this deck's probe.
+  \end{itemize}
+\end{frame}
+
+% =================================================================== MACHINE CODE
+\begin{frame}[fragile]{What the JIT emits: \texttt{ParticleS[]} with \texttt{ref} iteration}
+  \begin{columns}[T]
+    \begin{column}{0.52\textwidth}
+\begin{lstlisting}
+static void StepStruct(ParticleS[] ps, float dt)
+{
+  foreach (ref var p in ps.AsSpan())
+  { p.X += p.Vx * dt; p.Y += p.Vy * dt; }
+}
+\end{lstlisting}
+      \small
+      \begin{itemize}
+        \item \texttt{rdx} advances by 16 = \cs{sizeof(ParticleS)}: unit stride over contiguous elements.
+        \item Fields at \texttt{+0x00} (X), \texttt{+0x04} (Y), \texttt{+0x08} (Vx), \texttt{+0x0C} (Vy).
+        \item No bounds check in the loop: the span enumerator is proven safe.
+      \end{itemize}
+    \end{column}
+    \begin{column}{0.45\textwidth}
+\begin{lstlisting}[style=asm]
+; prologue: rax = &ps[0] (rcx+0x10), ecx = ps.Length
+G_M000_IG07:
+  lea    r8, bword ptr [rax+rdx]
+  vmovss xmm0, dword ptr [r8]
+  vmulss xmm2, xmm1, dword ptr [r8+0x08]
+  vaddss xmm0, xmm0, xmm2
+  vmovss dword ptr [r8], xmm0
+  lea    r10, bword ptr [r8+0x04]
+  vmovss xmm0, dword ptr [r10]
+  vmulss xmm2, xmm1, dword ptr [r8+0x0C]
+  vaddss xmm0, xmm0, xmm2
+  vmovss dword ptr [r10], xmm0
+  add    rdx, 16
+  dec    ecx
+  jne    SHORT G_M000_IG07
+\end{lstlisting}
+    \end{column}
+  \end{columns}
+  \src{excerpt of \texttt{DOTNET\_JitDisasm} output, .NET 10.0.1, x64 (i7-9750H), \texttt{DOTNET\_TieredCompilation=0} (FullOpts).}
+\end{frame}
+
+\begin{frame}[fragile]{What the JIT emits: \texttt{ParticleC[]} (array of objects)}
+  \begin{columns}[T]
+    \begin{column}{0.52\textwidth}
+\begin{lstlisting}
+static void StepClass(ParticleC[] ps, float dt)
+{
+  foreach (var p in ps)
+  { p.X += p.Vx * dt; p.Y += p.Vy * dt; }
+}
+\end{lstlisting}
+      \small
+      \begin{itemize}
+        \item \texttt{mov rdx, gword ptr [rcx]}: load the \emph{reference}; every field access depends on it.
+        \item Fields at \texttt{+0x08} \ldots\ \texttt{+0x14} from the MT pointer: Definition 2, confirmed.
+        \item \texttt{rcx} advances by 8: the array holds references only.
+        \item No explicit null check: a \cs{null} element faults on \texttt{[rdx+0x08]} and becomes a \cs{NullReferenceException}.
+      \end{itemize}
+    \end{column}
+    \begin{column}{0.45\textwidth}
+\begin{lstlisting}[style=asm]
+; prologue: eax = ps.Length, rcx = &ps[0]
+G_M000_IG04:
+  mov    rdx, gword ptr [rcx]
+  vmovss xmm0, dword ptr [rdx+0x08]
+  vmulss xmm2, xmm1, dword ptr [rdx+0x10]
+  vaddss xmm0, xmm0, xmm2
+  vmovss dword ptr [rdx+0x08], xmm0
+  vmovss xmm0, dword ptr [rdx+0x0C]
+  vmulss xmm2, xmm1, dword ptr [rdx+0x14]
+  vaddss xmm0, xmm0, xmm2
+  vmovss dword ptr [rdx+0x0C], xmm0
+  add    rcx, 8
+  dec    eax
+  jne    SHORT G_M000_IG04
+\end{lstlisting}
+    \end{column}
+  \end{columns}
+  \src{excerpt of \texttt{DOTNET\_JitDisasm} output, .NET 10.0.1, x64, FullOpts.}
+\end{frame}
+
+\begin{frame}{Reading the two listings side by side}
+  \centering\small
+  \begin{tabular}{lcc}
+    \toprule
+    & \cs{StepStruct} & \cs{StepClass} \\
+    \midrule
+    instructions in the loop & 12 & 12 \\
+    floating-point operations & 4 & 4 \\
+    loads that depend on a previous load & 0 & 4 (all through \texttt{rdx}) \\
+    stride of the array walk & 16 B & 8 B (+ an object somewhere) \\
+    bytes moved per particle (4-float version) & 16 & $8 + 32 = 40$ \\
+    \bottomrule
+  \end{tabular}
+
+  \medskip
+  \begin{itemize}\small
+    \item The instruction counts are equal; the difference is in the memory system: bytes moved and whether the next address is known early.
+    \item If the objects were allocated in order they sit contiguously and the prefetcher can still stream them;
+          shuffle the array (lab task 2) and every element becomes a pointer chase (Class 06).
+  \end{itemize}
+\end{frame}
+
+\begin{frame}{Proposition 2: a traffic model for streaming loops}
+  \begin{block}{Proposition (bandwidth-bound prediction)}
+    Assume (H1) the loop streams once over arrays much larger than the last-level cache, (H2) each fetched line is used before
+    eviction, (H3) the loop is limited by memory bandwidth $W$, not by instructions or latency. Then
+    \[
+      T_{\text{layout}} \approx \frac{B_{\text{layout}}}{W}, \qquad
+      \frac{T_{\text{SoA}}}{T_{\text{AoS}}} \approx \frac{\sum_{j\in U}s_j}{S}, \qquad
+      \frac{T_{\text{AoS}}}{T_{\text{cls}}} \approx \frac{S}{8+O}.
+    \]
+  \end{block}
+  \begin{itemize}\small
+    \item Derivation: under (H1)--(H2) every byte of every touched line crosses the memory bus exactly once; (H3) turns bytes into time.
+    \item $W$ cancels in the ratios: the prediction is machine-independent, the absolute time is not.
+  \end{itemize}
+\end{frame}
+
+\begin{frame}{The model applied: particles with 8 fields}
+  \small Particle with \cs{X, Y, Z, VX, VY, VZ, Mass, Id} (8 $\times$ 4 B); the step reads and writes \cs{X, Y}, reads \cs{VX, VY}: $\sum_{j\in U}s_j = 16$.
+  \medskip
+
+  \centering
+  \begin{tabular}{lcccc}
+    \toprule
+    Layout & bytes per particle & used & $\rho$ & predicted time vs.\ class \\
+    \midrule
+    \cs{ParticleC[]} & $8 + 48 = 56$ & 16 & $0.29$ & 1 \\
+    \cs{ParticleS[]} & $32$ & 16 & $0.5$ & $32/56 \approx 0.57$ \\
+    SoA (4 arrays used) & $16$ & 16 & $1.0$ & $16/56 \approx 0.29$ \\
+    \bottomrule
+  \end{tabular}
+
+  \medskip
+  \begin{itemize}\small
+    \item Object size 48 B: header 8 + MT 8 + 32 B of fields (measured 48 B for this class on .NET 10).
+    \item Prediction only. The lab and the BenchmarkDotNet run below test it; expect a smaller gap when everything fits in L1/L2 (H1 fails).
+  \end{itemize}
+\end{frame}
+
+\begin{frame}{Where the model breaks}
+  \begin{itemize}
+    \item \textbf{Fits in cache} (H1 fails): $n$ small enough that the arrays stay in L2/L3; all layouts approach the instruction-bound time.
+    \item \textbf{Scattered objects} (H2/H3 fail): a shuffled \cs{ParticleC[]} is latency-bound --- one dependent miss per element, the bandwidth model underestimates the cost.
+    \item \textbf{Vectorization}: SoA lets the loop process 8 floats per AVX instruction (Class 10); AoS needs gathers or shuffles. The SoA gain can exceed the byte ratio.
+    \item \textbf{Write traffic}: written lines are written back; the ratio still holds if every layout writes the same fraction of its lines.
+    \item \textbf{Prefetcher limits}: many concurrent streams (SoA with 8 arrays) can exceed what the hardware prefetcher tracks.
+  \end{itemize}
+  \keyidea{Use the model to rank layouts and to set expectations; use measurement to decide.}
+\end{frame}
+
+% =================================================================== VALUE-TYPE SEMANTICS
 \begin{frame}{\texttt{struct} or \texttt{class}?}
   \begin{columns}[T]
     \begin{column}{0.5\textwidth}
@@ -170,7 +601,7 @@ struct PaddedCounter { public long Value; }
         \item it is a small value (the .NET design guidelines suggest under 16 bytes as a rule of thumb) or is stored in large arrays;
         \item it has value semantics (no identity), ideally immutable (Wagner item~3);
         \item it is rarely boxed;
-        \item \texttt{default} (all zeros) is a valid value (Wagner item~5).
+        \item \cs{default} (all zeros) is a valid value (Wagner item~5).
       \end{itemize}
     \end{column}
     \begin{column}{0.47\textwidth}
@@ -184,69 +615,178 @@ struct PaddedCounter { public long Value; }
     \end{column}
   \end{columns}
   \medskip
-  \small Large structs are fine \emph{in arrays} when you access them by \texttt{ref}; the cost is copying, not storing (Wagner item~4, Kokosa ch.~4).
+  \small Large structs are fine \emph{in arrays} when you access them by \cs{ref}; the cost is copying, not storing (Wagner item~4, Kokosa ch.~4).
 \end{frame}
 
-\begin{frame}[fragile]{Avoiding copies: \texttt{readonly}, \texttt{in}, \texttt{ref}}
+\begin{frame}{The value-type family in C\#}
+  \centering\small
+  \begin{tabular}{@{}lp{0.36\textwidth}p{0.36\textwidth}@{}}
+    \toprule
+    Kind & What it adds & Use it for \\
+    \midrule
+    \cs{struct} & value semantics, inline storage & small mutable values in arrays (with \cs{ref} access) \\
+    \cs{readonly struct} & all fields \cs{readonly}; no defensive copies & immutable values: vectors, money, keys \\
+    \cs{record struct} & generated \cs{IEquatable<T>}, \cs{GetHashCode}, \cs{ToString} & dictionary keys, value objects \\
+    \cs{ref struct} & stack-only: no boxing, no class fields, no capture & views over memory: \cs{Span<T>} (Class 08) \\
+    \cs{[InlineArray(N)]} & $N$ elements stored inline, span-indexable & fixed-size buffers inside a struct \\
+    \bottomrule
+  \end{tabular}
+
+  \medskip
+  \begin{itemize}\small
+    \item The modifiers combine: \cs{readonly record struct Key(int A, int B)} is the default choice for a composite key.
+  \end{itemize}
+\end{frame}
+
+\begin{frame}[fragile]{Copies: where a struct is held matters}
 \begin{lstlisting}
-struct Vec3 { public double X, Y, Z; public double Len() => Math.Sqrt(X*X + Y*Y + Z*Z); }
-readonly struct RVec3 { public readonly double X, Y, Z; public double Len() => Math.Sqrt(X*X + Y*Y + Z*Z); }
+ParticleS[] arr = ...;
+var p = arr[0]; p.X = 1;          // modifies a COPY: arr[0].X unchanged (prints 0)
+arr[0].X = 1;                      // element is a variable: arr[0].X == 1
+ref ParticleS r = ref arr[0]; r.X += 1;   // ref local: no copy
 
-static double A(in Vec3 v)  => v.Len();   // defensive COPY: Len() might mutate a readonly ref
-static double B(in RVec3 v) => v.Len();   // no copy: readonly struct cannot mutate
-
-ref Particle p = ref particles[i];          // ref local: no copy, writes go to the array
-p.X += p.VX * dt;
+var list = new List<ParticleS>(n);
+// list[i].X += 1;                 // error CS1612: the indexer returns a value
+Span<ParticleS> span = CollectionsMarshal.AsSpan(list);   // view of the backing array
+foreach (ref ParticleS q in span) q.X += q.Vx * dt;       // in place, no copies
+// do not Add/Remove while holding `span`: the backing array may be replaced
 \end{lstlisting}
   \begin{itemize}\small
-    \item \texttt{in} passes a read-only reference; calling a non-readonly member on it forces a hidden copy (Kokosa ch.~13, \emph{Readonly Ref and in Parameters}).
-    \item Fix with \texttt{readonly struct} or \texttt{readonly} members (\texttt{public readonly double Len()}).
-    \item \texttt{foreach} over a \texttt{struct[]} copies each element into the loop variable; use \texttt{ref} iteration (later frame) for large structs.
+    \item Observed on .NET 10 (\texttt{L07/Program.cs}): after \cs{var p = arr[0]; p.X = 1;} the element still reads 0; after the span loop both list elements are updated.
+    \item \cs{foreach (var q in structArray)} copies each element into \cs{q}; for large structs use \cs{ref} iteration.
   \end{itemize}
+\end{frame}
+
+\begin{frame}[fragile]{Defensive copies: \texttt{in} and non-\texttt{readonly} members}
+\begin{lstlisting}
+struct Vec3 { public double X, Y, Z;
+              public double Len() => Math.Sqrt(X*X + Y*Y + Z*Z); }       // not readonly
+readonly struct RVec3 { public readonly double X, Y, Z;
+              public double Len() => Math.Sqrt(X*X + Y*Y + Z*Z); }
+
+static double A(in Vec3 v)  => v.Len();  // compiler must copy v: Len() might mutate it
+static double B(in RVec3 v) => v.Len();  // no copy: a readonly struct cannot mutate
+\end{lstlisting}
+  \begin{itemize}\small
+    \item \cs{in} passes a read-only reference. Calling a member that is not \cs{readonly} on it forces a hidden copy into a temporary
+          (Kokosa ch.~13; Wagner item~3).
+    \item Same rule for \cs{readonly} fields of struct type.
+    \item Fix: \cs{readonly struct}, or mark the non-mutating members \cs{readonly} (\cs{public readonly double Len()}).
+    \item Semantics too: list L07 Question 9 shows \cs{c.Inc()} through \cs{in} incrementing a copy (prints \texttt{0 0}).
+  \end{itemize}
+\end{frame}
+
+\begin{frame}[fragile]{Defensive copy in the machine code}
+  \begin{columns}[T]
+    \begin{column}{0.49\textwidth}
+      \small \cs{LenInNI(in Vec3 v) => v.LenNI();}\\(\cs{LenNI} marked \cs{NoInlining}, struct \emph{not} readonly)
+\begin{lstlisting}[style=asm]
+  sub     rsp, 56
+  vmovdqu xmm0, xmmword ptr [rcx]
+  vmovdqu xmmword ptr [rsp+0x20], xmm0
+  mov     rax, qword ptr [rcx+0x10]
+  mov     qword ptr [rsp+0x30], rax
+  lea     rcx, [rsp+0x20]
+  mov     rax, 0x7FF7A3D0DEA8
+  call    [rax]Vec3:LenNI():double:this
+\end{lstlisting}
+      \scriptsize 24 bytes copied to the stack (16 + 8), then the \emph{copy's} address is passed.
+    \end{column}
+    \begin{column}{0.48\textwidth}
+      \small \cs{LenInRONI(in RVec3 v) => v.LenNI();}\\(same body, \cs{readonly struct})
+\begin{lstlisting}[style=asm]
+  sub     rsp, 40
+  mov     rax, 0x7FF7A3D0DEC0
+  call    [rax]RVec3:LenNI():double:this
+\end{lstlisting}
+      \scriptsize The caller's reference (\texttt{rcx}) is passed straight through.
+
+      \medskip
+      \small When \cs{Len()} is small enough to inline, the JIT of .NET 10 removed the copy in this probe (both versions compiled to the same 10 instructions).
+      Do not rely on it: large members and non-inlined calls keep the copy.
+    \end{column}
+  \end{columns}
+  \src{excerpts of \texttt{DOTNET\_JitDisasm} output, .NET 10.0.1, x64, FullOpts; probe in \texttt{.course-build/work/deck2-cs-d/probe}.}
 \end{frame}
 
 \begin{frame}[fragile]{Boxing: the hidden allocation}
 \begin{lstlisting}
-int n = 42;
-object o = n;                              // box: heap allocation + copy
-IComparable<int> c = n;                    // box: struct seen through an interface
-var list = new List<IShape> { new CircleS(1) };  // CircleS is a struct: boxed
+object o = 42;                                  // box
+IComparable<int> c = 42;                        // box: struct seen through an interface
+var shapes = new List<IShape> { new CircleS(1) };   // CircleS is a struct: boxed
 
-static int CmpBoxed(IComparable<int> a, int b) => a.CompareTo(b);     // caller boxes
-static int CmpGeneric<T>(T a, T b) where T : IComparable<T> => a.CompareTo(b); // no box
+static int CmpI(IComparable<int> a, int b) => a.CompareTo(b);                 // caller boxes
+static int CmpG<T>(T a, T b) where T : IComparable<T> => a.CompareTo(b);      // no box
 \end{lstlisting}
   \begin{itemize}\small
-    \item A boxed struct is a full object (header + MT + value): the allocation, the GC work and the pointer chase all return.
-    \item Generic methods constrained to an interface get a specialised copy per struct type: direct (inlinable) calls, no boxing (Class 03).
-    \item Find boxing with \texttt{[MemoryDiagnoser]} (\emph{Allocated} $> 0$) and in IL (\texttt{box} instructions).
+    \item Non-generic collections (\cs{ArrayList}, \cs{Hashtable}), \cs{object} parameters, \cs{params object[]} and non-generic interfaces all box.
+    \item Generic methods constrained to an interface are compiled per value type: the call becomes a \emph{constrained} call --- direct, inlinable, no allocation (Class 03).
+    \item Find boxing with \cs{[MemoryDiagnoser]} (\emph{Allocated} $> 0$), allocation profilers, or \texttt{box} in the IL.
   \end{itemize}
+\end{frame}
+
+\begin{frame}[fragile]{Boxing in the machine code}
+  \begin{columns}[T]
+    \begin{column}{0.49\textwidth}
+      \small \cs{CmpBoxed(int a, int b) => CmpI(a, b);}
+\begin{lstlisting}[style=asm]
+  push rsi
+  push rbx
+  sub  rsp, 40
+  mov  ebx, ecx
+  mov  esi, edx
+  mov  rcx, 0x7FF7A3A87240   ; MT of Int32
+  call CORINFO_HELP_NEWSFAST ; allocate the box
+  mov  dword ptr [rax+0x08], ebx ; copy a in
+  mov  rcx, rax
+  mov  edx, esi
+  mov  rax, 0x7FF7A3D0DDD0
+  call [rax]J:CmpI(System.IComparable`1[int],int):int
+\end{lstlisting}
+    \end{column}
+    \begin{column}{0.48\textwidth}
+      \small \cs{CmpGeneric(int a, int b) => CmpG(a, b);}
+\begin{lstlisting}[style=asm]
+  cmp    ecx, edx
+  setg   al
+  movzx  rax, al
+  mov    r8d, -1
+  cmovl  eax, r8d
+  ret
+\end{lstlisting}
+      \small
+      \begin{itemize}
+        \item The generic version inlined \cs{int.CompareTo} completely: no call, no allocation, no branch.
+        \item The interface version allocates a 24-byte box per call (measured) and calls through an interface.
+      \end{itemize}
+    \end{column}
+  \end{columns}
+  \src{\texttt{DOTNET\_JitDisasm}, .NET 10.0.1, x64, FullOpts; the comments after \texttt{;} are added.}
 \end{frame}
 
 \begin{frame}[fragile]{Equality, hashing and \texttt{record struct}}
 \begin{lstlisting}
-// slow key: falls back to ValueType.Equals / GetHashCode (may use reflection)
-struct KeyA { public int X; public string Name; }
+// slow key: falls back to ValueType.Equals / GetHashCode (boxing, maybe reflection)
+struct KeyPlain { public int A, B; }
 
 // fast key: strongly typed equality, no boxing in Dictionary<KeyB, V>
 readonly struct KeyB : IEquatable<KeyB>
 {
-    public readonly int X; public readonly string Name;
-    public KeyB(int x, string name) { X = x; Name = name; }
-    public bool Equals(KeyB o) => X == o.X && Name == o.Name;
+    public readonly int A, B;
+    public KeyB(int a, int b) { A = a; B = b; }
+    public bool Equals(KeyB o) => A == o.A && B == o.B;
     public override bool Equals(object? o) => o is KeyB k && Equals(k);
-    public override int GetHashCode() => HashCode.Combine(X, Name);
+    public override int GetHashCode() => HashCode.Combine(A, B);
 }
-
-// or let the compiler generate all of it:
-readonly record struct KeyC(int X, string Name);
+readonly record struct KeyRec(int A, int B);   // or let the compiler generate it
 \end{lstlisting}
-  \small Struct keys in hash tables need \texttt{IEquatable<T>}; \texttt{record struct} generates it.
+  \small Measured per \cs{Dictionary} lookup on .NET 10: \cs{KeyPlain} \textbf{72 B}, \cs{KeyRec} \textbf{0 B} (list L07, Question 8).
 \end{frame}
 
 \begin{frame}[fragile]{Fixed-size buffers inside a struct: \texttt{[InlineArray]}}
 \begin{lstlisting}
 [System.Runtime.CompilerServices.InlineArray(8)]
-public struct Int8 { private int _e0; }       // 8 ints stored inline: 32 bytes
+public struct Int8 { private int _e0; }       // 8 ints stored inline
 
 public struct SmallPath
 {
@@ -259,12 +799,13 @@ p.Nodes[0] = 42;
 Span<int> s = p.Nodes;                          // indexable as a span
 \end{lstlisting}
   \begin{itemize}\small
-    \item C\# 12 / .NET 8: a struct with one field and \texttt{[InlineArray(N)]} becomes $N$ consecutive elements.
-    \item Replaces small arrays inside value types: one fewer object, one fewer dependent load.
-    \item Older alternative: \texttt{fixed int buf[8]} in an \texttt{unsafe} struct (primitive types only; Hejlsberg ch.~18).
+    \item Measured: \cs{Unsafe.SizeOf<Int8>()} = 32, \cs{SmallPath} = 36 --- one value, no extra object.
+    \item C\# 12 / .NET 8: a struct with one field and \cs{[InlineArray(N)]} becomes $N$ consecutive elements of any type, without \cs{unsafe}.
+    \item Older alternative: \cs{fixed int buf[8]} in an \cs{unsafe} struct (primitive element types only; Hejlsberg ch.~18).
   \end{itemize}
 \end{frame}
 
+% =================================================================== AoS / SoA / DOD
 \begin{frame}{AoS vs.\ SoA}
   \centering
   \begin{tikzpicture}[c/.style={draw,minimum height=0.42cm,minimum width=0.42cm,inner sep=0,font=\tiny}]
@@ -283,139 +824,673 @@ Span<int> s = p.Nodes;                          // indexable as a span
   \end{tikzpicture}
   \begin{itemize}\small
     \item AoS is right when an operation uses most fields of one entity; SoA when it uses few fields of many entities.
-    \item Hybrid (AoSoA) and hot/cold splitting sit in between.
+    \item Hybrid AoSoA (blocks of, say, 8 entities stored field by field) and hot/cold splitting sit in between.
   \end{itemize}
 \end{frame}
 
-\begin{frame}[fragile]{Worked example: three particle layouts}
+\begin{frame}[fragile]{The three layouts in code}
 \begin{lstlisting}
-class ParticleC  { public float X, Y, Z, VX, VY, VZ, Mass; public int Id; } // object
-struct ParticleS { public float X, Y, Z, VX, VY, VZ, Mass; public int Id; } // 32 B
-
-sealed class ParticlesSoA { public float[] X, Y, VX, VY; /* + Z, VZ, Mass, Id */ }
-
-static void StepClass(ParticleC[] ps, float dt)
-{ foreach (var p in ps) { p.X += p.VX * dt; p.Y += p.VY * dt; } }
-
-static void StepStruct(ParticleS[] ps, float dt)
-{ foreach (ref var p in ps.AsSpan()) { p.X += p.VX * dt; p.Y += p.VY * dt; } }
+public sealed class ParticleC { public float X, Y, Vx, Vy; }      // header + MT + 16 B
+public struct ParticleS { public float X, Y, Vx, Vy; }            // 16 B, contiguous
+public sealed class ParticlesSoA(int n)
+{
+    public readonly float[] X = new float[n], Y = new float[n], Vx = new float[n], Vy = new float[n];
+}
 
 static void StepSoA(ParticlesSoA s, float dt)
 {
-    Span<float> x = s.X, y = s.Y;
-    ReadOnlySpan<float> vx = s.VX, vy = s.VY;
-    for (int i = 0; i < x.Length; i++) { x[i] += vx[i] * dt; y[i] += vy[i] * dt; }
+    Span<float> x = s.X; ReadOnlySpan<float> vx = s.Vx;
+    for (int i = 0; i < x.Length; i++) x[i] += vx[i] * dt;      // stride 1
+    Span<float> y = s.Y; ReadOnlySpan<float> vy = s.Vy;
+    for (int i = 0; i < y.Length; i++) y[i] += vy[i] * dt;
 }
 \end{lstlisting}
+  \small \cs{Span<float>} over the arrays: hoisted length, bounds checks the JIT can remove (next frame); no allocation per frame.
 \end{frame}
 
-\begin{frame}{Useful-bytes arithmetic for the step}
-  \centering\small
-  \begin{tabular}{lccc}
-    \toprule
-    Layout & bytes per particle in memory & bytes used & ratio \\
-    \midrule
-    \texttt{ParticleC[]} & $8$ (ref) $+ 16$ (hdr, MT) $+ 32 = 56$ & 16 & $\approx 0.29$ \\
-    \texttt{ParticleS[]} & $32$ & 16 & $0.5$ \\
-    SoA (4 arrays used) & $16$ & 16 & $1.0$ \\
-    \bottomrule
-  \end{tabular}
-  \begin{itemize}\small
-    \item Arithmetic is identical in all three. When memory-bound, the ratio predicts the ranking; the class version adds a dependent load per particle and objects that may be scattered.
-    \item The ratio is a prediction, not a result: the lab measures it. Expect the gap to be smaller when everything fits in L1.
-    \item SoA's \texttt{StepSoA} also has simple, unit-stride loops: easy bounds-check removal and the natural input for SIMD.
-  \end{itemize}
-\end{frame}
-
-\begin{frame}[fragile]{Updating structs in place}
-\begin{lstlisting}
-var list = new List<ParticleS>(n);
-// list[i].X += 1;              // error CS1612: the indexer returns a copy
-
-Span<ParticleS> span = CollectionsMarshal.AsSpan(list);   // view of the backing array
-foreach (ref ParticleS p in span)                          // ref iteration: no copies
-    p.X += p.VX * dt;
-// do not Add/Remove while holding `span`: the backing array may be replaced
+\begin{frame}[fragile]{What the JIT emits for the SoA loop: loop cloning}
+  \begin{columns}[T]
+    \begin{column}{0.46\textwidth}\small
+      Two spans of possibly different lengths: \cs{vx[i]} is not provably in range. The JIT \textbf{clones} the loop:
+      \begin{itemize}
+        \item test once: \texttt{cmp eax, ecx; jg slow};
+        \item fast copy: no bounds check, pointer bump by 4;
+        \item slow copy: checks \texttt{r10d < ecx} each time, calls \texttt{CORINFO\_HELP\_RNGCHKFAIL}.
+      \end{itemize}
+      With equal lengths only the fast loop ever runs.
+    \end{column}
+    \begin{column}{0.51\textwidth}
+\begin{lstlisting}[style=asm]
+  test   eax, eax
+  jle    SHORT G_M000_IG11
+  cmp    eax, ecx          ; x.Length > vx.Length ?
+  jg     SHORT G_M000_IG12 ; -> checked loop
+  xor    r10d, r10d
+G_M000_IG10:                ; fast loop
+  lea    r9, bword ptr [rdx+r10]
+  vmovss xmm0, dword ptr [r9]
+  vmulss xmm2, xmm1, dword ptr [r8+r10]
+  vaddss xmm0, xmm0, xmm2
+  vmovss dword ptr [r9], xmm0
+  add    r10, 4
+  dec    eax
+  jne    SHORT G_M000_IG10
 \end{lstlisting}
-  \begin{itemize}\small
-    \item With structs, \emph{where} you hold the value matters: a copy, a \texttt{ref} to the array element, or a span.
-    \item Prefer \texttt{T[]} or a \texttt{Span<T>} over the storage in hot loops; \texttt{List<T>} indexers return copies.
-    \item \texttt{ref} locals and \texttt{ref} returns let APIs hand out references into arrays without copying (Kokosa ch.~13).
-  \end{itemize}
+    \end{column}
+  \end{columns}
+  \src{excerpt of \texttt{DOTNET\_JitDisasm}, .NET 10.0.1, x64, FullOpts (one-field version \cs{x[i] += vx[i]*dt}); comments added.}
 \end{frame}
 
-\begin{frame}[fragile]{Hot/cold splitting and existential processing}
+\begin{frame}[fragile]{Hot/cold splitting}
 \begin{lstlisting}
-public struct Motion { public float X, Y, VX, VY; }        // hot: every frame
+public struct Motion { public float X, Y, VX, VY; }                 // hot: every frame
 public sealed class Info { public string Name = ""; public DateTime Spawned; } // cold: UI only
 
 Motion[] motion;   Info[] info;            // same index = same entity
-int[] burning;                             // indices of entities that ARE burning
 \end{lstlisting}
   \begin{itemize}\small
-    \item \textbf{Hot/cold split}: keep rarely used fields out of the arrays the hot loop streams.
-    \item \textbf{Existential processing} (Fabian ch.~3): instead of a \texttt{bool IsBurning} tested in every iteration,
-          keep a list of the entities that are burning. No branch, no wasted bytes, and the loop length is the work.
-    \item \textbf{Component-based objects} (Fabian ch.~4, ECS): an entity is an index; each component type lives in its own dense array;
-          systems loop over the arrays they need.
+    \item Keep rarely used fields out of the arrays the hot loop streams: the hot struct shrinks, $\rho$ rises (Definition 6).
+    \item The cold part can stay a class (identity, strings, rare access); the hot part becomes dense values.
+    \item Index $i$ links the halves; no pointer from hot to cold is needed in the hot loop.
+    \item Rule from Fabian ch.~8: measure which fields each transform touches, then group by transform, not by entity.
   \end{itemize}
 \end{frame}
 
-\begin{frame}{Pitfalls}
-  \begin{itemize}
-    \item Large mutable structs passed by value: copies dominate. Use \texttt{in}/\texttt{ref} and \texttt{readonly struct}.
-    \item Mutating a copy (\texttt{foreach} variable, \texttt{List<T>} indexer, \texttt{readonly} field) and losing the update.
-    \item Structs stored as \texttt{object} or interface: boxing brings back allocation and indirection.
-    \item Struct dictionary keys without \texttt{IEquatable<T>}.
-    \item Field order that wastes bytes to padding; \texttt{Pack = 1} ``to save memory'' with misaligned access.
-    \item SoA everywhere: operations on a whole entity become awkward and scattered across arrays. Lay out for the hot loops only.
-  \end{itemize}
+\begin{frame}{Existential processing (Fabian ch.~3)}
+  \begin{columns}[T]
+    \begin{column}{0.5\textwidth}\small
+      \textbf{Flag in every entity}
+      \begin{itemize}
+        \item \cs{bool IsBurning} tested in every iteration;
+        \item the loop length is the number of entities, not the work;
+        \item a data-dependent branch (Class 05) and dead bytes in every line.
+      \end{itemize}
+      \textbf{Existence as membership}
+      \begin{itemize}
+        \item keep \cs{int[] burning}: the entities that \emph{are} burning;
+        \item the loop runs over exactly the work, branch-free;
+        \item state changes become moves between arrays.
+      \end{itemize}
+    \end{column}
+    \begin{column}{0.47\textwidth}
+      \centering
+      \begin{tikzpicture}[c/.style={draw,minimum height=0.42cm,minimum width=0.42cm,inner sep=0,font=\tiny}]
+        \node[font=\scriptsize] at (1.5,0.6) {flags};
+        \foreach \v [count=\k from 0] in {0,1,0,0,1,0,0,1} \node[c,fill={\ifnum\v=1 warn!30\else gray!10\fi}] at ({0.42*\k},0) {\v};
+        \node[font=\scriptsize] at (1.5,-0.8) {\cs{burning} indices};
+        \foreach \v [count=\k from 0] in {1,4,7} \node[c,fill=warn!30] at ({0.42*\k},-1.4) {\v};
+        \node[font=\tiny,align=center] at (1.5,-2.2) {8 iterations, 5 wasted\\vs.\ 3 iterations, 0 wasted};
+      \end{tikzpicture}
+    \end{column}
+  \end{columns}
 \end{frame}
 
-\begin{frame}{Lab brief}
-  \labbox{\textbf{Labs/lab-07-data-oriented-layout/}\\[2pt]
-  Particle update loop over 1M particles: \texttt{class} AoS $\to$ \texttt{struct} AoS $\to$ SoA (\texttt{float[] x, y, vx, vy}).
-  BenchmarkDotNet with \texttt{[MemoryDiagnoser]}.
+\begin{frame}{Component-based objects and ECS (Fabian ch.~4)}
+  \centering
+  \begin{tikzpicture}[c/.style={draw,minimum height=0.42cm,minimum width=0.7cm,inner sep=0,font=\tiny},arr/.style={-{Stealth}}]
+    \node[font=\scriptsize] at (-1.6,0) {entity = index};
+    \foreach \k in {0,...,5} \node[c,fill=gray!15] (e\k) at ({0.75*\k},0) {\k};
+    \node[font=\scriptsize,anchor=east] at (-0.5,-1.0) {Position[]};
+    \foreach \k in {0,...,5} \node[c,fill=ok!25] at ({0.75*\k},-1.0) {p\k};
+    \node[font=\scriptsize,anchor=east] at (-0.5,-1.7) {Velocity[]};
+    \foreach \k in {0,...,5} \node[c,fill=ok!15] at ({0.75*\k},-1.7) {v\k};
+    \node[font=\scriptsize,anchor=east] at (-0.5,-2.4) {Health[]};
+    \foreach \k/\j in {0/1,1/3,2/4} \node[c,fill=warn!20] at ({0.75*\k},-2.4) {h\j};
+    \node[draw,rounded corners,fill=accent!10,font=\scriptsize,align=center] (sys) at (7.0,-1.35) {MoveSystem\\loops over\\Position, Velocity};
+    \draw[arr] (sys.west) -- (4.2,-1.35);
+  \end{tikzpicture}
   \begin{itemize}\small
-    \item \textbf{Target}: SoA $\geq 3\times$ class-AoS throughput, and 0 B allocated per frame.
-    \item Compute the useful-bytes ratio of each layout and compare its prediction with the measured ratios.
-    \item Extension: shuffle the class objects' allocation order and measure again (pointer chasing, Class 06).
+    \item An entity is an index; each component type lives in its own dense array; a system loops over the arrays it needs.
+    \item Optional components (\cs{Health}) are stored only for entities that have them --- existential processing again.
+    \item This is SoA at the level of components; inside a component, fields can still be AoS.
+  \end{itemize}
+\end{frame}
+
+\begin{frame}{Indices instead of references}
+  \begin{itemize}
+    \item An \cs{int} handle is 4 bytes; a reference is 8. Arrays of indices are half the traffic.
+    \item The GC does not trace an \cs{int}: a struct array without references is never scanned for pointers (Class 09).
+    \item Indices survive compaction and serialization; references are meaningless outside the process.
+    \item Indices make relations explicit (Fabian ch.~2): a parent array, a sorted key array, a join.
+  \end{itemize}
+  \pitfall{An index can dangle just like a pointer: when entities are removed with swap-and-pop, update or invalidate the indices that referred to the moved element (generation counters are the usual fix).}
+\end{frame}
+
+% =================================================================== PADDED LONG
+\begin{frame}[fragile]{Padding on purpose: \texttt{PaddedLong} (used again in Classes 11--12)}
+\begin{lstlisting}
+// one counter per thread; each value alone on its cache line
+[StructLayout(LayoutKind.Explicit, Size = 128)]
+public struct PaddedLong { [FieldOffset(64)] public long Value; }
+
+var slots = new PaddedLong[Environment.ProcessorCount];
+// worker t:  slots[t].Value++;
+\end{lstlisting}
+  \begin{itemize}\small
+    \item Goal: no two threads' hot values in one 64-byte line (false sharing, Class 11).
+    \item \textbf{Size = 128}: stride 128 B, so two slots never share a line nor an aligned 128-byte pair of lines (Intel's adjacent-line
+          prefetcher fetches pairs; some Arm64 cores use 128-byte lines) --- the reason given in \texttt{rules/11}.
+    \item \textbf{FieldOffset(64)}: next frame. The same layout is used in \texttt{rules/11}, \texttt{rules/12}, lists L11--L12 and decks 11--12;
+          \texttt{rules/11} reports offset 0 measured about $2.7\times$ slower than offset 64 ($T=4$, .NET 10).
+  \end{itemize}
+\end{frame}
+
+\begin{frame}{Why offset 64 and not 0 (measured)}
+  \centering
+  \begin{tikzpicture}[x=0.045cm,b/.style={draw,minimum height=0.45cm,inner sep=0,font=\tiny,anchor=west}]
+    \node[font=\scriptsize,anchor=east] at (-20,0) {offset 0};
+    \node[b,fill=accent!20,minimum width=0.36cm] at (-16,0) {MT};
+    \node[b,fill=warn!30,minimum width=0.36cm] at (-8,0) {L};
+    \foreach \t in {0,1} {
+      \node[b,fill=ok!40,minimum width=0.36cm] at ({128*\t},0) {V\t};
+      \node[b,fill=gray!8,minimum width=5.4cm] at ({128*\t+8},0) {};
+    }
+    \node[font=\scriptsize,anchor=east] at (-20,-1.0) {offset 64};
+    \node[b,fill=accent!20,minimum width=0.36cm] at (-16,-1.0) {MT};
+    \node[b,fill=warn!30,minimum width=0.36cm] at (-8,-1.0) {L};
+    \foreach \t in {0,1} {
+      \node[b,fill=gray!8,minimum width=2.88cm] at ({128*\t},-1.0) {};
+      \node[b,fill=ok!40,minimum width=0.36cm] at ({128*\t+64},-1.0) {V\t};
+      \node[b,fill=gray!8,minimum width=2.52cm] at ({128*\t+72},-1.0) {};
+    }
+    \foreach \x in {0,64,128,192,256} \node[font=\tiny] at (\x,-1.6) {+\x};
+    \node[font=\tiny,anchor=west] at (-20,-2.0) {MT = method-table pointer, L = array length, V$t$ = slot $t$'s value; offsets from element 0};
+  \end{tikzpicture}
+
+  \medskip
+  \begin{itemize}\small
+    \item Measured with \cs{Unsafe.ByteOffset} on .NET 10: from the array's \textbf{length} field to slot 0's value: \textbf{8 B} with offset 0, \textbf{72 B} with offset 64.
+          Both arrays of 4 slots: 536 B; stride 128.
+    \item With offset 0, slot 0 shares a line with the array length (and MT pointer), which every thread reads for the bounds check of \cs{slots[t]}:
+          thread 0's writes invalidate everybody's copy of that line.
+    \item With offset 64 the value has $\ge 56$ B of padding on each side, and an 8-aligned 8-byte value's line extends at most 56 B on either side:
+          the line holds the value and padding only --- isolated from neighbours, the array header and the next heap object.
+  \end{itemize}
+\end{frame}
+
+% =================================================================== WORKED EXAMPLES
+\begin{frame}[fragile]{Worked example 1 (CS:APP PP 3.44; list L07 Q1): problem}
+  \small \textbf{Source:} Bryant \& O'Hallaron, CS:APP 3e, \S3.9.3, Practice Problem 3.44, p.~311 (book solution p.~381).
+
+  \medskip
+  For each structure, determine the offset of each field, the total size and the alignment requirement on x86-64:
+\begin{lstlisting}[language=C]
+A. struct P1 { short i; int c; int *j; short *d; };
+B. struct P2 { int i[2]; char c[8]; short s[4]; long *j; };
+C. struct P3 { long w[2]; int *c[2]; };
+D. struct P4 { char w[16]; char *c[2]; };
+E. struct P5 { struct P4 a[2]; struct P1 t; };
+\end{lstlisting}
+  \textbf{Method:} Definition 1 field by field: round the running end up to the next field's $K$; struct alignment $=\max K$;
+  round the final end up to it. Nested structs carry their own size and alignment.
+\end{frame}
+
+\begin{frame}{Worked example 1: steps and answer}
+  \begin{columns}[T]
+    \begin{column}{0.55\textwidth}\small
+      \begin{enumerate}[A.]
+        \item \texttt{i} 0 (2 B); \texttt{c} needs $4\mid o$: 4; \texttt{j} 8; \texttt{d} 16; end 24. Size 24, align 8.
+        \item 0, 8, 16, 24; end 32. Size 32, align 8.
+        \item 0, 16; size 32, align 8.
+        \item \texttt{w} 0--15 (chars need no gap), \texttt{c} 16; size 32, align 8.
+        \item \texttt{a} = two 32-B \texttt{P4}: 0--63; \texttt{t} (24 B, align 8) at 64; size 88, align 8.
+      \end{enumerate}
+      gcc (MinGW, \texttt{long} spelled \texttt{long long}) prints exactly these offsets: \texttt{structs.c}, list L07.
+    \end{column}
+    \begin{column}{0.42\textwidth}
+      \alertblock{Book-solution corrections}
+      \small The printed solution for A (offsets 0, 2, 6, 14; size 16) ignores the alignment of \texttt{c}, \texttt{j}, \texttt{d};
+      for E (\texttt{t} at 24, size 40) it uses 12 bytes per \texttt{P4}. B--D agree.
+      \endalertblock
+      \medskip
+      \small\textbf{Interpretation:} the 2-byte \texttt{short} in front of an \texttt{int} already costs 2 bytes; in P5 the size is set by
+      the 8-byte pointers inside \texttt{P4}.
+    \end{column}
+  \end{columns}
+\end{frame}
+
+\begin{frame}[fragile]{Worked example 2 (CS:APP PP 3.45; list L07 Q2): problem}
+  \small \textbf{Source:} CS:APP 3e, \S3.9.3, Practice Problem 3.45, pp.~311--312 (book solution pp.~381--382).
+  \begin{columns}[T]
+    \begin{column}{0.35\textwidth}
+\begin{lstlisting}[language=C]
+struct {
+    int   *a;
+    float  b;
+    char   c;
+    short  d;
+    long   e;
+    double f;
+    int    g;
+    char  *h;
+} rec;
+\end{lstlisting}
+    \end{column}
+    \begin{column}{0.62\textwidth}\small
+      \begin{enumerate}[A.]
+        \item What are the byte offsets of all the fields?
+        \item What is the total size of the structure?
+        \item Rearrange the fields to minimize wasted space; show the offsets and total size of the rearranged structure.
+      \end{enumerate}
+      \textbf{Method:} Definition 1 for A--B; Proposition 1 for C (sort by non-increasing alignment, then the size is
+      $\lceil\sum s_j/8\rceil 8$, provably minimal).
+      \medskip
+
+      Data bytes: $4\cdot 8 + 2\cdot 4 + 2 + 1 = 43$.
+    \end{column}
+  \end{columns}
+\end{frame}
+
+\begin{frame}{Worked example 2: steps and answer}
+  \begin{itemize}\small
+    \item \textbf{A.} \texttt{a} 0; \texttt{b} 8; \texttt{c} 12; \texttt{d} needs an even offset: 14 (1-byte gap); \texttt{e} 16; \texttt{f} 24;
+          \texttt{g} 32; \texttt{h} needs $8\mid o$: 40 (4-byte gap).
+    \item \textbf{B.} End of \texttt{h} $=48$, already a multiple of 8: size \textbf{48} (5 bytes of gaps).
+    \item \textbf{C.} Sorted \{a, h, f, e, b, g, d, c\}: 0, 8, 16, 24, 32, 36, 40, 42; end 43, padded to \textbf{48}.
+          By Proposition 1, $\lceil 43/8\rceil 8 = 48$ is the minimum.
+  \end{itemize}
+  \alertblock{Book-solution correction}
+  \small The printed solution puts \texttt{d} at 16 and gets 56 bytes for B. \texttt{d} fits at 14 right after \texttt{c}, so the original order
+  already achieves the minimum 48; gcc prints 48 for both orders. Its part C (48 bytes) agrees.
+  \endalertblock
+  \small\textbf{Interpretation:} sorting is sufficient but not necessary; here the declared order happened to waste only internal bytes that
+  sorting moves to the end.
+\end{frame}
+
+\begin{frame}[fragile]{Worked example 3 (CS:APP PP 6.18; list L07 Q4): problem}
+  \small \textbf{Source:} CS:APP 3e, \S6.5, Practice Problem 6.18, pp.~673--674 (book solution p.~702).
+  \begin{columns}[T]
+    \begin{column}{0.47\textwidth}
+\begin{lstlisting}[language=C]
+struct algae_position { int x; int y; };
+struct algae_position grid[32][32];
+
+for (i = 31; i >= 0; i--)
+  for (j = 31; j >= 0; j--)
+    total_x += grid[i][j].x;
+for (i = 31; i >= 0; i--)
+  for (j = 31; j >= 0; j--)
+    total_y += grid[i][j].y;
+\end{lstlisting}
+    \end{column}
+    \begin{column}{0.5\textwidth}\small
+      \begin{itemize}
+        \item 2,048-byte direct-mapped data cache, 32-byte blocks; \texttt{sizeof(int)=4}; \texttt{grid} at address 0; cache initially empty;
+              only \texttt{grid} accesses touch memory.
+        \item A.\ total reads? B.\ reads that miss? C.\ miss rate?
+      \end{itemize}
+      \textbf{Method:} count blocks. A struct is 8 B; \texttt{grid} $=8192$ B $=256$ blocks; a block holds \textbf{four} structs;
+      the cache has $2048/32 = 64$ lines, a quarter of the grid.
+    \end{column}
+  \end{columns}
+\end{frame}
+
+\begin{frame}{Worked example 3: steps and answer}
+  \begin{enumerate}\small
+    \item \textbf{A.} Each loop reads 1024 ints: 2048 reads.
+    \item \textbf{First loop.} Descending memory order: each block gets one \texttt{.x} miss, then three \texttt{.x} hits: $1024/4 = 256$ misses.
+    \item \textbf{Second loop.} The cache now holds only the last 64 blocks read (rows 0--7). The second loop restarts at row 31,
+          whose blocks were evicted; when it reaches rows 0--7 they have been replaced by rows 8--15 (same lines). Again 256 misses.
+    \item \textbf{B, C.} 512 misses; miss rate $512/2048 = 25\%$.
+  \end{enumerate}
+  \alertblock{Book-solution correction}
+  \small The printed solution (1,024 misses, 50\%, ``each 32-byte cache line holds two \ldots structures'') is the 2nd-edition answer
+  (256 algae, 1,024-byte cache, 16-byte blocks). With 32-byte blocks the simulator in \texttt{L07-check.py} gives 1536 hits, 512 misses.
+  \endalertblock
+  \small\textbf{Interpretation:} each pass drags the unused field through the cache: $\rho = 0.5$ per pass.
+\end{frame}
+
+\begin{frame}{Worked example 3, continued: one pass (PP 6.20) and the SoA counterfactual}
+  \small \textbf{Source:} CS:APP 3e, \S6.5, Practice Problem 6.20, pp.~674--675; same assumptions; loop body reads \texttt{.x} and \texttt{.y}.
+  \begin{columns}[T]
+    \begin{column}{0.5\textwidth}\small
+      \begin{itemize}
+        \item 2048 reads; each block: 1 cold miss, 7 hits. Hits $= 2048 - 256 = 1792$, hit rate $87.5\%$.
+        \item Twice the cache: only cold misses, still $87.5\%$.
+        \item Book: right reasoning, but 1,536 hits / 75\% again assume two structs per block (2nd edition).
+      \end{itemize}
+    \end{column}
+    \begin{column}{0.47\textwidth}\small
+      \textbf{SoA:} \texttt{int x[1024], y[1024]}, two passes.
+      \begin{itemize}
+        \item A block holds 8 ints: a pass misses $1024/8 = 128$ times.
+        \item Two passes: 256 misses --- the same as AoS with one fused pass, half of AoS with two passes.
+      \end{itemize}
+    \end{column}
+  \end{columns}
+  \keyidea{AoS is already optimal when the loop uses every field (PP 6.20). SoA wins when transforms touch a subset of fields (PP 6.18).}
+\end{frame}
+
+\begin{frame}{Worked example 4 (list L07 Q10): AoS or SoA, in bytes}
+  \small \textbf{Origin:} original exercise of list L07, built on \texttt{rules/07} ``AoS vs.\ SoA'' and Fabian ch.~1, 4.
+
+  \medskip
+  $10^6$ particles, eight \cs{float} fields (\cs{X, Y, Z, Vx, Vy, Vz, Mass, Age}); hot loop \cs{X += Vx * dt}.
+  Bytes from memory per pass and bytes fetched per useful byte, 64-byte lines, arrays far larger than the caches?
+
+  \medskip
+  \textbf{Method:} Definition 6 with $U = \{X, Vx\}$, $\sum_U s_j = 8$; useful total 8 MB.
+  \begin{enumerate}\small
+    \item AoS: $S = 32$; two particles per line, every line holds updated particles: 32 MB, ratio $32/8 = 4$.
+    \item Class: 8 MB of references $+$ $10^6 \times 48$ B objects $= 56$ MB, ratio 7, plus a dependent load per element.
+    \item SoA: only \cs{X[]} and \cs{Vx[]}: 8 MB, ratio 1; two stride-1 streams.
+  \end{enumerate}
+\end{frame}
+
+\begin{frame}{Worked example 4: answer and interpretation}
+  \centering\small
+  \begin{tabular}{lccc}
+    \toprule
+    Layout & MB per pass & fetched / useful & extra cost \\
+    \midrule
+    class \cs{ParticleC[]} & 56 & 7 & dependent load per element \\
+    struct \cs{Particle[]} (AoS) & 32 & 4 & --- \\
+    SoA & 8 & 1 & two streams; SIMD-ready \\
+    \bottomrule
+  \end{tabular}
+  \begin{itemize}\small
+    \item If bandwidth-bound (Proposition 2), SoA is up to $4\times$ faster than AoS and $7\times$ faster than the class layout for this loop.
+    \item \textbf{When AoS wins:} random access by entity id that touches most fields of one particle (a collision response): one or two lines in AoS,
+          eight lines in SoA.
+    \item \textbf{List trap (part c):} \cs{var p = list[i]; p.X += \ldots} updates a copy; use \cs{CollectionsMarshal.AsSpan(list)} and \cs{ref}.
+  \end{itemize}
+  \src{numbers asserted in \texttt{Listas/check/L07-check.py}.}
+\end{frame}
+
+\begin{frame}[fragile]{Worked example 5 (list L07 Q8): which lines allocate?}
+  \small \textbf{Origin:} original exercise of list L07, built on \texttt{rules/07} ``Avoiding boxing''. \cs{Compare<T>(T x, T y) where T : IComparable<T>}.
+\begin{lstlisting}
+object o = 5;                                   // (1)
+IComparable c = 5;                              // (2)
+int r = Compare(5, 6);                          // (3)
+string s = $"{n}";          // n is an int      // (4)
+struct KeyPlain { public int A, B; }            // (5) key, lookup d[new KeyPlain(1, 2)]
+readonly record struct KeyRec(int A, int B);    // (6) key, lookup d[new KeyRec(1, 2)]
+\end{lstlisting}
+  \textbf{Method:} classify each conversion (to \cs{object} / non-generic interface = box; constrained generic = no box), then
+  \emph{measure}: run each line $10^5$ times after a warm-up, store the result in a static, read
+  \cs{GC.GetAllocatedBytesForCurrentThread()} before and after.
+
+  \smallskip
+  \small Storing into a static matters: since .NET 10 the JIT can stack-allocate a box that does not escape, which would hide it.
+\end{frame}
+
+\begin{frame}{Worked example 5: answer (measured on .NET 10)}
+  \centering\footnotesize
+  \begin{tabular}{@{}clc@{}}
+    \toprule
+    Line & Why & Bytes/exec \\
+    \midrule
+    (1) & \cs{int} $\to$ \cs{object}: box (header + MT + 4 B, rounded) & 24 \\
+    (2) & \cs{int} $\to$ non-generic interface: box & 24 \\
+    (3) & constrained call, inlined & 0 \\
+    (4) & interpolation handler, generic \cs{AppendFormatted<T>}: no box, only the string & 32 \\
+    (5) & no \cs{IEquatable<KeyPlain>}: \cs{object.Equals}/\cs{GetHashCode} box the key & 72 per lookup \\
+    (6) & generated \cs{IEquatable<KeyRec>} & 0 \\
+    \bottomrule
+  \end{tabular}
+
+  \medskip
+  \begin{itemize}\small
+    \item (4) allocates exactly what \cs{n.ToString()} allocates for $n = 12345$ (32 B): a 5-char string.
+    \item \textbf{Interpretation:} the boxing lines are invisible in the source; the allocation counter is the reliable detector.
+  \end{itemize}
+  \src{\texttt{Listas/check/L07/Program.cs}, .NET 10, x64.}
+\end{frame}
+
+% =================================================================== EMPIRICAL SIDE
+\begin{frame}[fragile]{Empirical side 1: a BenchmarkDotNet layout benchmark}
+\begin{lstlisting}
+[MemoryDiagnoser]                         // Allocated column: must be 0 B per frame
+public class Particles
+{
+    const int N = 1_000_000;  ParticleC[] cls, shuffled;  ParticleS[] st;  float[] x, y, vx, vy;
+    [GlobalSetup] public void Setup() { /* allocate in order; shuffled = copy + Shuffle */ }
+    [Benchmark(Baseline = true)] public void ClassAoS()         { foreach (var p in cls) { ... } }
+    [Benchmark] public void ClassAoSShuffled() { foreach (var p in shuffled) { ... } }
+    [Benchmark] public void StructAoS() { foreach (ref var p in st.AsSpan()) { ... } }
+    [Benchmark] public void SoA()       { /* spans over x, y, vx, vy */ }
+}
+\end{lstlisting}
+  \begin{itemize}\small
+    \item Setup outside the measured method; one \emph{frame} per invocation; the baseline gives the \emph{Ratio} column.
+    \item Same objects in \cs{shuffled}, only the array order differs: isolates locality of allocation.
+    \item Release build, no debugger, .NET 10; record CPU, cache sizes and $N$ with the result.
+  \end{itemize}
+\end{frame}
+
+\begin{frame}{Empirical side 2: what BenchmarkDotNet computes}
+  \begin{itemize}\small
+    \item \textbf{Stages:} pilot (choose invocations per iteration so one iteration is long enough to time), warmup iterations (discarded),
+          workload iterations (measured). The overhead of an empty method is measured and subtracted.
+    \item \textbf{Mean} of the per-operation times; \textbf{Error} = half of the 99.9\% confidence interval of the mean; \textbf{StdDev};
+          \textbf{Median}; upper outliers are removed by default.
+    \item \textbf{Ratio} = mean / baseline mean (with \textbf{RatioSD}); \textbf{Allocated} = bytes per operation; \textbf{Gen0} = gen-0 collections per 1000 operations.
+  \end{itemize}
+  \begin{block}{Reading the numbers}
+    \small Two means whose intervals overlap are not shown different. Report ratios against a baseline in the same run, not absolute
+    times across runs. A bimodal distribution (BenchmarkDotNet prints a histogram warning) means two regimes: find out which.
+  \end{block}
+\end{frame}
+
+\begin{frame}{Empirical side 3: results on this machine}
+  \small BenchmarkDotNet 0.15.8, .NET 10.0.1, Intel Core i7-9750H (6 cores, 12 threads), Windows 11; default job; $N = 10^6$ particles,
+  6 fields (\cs{X, Y, Vx, Vy, Id, Life}: struct 24 B, object 40 B). Machine shared with other jobs during the run: treat as one run.
+  \medskip
+
+  \centering
+  \begin{tabular}{lcccc}
+    \toprule
+    Method & Mean & Ratio & Allocated & predicted ratio (Prop.~2) \\
+    \midrule
+    \cs{ClassAoS} (baseline) & 8.62 ms & 1.02 & 0 B & 1 \\
+    \cs{ClassAoSShuffled} & 31.62 ms & 3.73 & 0 B & $>1$ (latency-bound) \\
+    \cs{StructAoS} & 4.71 ms & 0.56 & 0 B & $24/48 = 0.50$ \\
+    \cs{SoA} & 3.76 ms & 0.44 & 0 B & $16/48 = 0.33$ \\
+    \bottomrule
+  \end{tabular}
+
+  \medskip
+  \begin{itemize}\small
+    \item Ranking as predicted: SoA $<$ struct $<$ class $\ll$ shuffled. Struct 0.56 vs.\ 0.50 predicted, SoA 0.44 vs.\ 0.33: the loops are not purely bandwidth-bound (H3). Shuffling the \emph{same} objects costs $3.7\times$: latency, not bandwidth. StdDev 9--14\% of the mean and multimodal-distribution warnings: report the spread. (BenchmarkDotNet prints the baseline Ratio as 1.02: it is the mean of per-iteration ratios.)
+  \end{itemize}
+  \src{\texttt{.course-build/work/deck2-cs-d/bench}, full log \texttt{bdn.log}.}
+\end{frame}
+
+\begin{frame}{Empirical side 4: hardware counters and profilers}
+  \begin{columns}[T]
+    \begin{column}{0.5\textwidth}\small
+      \textbf{PMU counters} test the \emph{mechanism}, not just the time:
+      \begin{itemize}
+        \item last-level-cache misses per element $\approx B_{\text{layout}}/(64n)$ if Proposition 2 holds;
+        \item dTLB misses (shuffled objects span many pages, Class 08);
+        \item instructions retired: equal across layouts (the listings above).
+      \end{itemize}
+      Tools: BenchmarkDotNet \cs{[HardwareCounters(...)]} (Windows ETW, run as administrator); \texttt{perf stat -e LLC-load-misses,dTLB-load-misses} on Linux; Intel VTune.
+    \end{column}
+    \begin{column}{0.47\textwidth}\small
+      \textbf{Profilers} find \emph{where}:
+      \begin{itemize}
+        \item allocations (boxing, copies to the heap): Visual Studio \emph{.NET Object Allocation Tracking}, PerfView GC heap alloc stacks, \texttt{dotnet-trace};
+        \item allocation rate and GC counts live: \texttt{dotnet-counters monitor System.Runtime};
+        \item layouts: \cs{Unsafe.SizeOf}, ObjectLayoutInspector;
+        \item machine code: \texttt{DOTNET\_JitDisasm}, \cs{[DisassemblyDiagnoser]}.
+      \end{itemize}
+    \end{column}
+  \end{columns}
+\end{frame}
+
+\begin{frame}{Empirical side 5: threats to a layout benchmark}
+  \begin{itemize}\small
+    \item \textbf{Working set fits in cache}: with $N$ too small every layout looks alike. Run two sizes: one that fits in L2, one far above L3.
+    \item \textbf{Allocation order}: objects allocated in a loop are contiguous; real programs interleave allocations. Measure the shuffled case.
+    \item \textbf{Dead-code elimination}: a loop whose result is never used can be removed; write back to the arrays or return a value.
+    \item \textbf{Setup inside the benchmark}: allocation and GC time pollute the measurement; use \cs{[GlobalSetup]}/\cs{[IterationSetup]} correctly.
+    \item \textbf{JIT tiers and PGO}: BenchmarkDotNet warms up past tier 0; a hand-written \cs{Stopwatch} loop may time tier-0 code.
+    \item \textbf{Machine noise}: turbo, thermal limits, background processes; compare ratios in one run, repeat, report CPU and OS.
+  \end{itemize}
+\end{frame}
+
+% =================================================================== PITFALLS
+\begin{frame}{Pitfalls 1: copies}
+  \begin{itemize}
+    \item Mutating a copy: \cs{var p = arr[i]; p.X = 1;}, the \cs{foreach} variable, a \cs{List<T>} indexer, a \cs{readonly} field. Silent, no exception.
+    \item Large structs passed by value through many calls: a 64-byte copy per call can cost more than the work.
+          Pass by \cs{in} / \cs{ref readonly} / \cs{ref}.
+    \item \cs{in} with a non-\cs{readonly} struct: a hidden defensive copy per member call (seen in the listing). Make the struct or the member \cs{readonly}.
+    \item Returning large structs from properties in a loop: each \cs{get} copies. Use \cs{ref} returns or work on the array directly.
+  \end{itemize}
+\end{frame}
+
+\begin{frame}{Pitfalls 2: boxing and equality}
+  \begin{itemize}
+    \item Structs stored as \cs{object} or through a non-generic interface: allocation and indirection are back.
+    \item Struct dictionary keys without \cs{IEquatable<T>}: 72 B allocated per lookup in the measured example. Use \cs{readonly record struct}.
+    \item \cs{params object[]} APIs (\cs{string.Format}, old logging APIs) box every value-type argument.
+    \item ``It's a struct, so it's cheap'': a struct with reference fields still sends you to the heap on every access,
+          and a struct holding a \cs{string} still makes the GC scan the array.
+  \end{itemize}
+\end{frame}
+
+\begin{frame}{Pitfalls 3: layout decisions}
+  \begin{itemize}
+    \item Field order that wastes bytes to padding in structs (classes are fixed for you).
+    \item \cs{Pack = 1} ``to save memory'': misaligned fields, slower access; keep it for wire formats.
+    \item Assuming \cs{Sequential} order for a struct that contains references: the runtime reorders it (measured).
+    \item SoA everywhere: whole-entity operations become scattered across $k$ arrays. Lay out for the hot loops only.
+    \item Measuring SoA with a loop that touches every field: AoS was already optimal for that pattern (worked example 3).
+    \item Padding by \cs{Size = 64} only: slots are separated, but slot 0 still shares a line with the array header (\cs{PaddedLong} frames).
+  \end{itemize}
+\end{frame}
+
+% =================================================================== IN-CLASS EXERCISES
+\begin{frame}{In-class exercise 1: object size}
+  \small How many bytes does \cs{new E()} allocate on .NET x64?
+  \[ \texttt{sealed class E \{ int a; long b; byte c; \}} \]
+  \pause
+  \begin{block}{Answer}
+    Auto layout stores \cs{b} (8), \cs{a} (4), \cs{c} (1): $F = 13$.
+    Size $= \max(24,\ 8\lceil(16+13)/8\rceil) = 8 \cdot 4 = 32$ B. Measured: 32 B.
+    \smallskip
+
+    A \cs{struct} with the same fields in declared order would have \cs{Unsafe.SizeOf} $= 24$ (0, 8, 16 $\to$ 17 $\to$ 24);
+    sorted, 16.
+  \end{block}
+\end{frame}
+
+\begin{frame}{In-class exercise 2: struct size and the best order}
+  \small Compute \cs{Unsafe.SizeOf} for \cs{struct S \{ int a; long b; short c; \}} and for its best field order.
+  \pause
+  \begin{block}{Answer}
+    Declared: \cs{a} 0, \cs{b} 8 (4-byte gap), \cs{c} 16, end 18, $A=8$: size \textbf{24}.\\
+    Sorted \cs{\{long b; int a; short c\}}: 0, 8, 12, end 14: size $\lceil 14/8\rceil 8 = $ \textbf{16} --- the minimum by Proposition 1.
+    Measured: 24 and 16.
+  \end{block}
+\end{frame}
+
+\begin{frame}{In-class exercise 3: useful bytes with one more field}
+  \small The 8-field particle (\cs{X, Y, Z, VX, VY, VZ, Mass, Id}, 32 B). The update now also reads \cs{Mass}:
+  \cs{X += VX*dt/Mass; Y += VY*dt/Mass}. Compute $\rho$ for the struct array and for SoA, and the predicted SoA/AoS time ratio.
+  \pause
+  \begin{block}{Answer}
+    Used fields: \cs{X, Y, VX, VY, Mass} $= 20$ B. AoS: $\rho = 20/32 = 0.625$. SoA (5 arrays): $\rho = 1$.\\
+    Predicted $T_{\text{SoA}}/T_{\text{AoS}} \approx 20/32 = 0.625$ if bandwidth-bound: the more fields a loop uses, the less SoA gains.
+  \end{block}
+\end{frame}
+
+\begin{frame}{In-class exercise 4: allocate or not?}
+  \small For each line, does it allocate on the GC heap? (\cs{n} is an \cs{int}.)
+  \begin{enumerate}\small
+    \item \cs{ArrayList list = new(); \ldots\ list.Add(n);}
+    \item \cs{List<int> list = new(16); \ldots\ list.Add(n);} (capacity not exceeded)
+    \item \cs{Console.WriteLine("\{0\}", n);}
+    \item \cs{EqualityComparer<int>.Default.Equals(n, 7)}
+  \end{enumerate}
+  \pause
+  \begin{block}{Answer}
+    (1) yes, \cs{Add(object)} boxes \cs{n} (24 B). (2) no, stores the \cs{int} in the backing \cs{int[]}.
+    (3) yes, the \cs{(string, object)} overload boxes \cs{n}. (4) no, generic comparer, no box.
+  \end{block}
+\end{frame}
+
+\begin{frame}{In-class exercise 5: \texttt{PaddedLong} bytes and distances}
+  \small \cs{new PaddedLong[4]} with \cs{Size = 128}. (a) Bytes allocated? (b) Distance from the array's length field to slot 0's value for
+  \cs{FieldOffset(0)} and \cs{FieldOffset(64)}? (c) Which variant can share a line with the length field?
+  \pause
+  \begin{block}{Answer}
+    (a) $24 + 4\cdot 128 = 536$ B (measured 536 for both).
+    (b) Elements start 8 B after the length field (length at $+8$, elements at $+16$ from the MT pointer): $8$ B and $8 + 64 = 72$ B (measured).
+    (c) Offset 0: the value and the length are 8 B apart, so they share a 64-byte line unless the value happens to start a line.
+    Offset 64: never (more than 56 B apart).
+  \end{block}
+\end{frame}
+
+% =================================================================== CLOSING
+\begin{frame}{Lab brief}
+  \labbox{\textbf{Labs/lab-07-data-oriented-layout/} (code in \texttt{Labs/Bench/Lab07/})\\[2pt]
+  Particle update over $10^6$ particles: \cs{ClassAoS} $\to$ \cs{ClassAoSShuffled} $\to$ \cs{StructAoS} $\to$ \cs{SoA} (then a \cs{Vector<float>} SoA).
+  BenchmarkDotNet with \cs{[MemoryDiagnoser]} and \cs{[DisassemblyDiagnoser(maxDepth: 1)]}.
+  \begin{itemize}\small
+    \item \textbf{Target:} SoA, struct and shuffled ratios vs.\ \cs{ClassAoS} measured and explained against Prop.~2's 0.33 / 0.50 (here 0.44 / 0.56: no fixed ratio to reach); 0 B allocated per frame; quantify the shuffled penalty.
+    \item Measure object size ($\Delta$ allocated bytes / $10^6$) vs.\ \cs{Unsafe.SizeOf<ParticleStruct>()}; account for header, MT, padding, reference slot.
+    \item Boxing: an \cs{IComparable}/\cs{object} helper vs.\ a generic constrained to \cs{struct}; reorder fields and try \cs{Pack = 1}.
   \end{itemize}}
-  \small Record CPU and cache sizes; repeat with a particle count that fits in L2.
+  \small Deliverable: \texttt{REPORT.md} with the table, a bytes-per-particle accounting per layout, the boxing result; record CPU and cache sizes.
 \end{frame}
 
 \begin{frame}{Readings}
   \begin{itemize}\small
-    \reading{Fabian, \emph{Data-Oriented Design}, ch.~1 \emph{Data-Oriented Design}, ch.~4 \emph{Component Based Objects}, ch.~8 \emph{Optimisations}, ch.~9 \emph{Helping the compiler}}{core}
-    \reading{Kokosa et al., \emph{Pro .NET Memory Management} 2e, ch.~4 \emph{.NET Fundamentals} (type system, boxing, data locality), ch.~13 \emph{Miscellaneous Topics} (managed pointers, readonly/ref structs, inline arrays, layout)}{.NET}
+    \reading{Fabian, \emph{Data-Oriented Design}, ch.~1 \emph{Data-Oriented Design}, ch.~4 \emph{Component Based Objects}, ch.~8 \emph{Optimisations}, ch.~9 \emph{Helping the compiler}; optional ch.~3 \emph{Existential Processing}, ch.~15 \emph{Hardware}}{core}
+    \reading{Kokosa et al., \emph{Pro .NET Memory Management} 2e, ch.~4 \emph{.NET Fundamentals}, ch.~13 \emph{Miscellaneous Topics}}{pp.~131, 581}
     \reading{Richter, \emph{CLR via C\#} 4e, ch.~5 \emph{Primitive, Reference, and Value Types}}{.NET}
     \reading{Wagner, \emph{More Effective C\#} 2e, items 3--5 (value types)}{.NET}
-    \reading{Hejlsberg et al., \emph{The C\# Programming Language} 4e, ch.~11 \emph{Structs}}{language}
+    \reading{Hejlsberg et al., \emph{The C\# Programming Language} 4e, ch.~11 \emph{Structs}}{p.~607}
     \reading{Alls, \emph{High-Performance Programming in C\# and .NET}, ch.~3 \emph{Predefined Data Types and Memory Allocations}}{.NET}
-    \reading{CS:APP 3e, 3.9 \emph{Heterogeneous Data Structures} (3.9.3 alignment)}{architecture}
+    \reading{Watson, \emph{Writing High-Performance .NET Code} 2e, ch.~5 \emph{General Coding and Class Design}}{.NET}
+    \reading{CS:APP 3e, \S3.9 \emph{Heterogeneous Data Structures} (\S3.9.3 \emph{Data Alignment}); \S6.2, \S6.5 for the locality problems}{pp.~301, 640, 669}
   \end{itemize}
 \end{frame}
 
 \begin{frame}{Self-check questions}
-  \begin{enumerate}
-    \item How many bytes does an object with one \texttt{int} field occupy on x64, and why?
-    \item Compute \texttt{Unsafe.SizeOf} for \texttt{struct \{ int a; long b; short c; \}} and for its best field order.
-    \item Why does calling a method on an \texttt{in} parameter sometimes copy the struct? Two ways to prevent it?
-    \item Where does boxing happen in \texttt{List<IShape>} holding a struct, and how does a generic constraint avoid it?
-    \item Compute the useful-bytes ratio of \texttt{StepStruct} if the update also reads \texttt{Mass}.
-    \item When is AoS the better layout?
-    \item What does ``existential processing'' replace, and what does it save?
+  \begin{enumerate}\small
+    \item How many bytes does a \cs{ParticleC} object occupy on 64-bit, and how many does \cs{ParticleS} occupy inside an array?
+    \item Reorder \cs{struct \{ byte a; long b; byte c; int d; \}} to minimize its size; give both sizes and prove the second is minimal.
+    \item Which of these box: \cs{object o = 5;}, \cs{IComparable c = 5;}, \cs{Compare<T>(T x) where T : IComparable<T>} called with \cs{int}, \cs{\$"\{5\}"} in C\# 10+?
+    \item When does calling a method on an \cs{in} parameter make a defensive copy, and how do you prevent it? How would you see it in the JIT output?
+    \item A loop reads \cs{X} and \cs{Vx} of $10^6$ particles with 8 float fields. Bytes fetched per useful byte for AoS and SoA?
+    \item When is AoS the better layout? Why does replacing references with \cs{int} indices help both the cache and the GC?
+    \item Why does \cs{PaddedLong} use \cs{Size = 128} and \cs{FieldOffset(64)}?
   \end{enumerate}
 \end{frame}
 
 \begin{frame}{Summary}
   \begin{itemize}
-    \item Objects cost a header, an MT pointer, an allocation and a pointer per access; structs are stored inline.
-    \item Alignment adds padding: order fields largest first; \texttt{[StructLayout]} is for interop and padding on purpose.
-    \item Structs avoid allocation but copy on assignment: use \texttt{readonly}, \texttt{in}, \texttt{ref}, spans.
-    \item Boxing silently turns a struct back into an object: use generic constraints and \texttt{IEquatable<T>}.
-    \item Choose AoS or SoA by the useful-bytes ratio of your hot loops; split hot from cold; process only what exists.
+    \item Objects cost a header, an MT pointer, an allocation and a dependent load per access; structs are stored inline and copied.
+    \item Alignment adds padding; sorting fields by alignment provably minimizes size; classes get it automatically, structs do not.
+    \item Remove copies with \cs{readonly}, \cs{in}, \cs{ref}, spans; remove boxing with generic constraints and \cs{IEquatable<T>} --- and confirm both in the JIT output or the allocation counter.
+    \item Choose AoS or SoA by the useful-bytes ratio of the hot loops; split hot from cold; process only what exists; use indices.
+    \item Pad on purpose with a layout you have measured (\cs{PaddedLong}: 128 B, value at 64).
   \end{itemize}
+\end{frame}
+
+\begin{frame}{Next class}
+  \begin{columns}[T]
+    \begin{column}{0.55\textwidth}
+      \textbf{Class 08 --- Virtual memory, allocators and allocation-free C\#}
+      \begin{itemize}\small
+        \item Where the bytes of this class come from: pages, page tables, the TLB, page faults.
+        \item How \cs{malloc} and the .NET allocation context hand out memory.
+        \item \cs{Span<T>}, \cs{stackalloc}, \cs{ArrayPool<T>}: hot paths that allocate nothing.
+      \end{itemize}
+    \end{column}
+    \begin{column}{0.42\textwidth}\small
+      \textbf{Prepare:} CS:APP 3e \S9.1--9.6 and \S9.9; Kokosa 2e ch.~6.
+      \medskip
+
+      \textbf{Bridge question:} a shuffled \cs{ParticleC[]} of $10^6$ objects spans about 48 MB of heap. How many 4-KiB pages is that, and what
+      does a random walk over them do to the TLB?
+    \end{column}
+  \end{columns}
 \end{frame}
 
 \end{document}

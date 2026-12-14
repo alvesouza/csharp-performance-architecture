@@ -63,13 +63,13 @@ Console.WriteLine($"     CAS attempts {attempts:N0} for {values.Length:N0} calls
         while (expected < N)
         {
             if (ring.TryDequeue(out long v)) { if (v != expected) outOfOrder++; expected++; spin.Reset(); }
-            else spin.SpinOnce();
+            else spin.SpinOnce(sleep1Threshold: -1);   // never Sleep(1): plain SpinOnce falls into a Sleep(1) lockstep (minutes per run)
         }
         received = expected;
     });
     consumer.Start();
     var pspin = new SpinWait();
-    for (long i = 0; i < N; i++) { while (!ring.TryEnqueue(i)) pspin.SpinOnce(); pspin.Reset(); }
+    for (long i = 0; i < N; i++) { while (!ring.TryEnqueue(i)) pspin.SpinOnce(sleep1Threshold: -1); pspin.Reset(); }
     consumer.Join();
     Check(received == N && outOfOrder == 0, $"Q10 SPSC ring: {N:N0} items, strictly increasing, 0 out of order");
     var small = new SpscRing<string>(4);
@@ -110,7 +110,7 @@ Console.WriteLine($"     CAS attempts {attempts:N0} for {values.Length:N0} calls
 Console.WriteLine("ALL CHECKS PASSED");
 
 [StructLayout(LayoutKind.Explicit, Size = 128)]
-internal struct PaddedLong { [FieldOffset(0)] public long Value; }
+internal struct PaddedLong { [FieldOffset(64)] public long Value; }
 
 /// <summary>Single-producer/single-consumer ring (rules/12_lock-free.md). One producer thread calls TryEnqueue, one consumer thread calls TryDequeue.</summary>
 public sealed class SpscRing<T>

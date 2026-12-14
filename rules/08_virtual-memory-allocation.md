@@ -2,7 +2,7 @@
 
 > **Class** - 08 (deck: Aula/class-08/class-08-virtual-memory-allocation.pdf; lab: Labs/lab-08-virtual-memory-allocation/)
 > **Main book** - CS:APP 3e 9.1-9.10 (virtual memory, address translation, dynamic memory allocation, garbage collection); Kokosa 2e ch 2 Low-Level Memory Management, ch 5 Memory Partitioning, ch 6 Memory Allocation, ch 14 Advanced Techniques
-> **Other refs** - MOS 4e ch 3 Memory Management; Watson 2e ch 2 Memory Management; Alls ch 4 Memory Management; Albahari ch 12 Disposal and Garbage Collection; MS Learn *Memory and spans* <https://learn.microsoft.com/en-us/dotnet/standard/memory-and-spans/>; `ArrayPool<T>` API <https://learn.microsoft.com/en-us/dotnet/api/system.buffers.arraypool-1>
+> **Other refs** - MOS 4e ch 3 Memory Management; Watson 2e ch 2 Memory Management; Alls ch 4 Memory Management; Albahari ch 12 Disposal and Garbage Collection; Drepper, *What Every Programmer Should Know About Memory* (2007) §4 (Virtual Memory); Gregg, *Systems Performance* 2e (2021) Ch. 7 (Memory); Bakhvalov, *Performance Analysis and Tuning on Modern CPUs* 2e (2024) Ch. 3 (§3.7 Virtual Memory), Ch. 8 (§8.2 Dynamic Memory Allocation, §8.4 Reducing DTLB Misses); MS Learn *Memory and spans* <https://learn.microsoft.com/en-us/dotnet/standard/memory-and-spans/>; `ArrayPool<T>` API <https://learn.microsoft.com/en-us/dotnet/api/system.buffers.arraypool-1>
 > **Model course** - CMU 15-213 L11-14 (Virtual Memory: Concepts / Details; Dynamic Memory Allocation: Basic / Advanced) + malloclab; Cornell CS 3410 wk 3 (Heap & Allocation), wk 12 (Virtual Memory 1-2); MIT 6.172 L11-12 (Storage Allocation, Parallel Storage Allocation); Harvard CS 61 Malloc pset
 
 ---

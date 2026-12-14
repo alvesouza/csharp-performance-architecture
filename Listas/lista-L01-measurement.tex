@@ -96,12 +96,13 @@
 \sloppy
 
 {\footnotesize\noindent\textbf{Instructions.} Scope: \texttt{rules/01\_measurement.md} and the deck
-\texttt{Aula/class-01/class-01-measurement.pdf}. Questions 1--5 are real textbook exercises: Bryant and
-O'Hallaron, \textit{Computer Systems: A Programmer's Perspective}, 3rd ed.\ (CS:APP) and Hennessy and
-Patterson, \textit{Computer Architecture: A Quantitative Approach}, 6th ed.\ (H\&P). Their statements are
-reproduced from the book PDFs; what a statement refers to follows it in a \emph{Referenced material}
-block. The C\#/.NET books of this unit have no exercises, so Questions 6--10 are original and say so in
-their \emph{Origin} line. \texttt{Listas/check/L01-check.py} reproduces every number of the answer key;
+\texttt{Aula/class-01/class-01-measurement.pdf}. Questions 1--6 are real textbook exercises: Bryant and
+O'Hallaron, \textit{Computer Systems: A Programmer's Perspective}, 3rd ed.\ (CS:APP), Hennessy and
+Patterson, \textit{Computer Architecture: A Quantitative Approach}, 6th ed.\ (H\&P), and Akinshin,
+\textit{Pro .NET Benchmarking} (2019). Their statements are reproduced from the book files; what a
+statement refers to follows it in a \emph{Referenced material} block. Questions 7--10 cover
+BenchmarkDotNet practice, for which the books have no exercises; they are original and say so in their
+\emph{Origin} line. \texttt{Listas/check/L01-check.py} reproduces every number of the answer key;
 the benchmark of Question 8 is built and run from \texttt{Listas/check/L01/}. Show your steps.\par}
 
 \bigskip
@@ -285,33 +286,61 @@ microbenchmark speedup survives in the application''.}
 \end{sol}
 
 % ---------------------------------------------------------------- Q6
-\questao{A CPE model and the Amdahl ceiling (basic).}
-\origem{original exercise on CPE and Amdahl's law, built on \texttt{rules/01\_measurement.md},
-``Cycles per element (CPE)'' and ``Amdahl's law'' (self-check questions 1--2), and CS:APP 3e \S5.2,
-pp.~538--540.}
+\questao{Five runs each: which method is faster? (medium).}
+\fonte{Akinshin, \textit{Pro .NET Benchmarking: The Art of Performance Measurement} (Apress, 2019), Ch.~4
+``Statistics for Performance Engineers'', section ``How to Lie with Benchmarking'', subsection ``Lie with
+Small Samples'' (EPUB edition: no fixed page numbers); the book answers it in the paragraphs that follow
+the exercise.}
 
-A loop over $n$ elements takes $T(n)=200+1.5n$ clock cycles.
-\begin{enumerate}[label=(\alph*)]
-\item What is its CPE, and what is the fixed overhead?
-\item For which $n$ does the overhead fall below 1\% of the total?
-\item The clock is pinned at $f=4.0$ GHz. Give the time per element in ns, and the time for $n=10^6$.
-\item A profiler shows that 30\% of the program's time is spent in parsing. What is the best possible
-overall speedup from making parsing infinitely fast? And from making it $3\times$ faster?
-\end{enumerate}
+When you are analyzing raw data, intuition is your worst enemy. It tries to find patterns everywhere, and
+it finds it (even if there are no patterns). Here is an exercise: based on the following measurements,
+which method is faster?
+\begin{center}\small
+\begin{tabular}{l*{5}{r}}
+A: & 58 ms & 62 ms & 57 ms & 60 ms & 66 ms\\
+B: & 61 ms & 67 ms & 70 ms & 77 ms & 73 ms\\
+\end{tabular}
+\end{center}
 \resolespaco
 \begin{sol}
 \begin{notacao}
-\item CPE: slope of $T(n)$; $a$: intercept (overhead); $f$: clock frequency; $\alpha$: fraction of time
-in parsing.
+\item $\bar x_A,\bar x_B$: sample means; $s_A,s_B$: sample standard deviations; $n=5$ per method.
 \end{notacao}
-\passo{a}{CPE $=1.5$ cycles per element; overhead $a=200$ cycles.}
-\passo{b}{$200/(200+1.5n)<0.01 \iff 20000<200+1.5n \iff n>13200$, i.e.\ $n\ge 13201$.}
-\passo{c}{ns/element $=\text{CPE}/f=1.5/4.0=0.375$ ns. For $n=10^6$: $T=1{,}500{,}200$ cycles
-$=375.05\,\mu$s.}
-\passo{d}{$S_\infty=1/(1-0.3)=1.4286$; with $k=3$: $1/(0.7+0.1)=1.25$.}
-\resposta{(a) CPE $1.5$, overhead 200 cycles; (b) $n\ge 13{,}201$; (c) 0.375 ns/element, about
-$375\,\mu$s for $10^6$ elements; (d) at most $1.43\times$; $1.25\times$ for a $3\times$ faster parser.}
-\refbib{\texttt{rules/01\_measurement.md}, ``Key concepts''; CS:APP 3e \S1.9.1, \S5.2.}
+\passo{1, what intuition says}{Column by column, A is below B in all five pairs, and the means are
+$\bar x_A=60.6$ ms, $\bar x_B=69.6$ ms ($s_A=3.58$, $s_B=6.07$; medians 60 and 70 ms). Even formal tests
+agree: Welch's $t=-2.86$, $p=0.027$; Mann--Whitney $U=2$, $p=0.032$. ``A is about 13\% faster.''}
+\passo{2, the book's answer}{Both rows come from the \emph{same} benchmark, run five times for ``A'' and then
+five times for ``B'':
+\begin{lstlisting}[language=CSharp]
+static long Measure()
+{
+  var data = new byte[64 * 1024 * 1024];
+  var stopwatch = Stopwatch.StartNew();
+  var fileName = Path.GetTempFileName();
+  File.WriteAllBytes(fileName, data);
+  File.Delete(fileName);
+  stopwatch.Stop();
+  return stopwatch.ElapsedMilliseconds;
+}
+\end{lstlisting}
+I/O timings are unstable, so each pairwise comparison is roughly a coin flip: the chance that all five A
+values are below their B partners is $(1/2)^5=3.125\%$. Among 22 readers who try it, the chance that at
+least one sees this pattern is $1-(1-0.03125)^{22}=50.3\%$ (the book's birthday-paradox argument).}
+\passo{3, why the tests were fooled}{The tests assume independent, identically distributed samples. Here
+the ten runs were made in sequence, A first, on an I/O path whose state can drift between runs (OS file
+cache and write-back of the 64 MB files, other processes): order is confounded with ``method''. With $n=5$ you also cannot see
+the shape of the distribution (multimodality, outliers), so the standard deviation and the $p$-values are
+unreliable. A 10--20\% difference is not detectable at $n=5$, as the book notes.}
+\passo{4, what to do instead}{Interleave or randomize the order of A and B, collect many more iterations
+after a warm-up, look at the distribution (box plot, histogram) before any mean, and report the ratio
+against a baseline in one run --- what BenchmarkDotNet does with separate processes per benchmark, warm-up,
+many iterations and the \texttt{Ratio}/\texttt{RatioSD} columns.}
+\resposta{Neither: with these data you cannot tell. The ten numbers come from one benchmark; a
+``consistent'' five-out-of-five pattern has probability $3.1\%$ per experiment and about $50\%$ of showing
+up for at least one of 22 people. Small sequential samples of noisy code produce patterns, and even
+significance tests are fooled when the order drifts.}
+\refbib{Akinshin (2019), Ch.~4, ``Lie with Small Samples''; \texttt{rules/01\_measurement.md}, ``Statistics to
+read'', pitfall ``Concluding from Mean alone''.}
 \end{sol}
 
 % ---------------------------------------------------------------- Q7

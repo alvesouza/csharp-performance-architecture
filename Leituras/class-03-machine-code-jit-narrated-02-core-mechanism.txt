@@ -1,0 +1,391 @@
+Class 03, Machine Code, Calling Conventions and the JIT. Part 2 of 6: the core mechanism: addresses, control, procedures and the runtime ABI.
+
+Part five. The core mechanism.
+
+This part covers thirteen frames, in four groups. First, addresses and arithmetic: where an array element lives, the listing that proves it, the lea instruction, and signed division by a power of two. Second, control: condition codes and jumps, and conditional moves. Third, procedures: what call and return do, where the fifth argument lives on Windows x64, a non-leaf method with its prologue, and what a call costs. Fourth, the common language runtime's additions to the platform convention: the list, the hidden return buffer, and the hidden generic context.
+
+Every listing in this part was observed on the Intel Core i7-9750H, under dot NET 10.0.1, on Windows x64, with DOTNET JitDisasm.
+
+Five point one. Proposition: where an array element a of i lives.
+
+The frame draws the memory layout of an int array on x64. The reference a points at the start of the object. At offset 0 is the MethodTable pointer, 8 bytes. At offset 8 is the Length, 4 bytes. At offset 12 is padding, 4 bytes. At offset 16 is element a of 0, at offset 20 is a of 1, at offset 24 is a of 2, and so on.
+
+The proposition. For a one-dimensional array of element size w on x64, the address of a of i equals a plus 16 plus w times i, and the address of the Length equals a plus 8.
+
+The derivation has three steps.
+
+Step one. Every object starts with an 8-byte MethodTable pointer, at offset 0.
+
+Step two. An array stores its 4-byte Length next, at offset 8. Padding keeps the elements 8-byte aligned, so the data starts at offset 16.
+
+Step three. Elements are contiguous, CS APP section 3.8.1: element i is w times i bytes after element 0.
+
+With w equal to 1, 2, 4 or 8, this is one operand: base register rcx, plus 4 times index register rdx, plus hex 10, which is 16.
+
+An extra example and the discussion of the array-address proposition.
+
+An illustration, not from the book. Suppose an array reference holds the address hex 2000. For an int array, element 5 is at hex 2000 plus 16 plus 4 times 5, which is hex 2024, 36 bytes from the reference. For a long array, element 5 is at 16 plus 8 times 5, 56 bytes from the reference, hex 2038. For a short array, 16 plus 2 times 5, 26 bytes, hex 201A. For a byte array, 16 plus 5, 21 bytes, hex 2015. The Length is at hex 2008 in all four cases, because the header does not depend on the element type.
+
+Why each step of the derivation is needed. Step one, the MethodTable pointer at offset 0, is what makes the array an object: the garbage collector and the type checks read it, so it must be at a fixed place. Step two, the Length at offset 8, is what makes the bounds check possible: the length must travel with the array, because a C sharp array, unlike a C array, can be asked for its size. Step three, contiguity, is what makes the address a linear function of i, and therefore one operand. Without contiguity, as in a linked list, element i would need i dependent loads.
+
+Why padding to 16. The 4-byte Length ends at offset 12. If the elements started there, an array of longs or doubles would have every element at an address that is 4 modulo 8, misaligned. Padding to 16 keeps 8-byte elements 8-aligned for every element type, at the cost of 4 wasted bytes per array.
+
+A common confusion: the reference does not point at the very first byte the object occupies. A header word sits at offset minus 8, before the MethodTable pointer; the runtime uses it for things like locking and hashing. This class never needs it, but if you add up object sizes later, count it.
+
+A what-if variation. What if the JIT targeted a 32-bit process? Then a pointer is 4 bytes, and the same three steps give a MethodTable pointer at 0, the Length at 4, and the elements at 8. The derivation is the point, not the number 16.
+
+Where this is used later. Class 06 asks which of these addresses fall in the same 64-byte cache line. Class 07 compares an array of structs, elements inline, with an array of references, elements elsewhere. Class 10 loads several consecutive elements at once with one vector load, at the same base plus 16 plus w times i.
+
+From the proposition to the listing.
+
+The C sharp method is SumLen. It takes an int array a, sets s to zero, loops i from zero while i is less than a dot Length, adds a of i into s, and returns s.
+
+The Tier1 listing is 24 bytes. In order of operations, it does this.
+
+First, it zeroes eax, the accumulator s, by xor-ing it with itself.
+
+Second, it loads the array length, the 4-byte value at offset 8 from rcx, into edx.
+
+Third, it tests edx against itself and, if the length is zero or negative, jumps straight to the return. That is the guard.
+
+Fourth, it adds 16 to rcx, so rcx now points at a of 0.
+
+Then the loop, four instructions. Add the 4-byte value that rcx points at into eax. Add 4 to rcx, advancing the pointer by one element. Decrement edx. If edx is not zero, jump back to the top of the loop.
+
+After the loop, return, with the sum already in eax.
+
+The frame's notes say the same in four points. The value at rcx plus hex 08 is a dot Length. Adding 16 to rcx makes a pointer to a of 0. The loop is one load-and-add, a pointer bump, a count down and a branch. And there is no bounds check, because the loop condition, i less than a dot Length, proves the index is in range.
+
+The JIT turned a of i with index arithmetic into a walking pointer, a transformation called strength reduction, and it counts edx down to zero instead of counting i up.
+
+An extra worked example: tracing SumLen by hand.
+
+An illustration, not from the book, run on paper with the observed Tier1 listing. The array holds three ints: 5, 7 and 9. At entry rcx holds the array reference. Setup: eax becomes zero; edx becomes the Length, 3; the test of edx finds it positive, so the guard does not jump; rcx is advanced by 16 and now points at element 0.
+
+Iteration one: add the int at rcx, which is 5, into eax, giving 5. Advance rcx by 4, to offset 20, element 1. Decrement edx to 2. Not zero, so jump back.
+
+Iteration two: add 7, giving 12. rcx to offset 24. edx to 1. Jump back.
+
+Iteration three: add 9, giving 21. rcx to offset 28, one past the last element. edx to zero. The decrement set the zero flag, so the jump-if-not-equal falls through, and the method returns 21 in eax.
+
+Count the instructions executed: 5 in the setup, 4 per element, and 1 return, so 4 n plus 6 in total: 18 for three elements, 40,006 for ten thousand. The per-element cost is what matters for large arrays, and it is 4 instructions.
+
+Why the JIT counts down. Counting edx down to zero lets the decrement set the flags that the jump reads, so no compare is needed. Counting i up would need an increment, a compare with the length, and a jump: one instruction more per element. The C sharp variable i no longer exists in the code at all; the JIT replaced it with the walking pointer and the down-counter, which together carry the same information.
+
+What breaks if the loop condition changes. If you write i less than or equal to a dot Length, the last iteration reads one past the end, so the bounds check cannot be removed, and it fires: the method throws an IndexOutOfRangeException on the last iteration. The guarantee from part one holds whatever the JIT does. The deep lesson: bounds-check removal is only ever a proof that the check cannot fire, never permission to skip a check that could.
+
+Where this is used later. Class 04 observes that every iteration adds into the same register, eax, so each add must wait for the previous one: a single dependency chain that limits this loop, and two accumulators can nearly double its speed. Class 10 replaces the four instructions with vector instructions that add eight ints at a time.
+
+The lea instruction: arithmetic with the address unit.
+
+Two small C sharp methods. Lea takes two longs p and q and returns q plus 3 times p. Mul9 takes a long x and returns x times 9.
+
+The Tier1 listing of Lea is three instructions. First, an lea writes rcx plus 2 times rcx into rax, which is 3 p. Second, an add adds rdx, which holds q, into rax. Third, return.
+
+The Tier1 listing of Mul9 is two instructions. An lea writes rcx plus 8 times rcx into rax, which is 9 x. Then return.
+
+The definition, from CS APP section 3.5.1. The instruction lea, load effective address, with source S and destination D, writes the effective address of S into D, without accessing memory. D receives Imm plus R of r b plus R of r i times s.
+
+Three consequences.
+
+First. With the base and the index both equal to x, lea computes x times one plus s. With s equal to 1, 2, 4 or 8, that gives 2 x, 3 x, 5 x and 9 x in one instruction.
+
+Second. lea also writes a different register than its inputs. An lea of rcx plus r9 into rax is an add and a move in one instruction. And lea does not touch the flags.
+
+Third. q plus 3 p needs two instructions, because there is no scale 3. So 3 p is formed first as p plus 2 p, and then q is added.
+
+Extra examples on lea.
+
+First, a numeric check of practice problem 3.6, which part nine works in full, an illustration with p equal to 5 and q equal to 2. The six formulas give: 9 plus q, which is 11; q plus p, 7; q plus 3 p, 17; 2 plus 8 p, 42; 14 plus 3 q, 20; and 6 plus p plus 7 q, 25. Checking formulas on small numbers is the fastest way to catch a misread scale.
+
+Second, the deck's two listings with numbers. Lea with p equal to 5 and q equal to 2: the first lea computes rcx plus 2 times rcx, 15; the add gives 17. Mul9 with x equal to 7: one lea computes 7 plus 8 times 7, which is 63.
+
+Third, multiplying by a constant that is not 2, 3, 5 or 9. An illustration, not from the book: x times 10 can be computed as an lea of x plus 4 times x, giving 5 x, then an add of the register to itself, giving 10 x. With x equal to 7, that is 35, then 70. Whether the JIT emits that pair, or a single multiply instruction, imul, is its choice, and it depends on the processor's costs; read the listing rather than assume.
+
+Why lea is cheap. It uses the address-generation hardware, which every memory instruction needs anyway, so it is a short, simple operation, and it neither reads memory nor sets flags. Not setting flags matters: the JIT can place an lea between a compare and the jump that reads the compare's flags without disturbing them.
+
+A common confusion is that lea "loads" something. Its name says load effective address, but it loads nothing from memory. It is an adder with a built-in shift and three inputs.
+
+Proposition: signed division by two to the k.
+
+The C sharp method Div8 takes an int x and returns x divided by 8.
+
+The Tier1 listing has five instructions before the return. In order. Copy ecx, which holds x, into eax. Shift eax arithmetically right by 31 bits, which gives 0 if x is non-negative, or minus 1, all ones, if x is negative. And eax with 7, which turns that into 0 or 7. Add ecx, the original x, to eax: that is x plus the bias. Shift eax arithmetically right by 3, which divides by 8. Return.
+
+The proposition, from CS APP section 2.3.7. For a two's-complement x, and k strictly between 0 and the word size w, C sharp's x divided by one shifted left by k, which rounds toward zero, equals x plus b, shifted arithmetically right by k, where the bias b is 0 when x is greater than or equal to zero, and two to the k minus one when x is negative.
+
+The proof sketch has three steps.
+
+Step one. An arithmetic right shift of x by k is the floor of x divided by two to the k. That is right for x greater than or equal to zero, but for negative x it rounds down, away from zero, which is the wrong direction for C sharp division.
+
+Step two. For negative x, the ceiling of x divided by two to the k equals the floor of x plus two to the k minus one, all divided by two to the k. So adding the bias before the shift turns the floor into the ceiling, which is rounding toward zero for a negative number.
+
+Step three. In the listing, the arithmetic shift of eax by 31 gives all ones if and only if x is negative, and the and with 7 turns that into the bias b, which is 7 for k equal to 3.
+
+So five one-cycle instructions replace a divide. Use the right-shift operator yourself only if you want floor semantics.
+
+Extra worked examples on signed division by a power of two.
+
+First, the numbers, an illustration computed for division by 8, k equal to 3. For x equal to minus 17: the true quotient rounded toward zero is minus 2; the plain arithmetic shift gives the floor, minus 3, which is wrong; with the bias, minus 17 plus 7 is minus 10, and minus 10 shifted right by 3 is minus 2, correct. For x equal to minus 16, an exact multiple: the shift alone already gives minus 2, and the bias gives minus 16 plus 7, minus 9, shifted right by 3, still minus 2. The bias never hurts an exact multiple, because adding 7 cannot reach the next multiple of 8. For x equal to minus 1: the shift alone gives minus 1, wrong; the bias gives 6, shifted by 3, zero, correct. For x equal to 17, non-negative, the bias is zero and the shift gives 2.
+
+Second, the same idea in the book with a conditional move: CS APP, third edition, practice problem 3.20, printed page 255, with the solution on page 369. A C function takes a short x and returns x combined with 16 by an unknown operator. gcc compiled it to four instructions: an lea computes x plus 15 into a temporary; a test of x with itself sets the flags; a conditional move, cmov-n-s, move if not sign, replaces the temporary by x itself when x is not negative; and an arithmetic shift right by 4 produces the result. The book's answer: the operator is division. Before shifting by k equal to 4, the code must add a bias of 2 to the 4 minus 1, which is 15, when the dividend is negative. gcc chose a conditional move to apply the bias only for negative x, where the JIT's Div8 builds the bias with a shift by 31 and an and. Same proposition, two different instruction sequences. With x equal to minus 20, an illustration: minus 20 plus 15 is minus 5, shifted right by 4 gives minus 1, which is minus 20 divided by 16 rounded toward zero.
+
+Why the assumption k strictly between 0 and w. For k equal to zero, the divisor is 1 and there is nothing to do. For k equal to 31 with an int, one shifted left by 31 is int dot MinValue, minus 2,147,483,648, a negative divisor, so the rule for positive powers of two does not apply. The proposition is about positive divisors that fit.
+
+Where this is used later. Agner Fog's instruction tables, in the course's books folder, list a 32-bit signed divide, idiv, on the Skylake microarchitecture, which the Coffee Lake i7-9750H shares, at a latency of about 26 cycles, against 1 cycle for a shift or an add; that is why the JIT works so hard to avoid it, and class 04 builds its latency tables on numbers of that kind. Class 02 already proved the identity from the bit side; this frame shows the instructions that implement it.
+
+Five point two. Control: condition codes and jumps. CS APP section 3.6.
+
+The mechanism has three points.
+
+First. A compare of a and b, the cmp instruction, computes a minus b and sets the flags, the zero flag, sign flag, carry flag and overflow flag, without storing the result. A test instruction does the same with a bitwise and instead of a subtraction.
+
+Second. The conditional jumps, called j c c, read the flags. jl and jg are the signed less and greater. jb and jae are the unsigned below and above-or-equal. je and jne are equal and not equal.
+
+Third. Arithmetic sets flags too. A decrement of edx followed by a jump-if-not-equal needs no compare.
+
+Why bounds checks use jae, jump if above or equal, unsigned. One unsigned compare, i less than length as unsigned numbers, covers both conditions, i greater than or equal to zero and i less than length, because a negative i, read as unsigned, is a huge number and therefore fails the test.
+
+The frame draws the loop shape as a flowchart. At the top, a guard: test n against itself, and jump to done if it is less than or equal to zero. Then the loop body. Then a decrement and a jump-if-not-equal back to the loop body. Then done. The guard's jump goes around the whole thing to done. This is the guarded do-while loop shape of CS APP section 3.6.7, and it is exactly the shape of SumLen.
+
+Extra examples on condition codes and the one-compare bounds check.
+
+First, CS APP, third edition, practice problem 3.13, printed pages 240 to 241, with the solution on page 366. A C function returns a comparison of two arguments a and b, whose type and comparison operator are unknown. Four instruction pairs are given, each a compare followed by a set instruction that writes the condition into a byte. The question is which C types and operators could produce each. The book's reasoning: the size suffix and the register names fix the width, and the condition fixes the signedness. A 32-bit compare followed by set-if-less, a signed condition, means an int and less-than. A 16-bit compare with set-if-greater-or-equal, signed, means a short. An 8-bit compare with set-if-below-or-equal, an unsigned condition, means an unsigned char. A 64-bit compare with set-if-not-equal means long, unsigned long or a pointer, because equality does not care about signedness. The lesson for reading JIT output is the same: the compare does not know the type; the condition after it reveals whether the code treats the values as signed.
+
+Second, the flags themselves, an illustration, not from the book. Compare 3 with 5, which computes 3 minus 5, minus 2, and stores nothing. The zero flag clears, because minus 2 is not zero. The sign flag sets, because the result is negative. The carry flag sets, because, read as unsigned numbers, 3 minus 5 needs a borrow. The overflow flag clears, because minus 2 is representable. A signed jump-if-less tests whether the sign flag differs from the overflow flag: it does, so 3 is less than 5, signed. An unsigned jump-if-below tests the carry flag: it is set, so 3 is below 5, unsigned. One compare, two readings.
+
+Third, the bounds check with numbers, an illustration. Let the Length be 10. For i equal to 3, as unsigned 3 is below 10, the jump-if-above-or-equal is not taken, and the access proceeds. For i equal to 10 or 11, as unsigned they are not below 10, the jump is taken, and the failure helper throws. For i equal to minus 1, as unsigned it is 4,294,967,295, far above 10, so the jump is taken. A negative index and an index past the end both land in the same single test.
+
+Why that trick needs the Length to be non-negative. If the length could be negative, the unsigned comparison would treat it as huge and accept indices it should reject. A C sharp array's Length is never negative, so the assumption holds, and the trick is exact.
+
+Where this is used later. Class 05 asks how often each of these conditional jumps is taken, and what a misprediction costs. The guarded do-while shape you just heard is the shape every simple loop takes in class 04.
+
+Conditional moves.
+
+The C sharp method Max takes two ints a and b and returns a if a is greater than b, otherwise b.
+
+The Tier1 listing is three instructions and a return. Compare ecx, which holds a, with edx, which holds b. Move edx, b, into eax unconditionally. Then a conditional move, cmov-g, copies ecx, a, into eax only if the compare said greater. Return.
+
+Five points.
+
+First. The cmov-g copies only if the flags say greater. The data depends on the flags; the instruction stream does not.
+
+Second. Both values are computed, and there is no branch, so there is nothing to mispredict. CS APP section 3.6.6.
+
+Third. The trade-off. A branch is free when it is well predicted. A cmov always pays for both sides and adds a data dependency.
+
+Fourth. Whether the JIT emits a branch or a cmov is a heuristic: read the listing. Class 05 measures when each one wins.
+
+An extra worked example on the cost of branches versus conditional moves.
+
+CS APP, third edition, section 3.6.6, printed pages 251 to 252, gives a simple model. Let p be the probability that a branch is mispredicted, T OK the time when it is predicted correctly, and T MP the misprediction penalty. Then the average time is T OK plus p times T MP. When the branch is random, p is one half, so the time measured on random data is T OK plus half the penalty, and the penalty is twice the difference between the random and the predictable time.
+
+The book applies it to its own measurement on an Intel Haswell processor: about 8 cycles per call with a predictable pattern and about 17.5 with a random one, so the penalty is about twice 9.5, which is 19 cycles, and the function takes between about 8 and 27 cycles depending on the prediction. The conditional-move version took about 8 cycles regardless of the data.
+
+Then practice problem 3.19, printed page 252, with the solution on pages 368 to 369. Code runs in about 45 cycles when the branching pattern is random and about 25 when it is highly predictable. The approximate miss penalty is twice 45 minus 25, which is 40 cycles. When the branch is mispredicted, the function takes about 25 plus 40, which is 65 cycles.
+
+A what-if variation, an illustration with the problem's numbers. If the branch were mispredicted one time in ten, p equal to 0.1, the average would be 25 plus 0.1 times 40, which is 29 cycles. At one time in four, 35 cycles. A conditional move that always costs, say, two cycles more than the predicted branch would win only when p times 40 exceeds 2, that is, when more than 5 per cent of the branches are mispredicted. That break-even reasoning is the whole decision the JIT's heuristic tries to make without knowing your data.
+
+Why a conditional move needs both values. It selects between two registers, so both must already be computed. If one side were expensive, or could fault, such as reading through a possibly null pointer, the compiler cannot use a conditional move, because it would execute that side even when the condition is false. CS APP makes the same point in the same section.
+
+These cycle counts belong to the book's machines, not to the i7-9750H. Class 05 measures the reference machine.
+
+Five point three. Procedures.
+
+What call and return do.
+
+The frame draws three snapshots of the stack. Before the call: the caller's data, then the 32-byte shadow space, with rsp pointing just below the shadow space. After the call to F: the same, plus the return address below the shadow space, with rsp pointing at the return address. After the prologue: the same, plus the saved registers, plus the locals and the outgoing shadow space, with rsp at the bottom.
+
+Three steps.
+
+One. The call to F pushes the address of the next instruction, which lowers rsp by 8, and jumps to F.
+
+Two. The prologue pushes the callee-saved registers the method needs, then subtracts a number n from rsp to make room for locals and the outgoing shadow space.
+
+Three. The epilogue adds n back to rsp, and pops the saved registers in reverse order. Then the return instruction pops the return address into rip, the program counter.
+
+The stack grows towards lower addresses, CS APP section 3.7.2. A frame is popped by moving rsp; nothing is erased.
+
+Windows x64: where is the fifth argument? This is question 6 of list L03.
+
+The C sharp method F is marked NoInlining. It takes five longs, a, b, c, d and e, and returns their sum.
+
+The Tier1 listing is 16 bytes. In order. Add rdx, which holds b, into rcx, which holds a. Add r8, which holds c, into rcx. Then an lea writes rcx plus r9, which holds d, into rax. Then add into rax the 8-byte value on the stack at rsp plus hex 28. That is e. Return.
+
+The derivation of the offset of e at entry has three steps.
+
+Step one. At rsp itself sits the return address, pushed by the call, 8 bytes.
+
+Step two. The caller reserved 32 bytes of shadow space for a to d above it, from rsp plus hex 08 to rsp plus hex 27.
+
+Step three. The first stack argument follows: 8 plus 32 equals 40, which is hex 28.
+
+Three more observations.
+
+No prologue: a leaf method whose values all sit in scratch registers needs no frame.
+
+The lea of rcx plus r9 into rax adds and moves into the return register in one step.
+
+System V would pass all five arguments in registers: rdi, rsi, rdx, rcx and r8.
+
+An extra example on stack arguments.
+
+An illustration, not from the book, applying the same derivation to an instance method on Windows x64. Suppose an instance method takes four longs a, b, c and d. The hidden first argument, this, takes rcx. Then a goes to rdx, b to r8, c to r9, and d, the fifth position counting this, goes to the stack at rsp plus 40 at entry, hex 28, exactly where e went in the static method F. The fifth position is at 40 whatever its name; what changed is that this used up a register position.
+
+A sixth and seventh position would follow at 48, hex 30, and 56, hex 38: one 8-byte slot each, in order, above the shadow space.
+
+Why the callee reads e directly from the caller's frame. The caller stored it there before the call. A leaf method that does not move the stack pointer can still address it as rsp plus 40, because its rsp is exactly the caller's rsp minus the 8-byte return address. If the method had pushed a register first, the same argument would be at rsp plus 48: every push shifts every stack offset by 8, which is why reading stack offsets requires counting the prologue.
+
+A non-leaf method: prologue, callee-saved registers, shadow space.
+
+Two C sharp methods. Ext is marked NoInlining; it takes an int x and returns x plus 1. CallInLoop takes an int array a, sets s to zero, loops over the array, and adds Ext of a of i into s each time, then returns s.
+
+Values that must survive the call to Ext, namely s, the count, and the pointer, go into the callee-saved registers rbx, rsi and rdi. Because they are callee-saved, this method must itself save them.
+
+The Tier1 listing, an excerpt, does this in order.
+
+The prologue: push rdi, push rsi, push rbx. Then subtract 32 from rsp: the shadow space for the call to Ext.
+
+Setup: zero ebx, which is s. Load the array length into esi, the count. Then, after some lines the excerpt omits, an lea makes rdi point at a of 0, at offset hex 10 from the array.
+
+The loop. Load the 4-byte value rdi points at into ecx: that is argument one, a of i. Call Ext. Add eax, the result, into ebx. Add 4 to rdi. Decrement esi. If it is not zero, jump back to the top of the loop.
+
+An extra worked example on callee-saved registers.
+
+CS APP, third edition, practice problem 3.34, printed pages 288 to 289, with the solution on page 376. A function P computes eight local values, a0 to a7, from its argument x, and then calls a function Q. gcc's code for the first part of P pushes six callee-saved registers, r15, r14, r13, r12, rbp and rbx, subtracts 24 from the stack pointer, computes a0 to a5 into those six registers, stores a6 and a7 into stack slots at offsets 0 and 8 from the stack pointer, and calls Q.
+
+The book's three questions and answers. Which local values are in callee-saved registers? a0 to a5, in rbx, r15, r14, r13, r12 and rbp. Which are on the stack? a6 and a7, at offsets 0 and 8. Why not all in callee-saved registers? Because after six values the supply of callee-saved registers is used up, so the remaining two go to the stack.
+
+The connection to CallInLoop. The JIT faced the same decision with fewer values: three values must survive each call to Ext, the sum, the count and the pointer, so it put them in three callee-saved registers, rbx, rsi and rdi, and paid three pushes once in the prologue and three pops once in the epilogue. That is the cheapest arrangement: one save per method call, not one per loop iteration. If it had kept them in caller-saved registers, it would have had to save and restore them around every call, once per element.
+
+A check of alignment with the book's numbers: six pushes are 48 bytes, plus 24 subtracted, plus the 8-byte return address, is 80, a multiple of 16. gcc chose 24, an odd multiple of 8, because the number of pushes was even.
+
+What a call costs.
+
+The direct costs are the ones visible in the listing. First, the call and return instructions, and the argument moves. Second, the prologue and epilogue of the callee: pushes, and the subtraction from rsp. Third, in the caller: saving and restoring every live value that sits in a caller-saved register, or moving it to a callee-saved register, which then needs a push.
+
+The indirect costs are usually larger. First, the JIT cannot see through the call: no constant folding, no bounds-check removal, no keeping memory values in registers across it. Second, a loop with a call is not a candidate for the transformations of class 04.
+
+The key idea: a call's price is mostly the optimisations it blocks. Inlining removes the call and unblocks them.
+
+In numbers: the CallInLoop listing has 3 pushes, a 32-byte shadow space, and a call per element, versus 4 instructions per element in SumLen, which is what you would get once Ext were inlined.
+
+Discussion of what a call costs, with a count.
+
+Count the caller's instructions per element in the CallInLoop listing: load the element into ecx, call, add the result into ebx, advance the pointer, decrement the count, jump back. Six, against four in SumLen. On top of those six come the callee's own instructions and its return, and the call and return themselves are a jump and an indirect jump through the stack.
+
+But the bigger cost is the work that cannot happen. An illustration, not from the book, of what inlining Ext would unblock. Ext adds one. Inlined, the loop body would become "add a of i plus 1 into s", and the JIT could treat it like SumLen: four or five instructions, no frame, no saved registers. An optimiser could even notice that adding 1 per element adds n in total and move it out of the loop. None of that is possible while the call is there, because the JIT must assume Ext could do anything: read or write memory, throw, depend on a counter.
+
+CS APP makes the same point in chapter 5, section 5.1, printed page 536. Two C functions: func1 returns f plus f plus f plus f, four calls; func2 returns 4 times f, one call. They look equivalent. But if f is "return counter, then increment it", starting from zero, func1 returns 0 plus 1 plus 2 plus 3, which is 6, and func2 returns 4 times 0, which is 0. A compiler that cannot see inside f must assume the worst and keep all four calls. The book's aside on the next page, page 537, shows the cure: after inlining f, the compiler sees the counter updates and can combine them into one: the result is 4 times counter plus 6, and the counter grows by 4. With the counter at 10, for instance, that gives 46. Inlining is what turns an unknown call into code the optimiser can reason about.
+
+Five point four. The common language runtime's additions to the platform ABI.
+
+The Book of the Runtime document clr-abi says managed code follows the platform convention, plus four additions.
+
+One. this is the first argument. On Windows x64 it is in rcx, so the declared arguments shift by one position.
+
+Two. The hidden return buffer. A struct too large for rax is returned by the caller passing a pointer to space it owns. The callee writes there and returns the pointer.
+
+Three. The generic context. Shared generic code over reference types receives a hidden argument that identifies the actual instantiation.
+
+Four. GC info. For every safepoint, the JIT records which registers and stack slots hold object references.
+
+The next two frames show items two and three in real listings. Item one is in every instance method you read; for example, Combiner dot Combine1 in class 04 has this in rcx.
+
+Hidden return buffer: returning a 24-byte struct.
+
+A struct Big has three long fields, A, B and C, so it is 24 bytes. The method MakeBig is marked NoInlining. It takes a long a and returns a new Big with A equal to a, B equal to a plus 1, and C equal to a plus 2.
+
+Two observations before the listing. The declared argument a arrives in rdx, not in rcx. And rcx is the caller's buffer: the callee fills it and returns its address in rax.
+
+The Tier1 listing, in order. An lea computes rdx plus 1 into rax: that is B. Another lea computes rdx plus 2 into r8: that is C. Then three 8-byte stores into the buffer that rcx points at: rdx, which is a, at offset 0, field A; rax at offset 8, field B; r8 at offset hex 10, which is 16, field C. Then move rcx into rax, returning the address of the buffer. Return.
+
+Returning large structs by value costs stores and loads through memory. Inlining often makes the buffer disappear.
+
+An extra example and the discussion of the hidden return buffer.
+
+An illustration, not from the book, tracing MakeBig with a equal to 10. At entry, rcx holds the address of the caller's 24-byte buffer and rdx holds 10. The first lea computes 11 into rax, the second computes 12 into r8. The three stores write 10 at the buffer's offset 0, 11 at offset 8, and 12 at offset 16. Then rax receives the buffer's address, and the method returns. The caller now owns a Big with A, B and C equal to 10, 11 and 12, without any copy: the callee wrote straight into the caller's storage.
+
+Why a buffer at all. The return registers hold 8 bytes, rax, or a vector register for a floating-point value. A 24-byte struct does not fit. Fog's calling-conventions manual, section 7, page 19, states the general rule for all compilers and systems: objects that do not fit into the return registers are returned to a storage space supplied by the caller, through a return pointer passed as an implicit parameter, and the same pointer is returned in the return register. That is exactly the MakeBig listing, with the return pointer in rcx and returned in rax. The platforms differ in where the threshold lies: Fog's tables show that 64-bit Linux can return a small struct of up to 16 bytes in the pair rax and rdx, while 64-bit Windows uses the pointer much sooner.
+
+A common confusion is that returning a big struct "copies it twice". With the buffer convention it is written once, into the caller's space. The cost the deck warns about is different: the values go through memory instead of staying in registers, so a caller that immediately reads B must load it back.
+
+A what-if variation. What if MakeBig were inlined? Then there is no call, no buffer and no convention. The three fields become three values in registers, and if the caller only uses B, the JIT can drop A and C entirely. That is the deck's last line on the frame: inlining often makes the buffer disappear.
+
+Where this is used later. Class 07 designs value types and weighs their size: a struct that is returned or passed often pays this memory traffic, and keeping hot structs small, or letting the JIT inline the methods that produce them, is part of that design.
+
+Hidden generic context: shared code for reference types.
+
+The C sharp method SumAreasShared is generic over T, with the constraint that T is a class implementing IShape. It takes an array of T, sums each element's Area in a for loop, and returns the sum.
+
+The listing's header names the method with T replaced by a placeholder type called Canon, written with two leading underscores, in the System namespace. It is the Tier1 code with profile-guided optimisation off. The excerpt does this in order.
+
+Load the array length into ebx, from offset 8 of rdx. The listing's own comment points out that the array is in rdx, not in rcx.
+
+An lea makes rsi point at the first element, at offset hex 10 from rdx.
+
+The loop: load the element, an object reference, from where rsi points, into rcx. Load a 64-bit constant address into r11; that is a dispatch cell. Then an indirect call through r11 to IShape's Area method: an interface call.
+
+Three observations.
+
+First. The method name says Canon: there is one body for every reference type T.
+
+Second. rcx carries the generic context, so the declared argument, the array, moves to rdx.
+
+Third. Because T is unknown in the shared body, Area is an interface call. Contrast this with the struct instantiation later, in part eight.
+
+Discussion of the hidden generic context.
+
+Why shared code needs a context. The Canon body serves every reference type T: Circle, Square, string. For most operations the type does not matter, because every reference is 8 bytes and is handled the same way. But some operations depend on the actual T: creating a new T, a cast to T, a type test, or reading a static field of a generic class instantiated over T. In shared code, those operations look up the answer at run time, through the generic context argument that tells the body which instantiation it is serving. The rules file calls this the runtime lookup through the generic context.
+
+An illustration, not from the book, of the register shift. In the observed SumAreasShared listing, rcx carries the context and the array arrives in rdx. If SumAreasShared were an instance method, there would be two hidden values ahead of the array, this and the generic context, and the declared argument would move further along. Whenever a listing's registers seem to be shifted, count the hidden arguments first.
+
+A common confusion is to think the Canon body is slow because of the context lookups. In this listing it is slow because of the interface call: T is unknown, so the call to Area cannot be resolved, devirtualised or inlined. The lookups are a smaller, separate cost.
+
+The five foundations of the first two models of this class.
+
+The first model is the machine-level model of data access: how a program's values are named in machine code.
+
+The formal problem: given a C sharp expression that reads or writes data, an argument, a local, an array element, a field, determine where that data lives, a register, a stack slot or a heap address, and the instruction operand that names it.
+
+The conditions that characterise the answer. Registers are named directly. Memory is named by one effective address, a displacement plus a base register plus an index register times a scale. An array element of a one-dimensional array is at the reference plus 16 plus the element size times the index, the Length at the reference plus 8, and an object's first field after the MethodTable pointer at offset 8.
+
+The assumptions, and what each buys. A byte-addressed flat memory buys a single address formula for everything. Contiguous array elements buy a linear address, and so one operand per access. The scale restricted to 1, 2, 4 and 8 buys a compact encoding, at the price of an extra instruction for other element sizes. The object layout fixed by the runtime, MethodTable pointer then fields, buys constant offsets that the JIT can bake into instructions.
+
+The formal statement, as this part gave it: the general operand denotes the memory at displacement plus base plus index times scale; lea computes that address without touching memory; and a of i is at a plus 16 plus w times i.
+
+How it is tested empirically. Read a Tier1 listing produced by DOTNET JitDisasm and check that every displacement and scale matches the formula: hex 10 for the first element, hex 08 for the Length, hex 1C for element 3 of an int array, scale 4 for ints and 8 for references. The course did exactly this on the i7-9750H under dot NET 10.0.1, and the list's checker script recomputes the practice-problem addresses.
+
+The second model is the procedure-call contract.
+
+The formal problem: given a call with a list of declared arguments, a return type and a calling platform, determine where each argument and the result travel, which registers survive the call, and what stack space each side owns.
+
+The conditions. On Windows x64, positions one to four go to rcx, rdx, r8 and r9, or to xmm0 to xmm3 for floating point; the rest go to the stack from rsp plus 40 at entry; the result returns in rax or xmm0; rbx, rsi, rdi, rbp, r12 to r15 and xmm6 to xmm15 survive; and the stack pointer is a multiple of 16 at every call. On System V, six integer and eight floating-point registers, counted separately, no shadow space, a red zone. The runtime adds this, the return buffer and the generic context as hidden leading arguments.
+
+The assumptions, and what each buys. Agreement between separately compiled code buys interoperation. Positional assignment on Windows buys a simple rule and a uniform 32-byte home area, at the price of fewer register arguments. The callee-saved split buys free scratch registers for leaf methods and cheap long-lived values for callers. Sixteen-byte alignment buys safe aligned vector spills anywhere in a call chain.
+
+The formal statement: the argument at position k, counting hidden arguments first, is in the k-th argument register if k is at most four on Windows, and otherwise at rsp plus 40 plus 8 times k minus 5 at entry.
+
+How it is tested empirically. Mark a method NoInlining so that the call survives, dump its Tier1 listing, and check where each argument is read: the observed F reads e at rsp plus hex 28; MakeBig reads a from rdx because rcx holds the buffer; CallInLoop saves exactly the callee-saved registers it uses. The lab asks you to describe your own operating system's convention from the prologues you see.
+
+Checklist for part five. You should be able to derive the address of a of i as a plus 16 plus w times i, and of the Length as a plus 8, and say why it is one operand. You should be able to describe SumLen's 24-byte Tier1 loop as four instructions and say why it has no bounds check. You should be able to say which multiplications an lea can do in one instruction, and why q plus 3 p takes two. You should be able to prove the bias rule for signed division by two to the k, and describe the five-instruction sequence for division by 8. You should be able to explain why one unsigned compare and a jae make a complete bounds check. You should be able to say when a cmov beats a branch and when it loses. You should be able to derive that the fifth argument on Windows x64 sits at rsp plus 40, hex 28. You should be able to list the direct and indirect costs of a call. And you should be able to name the runtime's four additions to the platform ABI and describe the return-buffer and generic-context listings.
+
+Think-aloud checks for part five.
+
+Question one. A loop sums a long array with an index that runs to a dot Length. Which instructions do you expect per element at Tier1, and what operand will the load use if the JIT keeps the index instead of walking a pointer?
+
+Pause here and answer before you go on.
+
+Expect a load-and-add of 8 bytes, a pointer or index step, a count or compare, and a jump, with no bounds check, because the bound is the array's own Length. With an index register, the operand is the qword at the array register plus 8 times the index plus hex 10: element size 8 for the scale, 16 for the header. With a walking pointer, as in SumLen, the pointer steps by 8 instead of 4.
+
+Question two. A method on Windows x64 pushes rbx and rsi, then calls another method. How much must it subtract from rsp before the call, at minimum, and why?
+
+Pause here and answer before you go on.
+
+At entry rsp is 8 modulo 16, because of the return address. Two pushes add 16, so it is still 8 modulo 16. It needs 32 bytes of shadow space for its callee, and the total must restore a multiple of 16: 8 plus 16 plus 32 is 56, not a multiple of 16, so it must subtract 40, giving 64. The extra 8 bytes are padding, or room for a local.
+
+Question three. Why is the bias for signed division added only for negative x, and what would adding it for positive x do?
+
+Pause here and answer before you go on.
+
+The arithmetic shift already rounds toward zero for non-negative x, because the floor and rounding toward zero agree there. Adding the bias for positive x would push values just below a multiple of 8 over it: 1 plus 7 is 8, shifted by 3 gives 1, but 1 divided by 8 is zero. So the bias must be conditional, which the shift by 31 and the and with 2 to the k minus one achieve without a branch.

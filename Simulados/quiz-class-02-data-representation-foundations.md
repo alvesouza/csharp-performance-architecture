@@ -27,7 +27,7 @@ Q: The course replaces `lo <= x && x <= hi` with `(uint)(x - lo) <= (uint)(hi - 
 - The equivalence for every $lo$ and $hi$, since the cast to `uint` removes the sign and the order of the bounds is irrelevant
 <!-- YW5zOjA= -->
 > A rewrite needs two things: correctness (the two tests agree on every input satisfying the precondition $lo \le hi$, which follows from wrap-around arithmetic mod $2^{32}$) and a measured gain (a ratio against the original in the same run). A benchmark on one input says nothing about the other inputs, and a proof says nothing about speed, since the JIT may already compile the two-compare form well. Without $lo \le hi$ the difference $hi - lo$ wraps and the test accepts the wrong values.
-> Ref: rules/02_data-representation.md, Key concepts (Unsigned range checks); Aula/class-02 deck, "Signed vs. unsigned: the one-compare range check"; CS:APP 3e §2.2.5
+> Ref: rules/02_data-representation.md, Key concepts (Unsigned range checks); Aula/class-02 deck, "Proposition 7: the one-compare range check"; CS:APP 3e §2.2.5
 
 ## formal-setup
 
@@ -38,7 +38,7 @@ Q: For a $w$-bit vector $\vec x = (x_{w-1},\dots,x_0)$ the course defines $B2U_w
 - $B2T_w(\vec x) = -x_{w-1}2^{w-1} + \sum_{i=0}^{w-2}x_i2^i$, so the range is $[-2^{w-1}, 2^{w-1}-1]$, one more negative value
 <!-- YW5zOjM= -->
 > The top bit carries weight $-2^{w-1}$ instead of $+2^{w-1}$. Hence the asymmetric range: there is one more negative value than positive, so $T\!Min_w$ is its own negation. Negation is $\lnot x + 1$, not $\lnot x$ (that is ones' complement, which has two zeros). The first option is sign-magnitude and the second a biased (excess) code, the scheme IEEE 754 uses for its exponent, not for integers.
-> Ref: rules/02_data-representation.md, Key concepts (Two's complement); Aula/class-02 deck, "Two's complement"; CS:APP 3e §2.2.3
+> Ref: rules/02_data-representation.md, Key concepts (Two's complement); Aula/class-02 deck, "Definition: two's-complement encoding", "Negation and Math.Abs"; CS:APP 3e §2.2.3
 
 Q: An IEEE 754 format has a sign bit $s$, a $k$-bit exponent field $e$ and a fraction field $f$. Which description of the value for each class of $e$ is correct?
 - Normalized: $(-1)^s\,0.f\,2^{e-\text{bias}}$; $e=0$ is always an exact zero; $e$ all ones encodes the largest finite value
@@ -47,7 +47,7 @@ Q: An IEEE 754 format has a sign bit $s$, a $k$-bit exponent field $e$ and a fra
 - Normalized: $(-1)^s\,1.f\,2^{e-\text{bias}}$, bias $2^{k}$; $e=0$ gives the subnormal $1.f\,2^{-\text{bias}}$; NaN has $f=0$
 <!-- YW5zOjE= -->
 > Normalized values have an implicit leading 1 and a biased exponent, bias $2^{k-1}-1$ (127 for `float`, 1023 for `double`). The field $e=0$ encodes zero and the subnormals $0.f \cdot 2^{1-\text{bias}}$, which give gradual underflow; the exponent $1-\text{bias}$ (not $-\text{bias}$) makes them continue the normalized range without a gap. All-ones $e$ is $\pm\infty$ when $f=0$ and NaN when $f\ne0$.
-> Ref: rules/02_data-representation.md, Key concepts (IEEE 754); Aula/class-02 deck, "IEEE 754 floating point"; CS:APP 3e §2.4.2
+> Ref: rules/02_data-representation.md, Key concepts (IEEE 754); Aula/class-02 deck, "Definition: IEEE 754 fields", "Definition: the three classes of values"; CS:APP 3e §2.4.2
 
 ## conditions
 
@@ -58,7 +58,7 @@ Q: A compiler wants to split the loop `sum += a[i]` into four partial sums added
 - When the loop runs in a `checked` context, since overflow checks then guarantee that each partial sum stays within range
 <!-- YW5zOjA= -->
 > Reordering a reduction is legal only if the operation is associative (and commutative). Unchecked integer addition is exactly addition mod $2^w$, which is. Floating-point addition rounds after every step, so $(a+b)+c$ and $a+(b+c)$ can differ, and same-sign errors accumulate rather than cancel; that is why the JIT never splits a `double` sum and you must do it yourself. In a `checked` context reordering can change whether an intermediate overflows, so it is not legal there either.
-> Ref: rules/02_data-representation.md, Key concepts (Integer arithmetic; IEEE 754); Aula/class-02 deck, "Floating-point consequences for performance"; CS:APP 3e §2.4.5
+> Ref: rules/02_data-representation.md, Key concepts (Integer arithmetic; IEEE 754); Aula/class-02 deck, "Proposition 10: floating-point addition is not associative"; CS:APP 3e §2.4.5
 
 Q: A branch-free `Min(x, y)` on 32-bit `int` computes `d = x - y` and returns `y + (d & (d >> 31))`. Under which condition does it return the true minimum?
 - For every pair of `int` values, because `d >> 31` is an arithmetic shift and so the mask is always $0$ or $-1$
@@ -67,7 +67,7 @@ Q: A branch-free `Min(x, y)` on 32-bit `int` computes `d = x - y` and returns `y
 - Only inside a `checked` context, because the wrapped difference is caught there and the mask is never computed from it
 <!-- YW5zOjI= -->
 > The hack reads the sign of $x - y$ from the top bit of `d`. That is valid only while the wrapped difference equals the true difference, i.e. while `x - y` does not overflow; with `x = int.MaxValue`, `y = -1` the difference wraps negative and the "minimum" is `x`. The mask is indeed $0$ or $-1$ for any `d`, which is why the first option sounds right, but a correct mask of a wrong sign is still wrong. Every bit hack has a domain.
-> Ref: rules/02_data-representation.md, Key concepts (Bit hacks); Aula/class-02 deck, "Branch-free bit hacks"; MIT 6.172 L3
+> Ref: rules/02_data-representation.md, Key concepts (Bit hacks); Aula/class-02 deck, "The JIT already emits cmov", "Pitfalls: performance code"; MIT 6.172 L3
 
 ## assumptions
 
@@ -78,7 +78,7 @@ Q: A library calls `BitOperations.PopCount` in its hot loop, and its benchmark o
 - That tiered compilation is on: with it off, intrinsics are never expanded and every call becomes a managed call
 <!-- YW5zOjE= -->
 > `BitOperations` methods are JIT intrinsics that compile to one instruction when the CPU has it (`Popcnt.X64.IsSupported`) and to a software fallback otherwise, so the result belongs to the hardware it was measured on: record the CPU model. The API does not throw on older hardware, the JIT does not inspect the data, and fully optimised code expands intrinsics whether or not tiering is enabled.
-> Ref: rules/02_data-representation.md, Key concepts (BitOperations); Aula/class-02 deck, "System.Numerics.BitOperations"; BitOperations API docs
+> Ref: rules/02_data-representation.md, Key concepts (BitOperations); Aula/class-02 deck, "System.Numerics.BitOperations: one instruction each", "Benchmarking bit-level code: what to control"; BitOperations API docs
 
 Q: An FNV-style hash computes `h = h * 16777619u ^ c` and relies on arithmetic modulo $2^{32}$. The project later sets `<CheckForOverflowUnderflow>true</CheckForOverflowUnderflow>`. What breaks, and what is the fix?
 - Nothing breaks, because the project switch applies only to signed types and the hash state `h` is declared as a `uint`
@@ -87,7 +87,7 @@ Q: An FNV-style hash computes `h = h * 16777619u ^ c` and relies on arithmetic m
 - The multiply throws `OverflowException` on its first wrap; mark the line `unchecked(...)` so wrap-around stays intended
 <!-- YW5zOjM= -->
 > The hash assumes the default unchecked semantics, where integer arithmetic wraps mod $2^w$. The project switch makes every non-annotated operation checked, signed or unsigned, so the first wrap throws. The fix is to state the assumption in code with `unchecked`, which keeps the algorithm correct under either project setting. Checked arithmetic never saturates, and only constant expressions are checked at compile time.
-> Ref: rules/02_data-representation.md, Key concepts (Integer arithmetic), Code patterns; Aula/class-02 deck, "Overflow in C#: unchecked by default"; Richter 4e ch 5
+> Ref: rules/02_data-representation.md, Key concepts (Integer arithmetic), Code patterns; Aula/class-02 deck, "C#: unchecked by default; checked costs a branch", "Proposition 4: unsigned addition"; Richter 4e ch 5
 
 ## formal-results
 
@@ -98,7 +98,7 @@ Q: Let $x, y$ be $w$-bit two's-complement values and $s = x + y$ computed mod $2
 - $s$ overflowed if and only if $x$ and $y$ have the same sign and $s$ has the other sign; mixed signs never overflow
 <!-- YW5zOjM= -->
 > With mixed signs the true sum lies between $x$ and $y$, so it is always representable. With equal signs it can leave the range, and then wrapping by $2^w$ flips its sign: positive overflow gives a negative $s$, negative overflow a non-negative one. The "if and only if" matters: the third option names only the positive case and misses negative overflow. The unsigned test $s < x$ detects carry, a different event.
-> Ref: rules/02_data-representation.md, Key concepts (Integer arithmetic); CS:APP 3e §2.3.2
+> Ref: Aula/class-02 deck, "Proposition 5: proof and the overflow rule"; rules/02_data-representation.md, Key concepts (Integer arithmetic); CS:APP 3e §2.3.2
 
 Q: For an unsigned $w$-bit value $x$, which statement about the test $x \mathbin{\&} (x-1) = 0$ is correct and complete?
 - For $x > 0$ it holds if and only if $x$ is a power of two; it also holds at $x = 0$, hence the extra $x \ne 0$ guard
@@ -107,7 +107,7 @@ Q: For an unsigned $w$-bit value $x$, which statement about the test $x \mathbin
 - For $x > 0$ it holds if and only if $x$ is a power of two minus one, since then $x-1$ has every lower bit set to one
 <!-- YW5zOjA= -->
 > $x \mathbin{\&} (x-1)$ clears the lowest set bit, so it is zero exactly when $x$ had at most one set bit. For $x>0$ that means a power of two; at $x = 0$ the AND is $0 \mathbin{\&} \text{anything} = 0$, which is why the pattern is written `x != 0 && (x & (x - 1)) == 0` and why `BitOperations.IsPow2` handles the edge case for you. Dropping the hypothesis $x > 0$ makes zero a "power of two".
-> Ref: rules/02_data-representation.md, Key concepts (Bit hacks); Aula/class-02 deck, "Shifts, masks and multiplication by constants"; MIT 6.172 L3
+> Ref: rules/02_data-representation.md, Key concepts (Bit hacks); Aula/class-02 deck, "Proposition 11: three identities on the lowest set bit"; MIT 6.172 L3
 
 ## empirics
 
@@ -118,7 +118,7 @@ Q: You claim that `BitOperations.PopCount` beats a SWAR popcount on your machine
 - The `[MemoryDiagnoser]` column showing zero allocations for both, since allocation separates intrinsics from loops
 <!-- YW5zOjI= -->
 > The claim has a speed part and a mechanism part. The speed part is a ratio against the baseline in one run; the mechanism part is the instruction itself, read from the disassembly the diagnoser writes, because the same C# compiles to a call on hardware without the instruction. That dependence is also why the CPU model is named. Separate runs mix in drift, and neither method allocates, so the memory column cannot tell them apart.
-> Ref: rules/02_data-representation.md, Learning goals; Aula/class-02 deck, "Read the machine code"; Aula/class-02 deck, "Lab brief"
+> Ref: rules/02_data-representation.md, Learning goals; Aula/class-02 deck, "Real code: SWAR vs. the naive loop", "Benchmarking bit-level code: what to control", "Lab brief"
 
 Q: The lab extension compares Kernighan's popcount loop on sparse and on dense bit patterns. Which benchmark design measures the data dependence rather than an artefact?
 - Generate a new random array inside each `[Benchmark]` call, so that the branch predictor never sees the same input twice
@@ -127,4 +127,4 @@ Q: The lab extension compares Kernighan's popcount loop on sparse and on dense b
 - Run sparse and dense on different days with the same code, so each run has the whole machine and cold caches for both
 <!-- YW5zOjE= -->
 > Inputs built once in `[GlobalSetup]` with a fixed seed keep generation cost out of the timing and make the run reproducible; asserting that every variant returns the same count guards correctness; both patterns in one run share machine state, so their ratio is meaningful. Generating inside the benchmark times the generator, an all-zero array is a degenerate case that never enters the loop, and runs on different days mix in drift.
-> Ref: rules/02_data-representation.md, Code patterns; Aula/class-02 deck, "Lab brief"; Aula/class-02 deck, "Worked example: four ways to count bits"
+> Ref: rules/02_data-representation.md, Code patterns; Aula/class-02 deck, "Benchmarking bit-level code: what to control", "Lab brief"

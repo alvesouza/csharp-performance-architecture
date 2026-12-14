@@ -2,7 +2,7 @@
 
 > **Class** - 02 (deck: Aula/class-02/class-02-data-representation.pdf; lab: Labs/lab-02-data-representation/)
 > **Main book** - CS:APP 3e §2.1-2.4 (Information Storage; Integer Representations; Integer Arithmetic; Floating Point)
-> **Other refs** - Stallings 8e ch 9 (Computer Arithmetic); Richter 4e ch 5 (Primitive, Reference, and Value Types), ch 15 (Enumerated Types and Bit Flags); Hejlsberg 4e ch 4 (Types); `System.Numerics.BitOperations` docs <https://learn.microsoft.com/en-us/dotnet/api/system.numerics.bitoperations>
+> **Other refs** - Stallings 8e ch 9 (Computer Arithmetic); Richter 4e ch 5 (Primitive, Reference, and Value Types), ch 15 (Enumerated Types and Bit Flags); Hejlsberg 4e ch 4 (Types); Akinshin, *Pro .NET Benchmarking* (2019) Ch. 7 (CPU-Bound Benchmarks, section Arithmetic: denormalized numbers, integer division); `System.Numerics.BitOperations` docs <https://learn.microsoft.com/en-us/dotnet/api/system.numerics.bitoperations>
 > **Model course** - CMU 15-213 L2 (Bits, Bytes, & Integers); Cornell CS 3410 wk 1-2 (Numbers, Float; Minifloat assignment); MIT 6.172 L3 (Bit Hacks); Harvard CS 61 data representation
 
 ---

@@ -1,0 +1,365 @@
+Class 02, Data Representation and Bit-Level Tricks. Part 5 of 6: the measurements, pitfalls, in-class exercises and wrap-up.
+
+Part nine. The empirical side.
+
+This part covers six frames: benchmarking bit-level code, what to control; a real run of four popcounts over 2 to the 20 words; reading the popcount run; a real run of one sum in five representations; reading the numeric-type run; and threats to validity. Both runs are real BenchmarkDotNet results from the course's reference machine, and every number in them is quoted exactly as the deck gives it.
+
+Benchmarking bit-level code: what to control. Six things.
+
+First, the data distribution. Kernighan's cost depends on the number of set bits, so sweep a Density parameter, the probability that a bit is set, with the Params attribute.
+
+Second, a correctness gate. In the GlobalSetup method, assert that every variant returns the same total before anything is timed.
+
+Third, enough work per operation. One popcount takes about a nanosecond, so benchmark a loop over one million words, and report per operation, that is, per array.
+
+Fourth, confirm the instruction. The DisassemblyDiagnoser attribute, or the environment variable DOTNET JitDisasm, must show pop-count. Otherwise you measured the fallback.
+
+Fifth, CPU features. Popcnt dot X64 dot IsSupported, BMI1, BMI2 and AVX2 change the code. Record them together with the CPU model.
+
+Sixth, hardware performance counters explain the ranking: branch mispredictions for Kernighan, and instructions retired for naive against SWAR. They need an elevated shell on Windows, and they were not run here.
+
+A real run: four popcounts over 2 to the 20 words.
+
+The setup, as the frame states it. BenchmarkDotNet 0.15.8, default job, dot NET 10.0.1, on the Intel Core i7-9750H, which supports POPCNT, BMI1, BMI2 and AVX2, under Windows 11, with the High performance power plan set by BenchmarkDotNet. The data are 2 to the 20 ulong values from a Random seeded with 42; Density is the probability that a bit is set. The coefficient of variation and the nanoseconds per word were computed by the deck's script, bdn numbers dot py. Allocated memory was zero bytes everywhere.
+
+The table has twelve rows, four methods at three densities. For each row: the Mean, the StdDev, the CV, the nanoseconds per word, the Ratio against Naive, and the RatioSD. All measured on the i7-9750H under dot NET 10.
+
+At density 0.1.
+
+Naive: Mean 81.44 milliseconds, StdDev 1.66 milliseconds, CV 2.0 per cent, 77.7 nanoseconds per word, Ratio 1.00, RatioSD 0.03.
+
+Kernighan: Mean 19.87 milliseconds, StdDev 0.76, CV 3.8 per cent, 19.0 nanoseconds per word, Ratio 0.24, RatioSD 0.01.
+
+Swar: Mean 6.24 milliseconds, StdDev 0.14, CV 2.3 per cent, 5.95 nanoseconds per word, Ratio 0.08, RatioSD 0.00.
+
+Intrinsic: Mean 2.09 milliseconds, StdDev 0.53, CV 25.6 per cent, 1.99 nanoseconds per word, Ratio 0.03, RatioSD 0.01.
+
+At density 0.5.
+
+Naive: Mean 62.98 milliseconds, StdDev 9.90, CV 15.7 per cent, 60.1 nanoseconds per word, Ratio 1.03, RatioSD 0.25.
+
+Kernighan: Mean 39.62 milliseconds, StdDev 4.33, CV 10.9 per cent, 37.8 nanoseconds per word, Ratio 0.65, RatioSD 0.14.
+
+Swar: Mean 6.33 milliseconds, StdDev 0.16, CV 2.5 per cent, 6.04 nanoseconds per word, Ratio 0.10, RatioSD 0.02.
+
+Intrinsic: Mean 1.76 milliseconds, StdDev 0.09, CV 5.0 per cent, 1.68 nanoseconds per word, Ratio 0.03, RatioSD 0.01.
+
+At density 0.9.
+
+Naive: Mean 91.71 milliseconds, StdDev 2.50, CV 2.7 per cent, 87.5 nanoseconds per word, Ratio 1.00, RatioSD 0.04.
+
+Kernighan: Mean 64.51 milliseconds, StdDev 3.65, CV 5.7 per cent, 61.5 nanoseconds per word, Ratio 0.70, RatioSD 0.04.
+
+Swar: Mean 7.03 milliseconds, StdDev 1.11, CV 15.8 per cent, 6.70 nanoseconds per word, Ratio 0.08, RatioSD 0.01.
+
+Intrinsic: Mean 1.87 milliseconds, StdDev 0.26, CV 14.0 per cent, 1.78 nanoseconds per word, Ratio 0.02, RatioSD 0.00.
+
+How two derived columns are computed, checked on one row. The CV is the StdDev divided by the Mean: for Naive at density 0.1, 1.66 divided by 81.44 is about 0.020, which is 2.0 per cent. The nanoseconds per word are the Mean divided by the number of words: 81.44 milliseconds divided by 1,048,576 words is about 77.7 nanoseconds. Both agree with the table; the arithmetic was redone in this narration's build script.
+
+Reading the popcount run. Five points from the deck.
+
+One. The lab target is met here. SWAR's Ratio is 0.08 to 0.10, far below the target of 0.25, with a RatioSD of at most 0.02.
+
+Two. Intrinsic is fastest, at a Ratio of 0.02 to 0.03, about 1.7 to 2.0 nanoseconds per word, and that includes the loop and the memory read.
+
+Three. Kernighan follows the density: Ratios of 0.24, 0.65 and 0.70. The expected iterations per word are 64 times the density, which is 6.4, 32 and 57.6, and its cost grows with them, as Proposition 11 predicts. It beats Naive everywhere, since Naive always runs 64 iterations, but it loses to SWAR everywhere.
+
+Four. Naive should not depend on the density, because it always runs 64 iterations. Yet its Means are 81, 63 and 92 milliseconds. The density 0.5 row has a CV of 15.7 per cent and a RatioSD of 0.25. That is noise in that process, not a property of the data. Treat it as an unreliable row.
+
+Five. Large effects, of 10 times and 40 times, are stable under this noise. Differences of a few per cent would not be.
+
+A deeper reading, with ratios computed from the deck's Means. At density 0.5, Naive over Swar is 62.98 divided by 6.33, about 9.9; Naive over Intrinsic is about 36; and Swar over Intrinsic is about 3.6. So even the best hand-written bit hack is more than three times slower than the one instruction on this machine, which is the deck's pitfall "writing a bit hack the base class library already exposes" with a number on it.
+
+Compare the measured order with the instruction counts from part seven: 384 instructions per word for Naive, 19 for SWAR, one for pop-count. The ranking is predicted exactly, but the ratios are not proportional to instruction counts. Naive executes about 20 times the instructions of SWAR and took about 10 times as long, at density 0.5; SWAR executes 19 times the instructions of pop-count and took about 3.6 times as long. Instruction count predicts the order; class 04 explains the rest, because a core runs several independent instructions per cycle, and a loop's speed depends on its longest dependency chain, not on its instruction total.
+
+A real run: one sum, five representations.
+
+The setup: the same machine and settings as the popcount run, BenchmarkDotNet 0.15.8, dot NET 10.0.1, the Intel Core i7-9750H, Windows 11. 2 to the 20 values between zero and 1,000, from a Random seeded with 42, one foreach accumulation per method. BenchmarkDotNet flagged the baseline as possibly multimodal and removed 8 outliers from IntChecked.
+
+Five rows, each with the Mean, StdDev, CV, nanoseconds per element, Ratio and RatioSD. All measured on the i7-9750H under dot NET 10.
+
+int unchecked, the baseline: Mean 906.9 microseconds, StdDev 184.9 microseconds, CV 20.4 per cent, 0.865 nanoseconds per element, Ratio 1.05, RatioSD 0.35.
+
+int checked: Mean 1,035.5 microseconds, StdDev 181.0, CV 17.5 per cent, 0.988 nanoseconds per element, Ratio 1.20, RatioSD 0.38.
+
+float: Mean 2,141.8 microseconds, StdDev 26.1, CV 1.2 per cent, 2.043 nanoseconds per element, Ratio 2.49, RatioSD 0.64.
+
+double: Mean 2,116.1 microseconds, StdDev 32.2, CV 1.5 per cent, 2.018 nanoseconds per element, Ratio 2.46, RatioSD 0.63.
+
+decimal: Mean 14,990.5 microseconds, StdDev 2,467.0, CV 16.5 per cent, 14.296 nanoseconds per element, Ratio 17.41, RatioSD 5.35.
+
+The frame's own note: the baseline's Ratio is 1.05, not 1.00. Ratio is the mean of per-iteration ratios, and a noisy baseline shows it. If every iteration of the baseline were identical, each per-iteration ratio would be exactly one; with a CV of 20 per cent, dividing by a noisy denominator averages to more than one.
+
+Reading the numeric-type run. Four points from the deck.
+
+One. decimal costs about 17 times the int sum, with a wide RatioSD of 5.35. The order of magnitude is the result, and it matches the software DecAddSub call seen in the listing.
+
+Two. float is about the same as double, 2.49 against 2.46, both with a CV below 2 per cent. Each loop is one serial chain of floating-point adds, because Proposition 10 forbids reordering, so the latency of the floating-point add sets the pace. Halving the bytes did not help a latency-bound loop.
+
+Three. checked against unchecked: 1.20 against 1.05, with RatioSDs near 0.4 and CVs near 20 per cent. This is not established on this run. The instruction count says "small cost"; the measurement cannot resolve it.
+
+Four. What would settle the last point: a quieter machine, with a CV below 3 per cent, more launches, and hardware counters, instructions retired per element.
+
+The key idea of the frame: write down what the listing predicts, then check whether the measurement is precise enough to confirm or refute it.
+
+A deeper reading, computed from the deck's Means. decimal over double is 14,990.5 divided by 2,116.1, about 7.1: the software decimal add costs about seven floating-point add chains. float over double is about 1.01, which is within the noise: the two are the same speed, as a latency-bound chain predicts if the scalar float add and the scalar double add have the same latency; class 04 reads that latency for the reference core from Agner Fog's instruction tables. If the loop were bandwidth-bound, float would win by reading half the bytes; it did not, which is itself evidence that the chain, not memory, is the bottleneck.
+
+Why the checked result is "not established", in the course's terms. A difference of 1.20 against 1.05 is 0.15. The spreads are about 0.4 on each. Two measurements whose spreads are more than twice their difference cannot be told apart, so the honest statement is that the run is consistent with no cost, with a small cost, and with a moderate cost. That is a result too: it tells you what a better experiment needs.
+
+Threats to validity for these results. Five, from the deck.
+
+One. One laptop, with the High performance plan set by BenchmarkDotNet and the clock not pinned. Absolute times are not portable; the ratios are the result.
+
+Two. Short default runs on a laptop can drift with temperature. Re-run and compare the ratios, not the Means.
+
+Three. The popcount kernels sit inside a loop over an array. For the Intrinsic variant the loop and the memory reads may dominate, so its ratio is a lower bound on the instruction's advantage.
+
+Four. The benchmark helpers are small static methods that the JIT may inline. The measured code is then the loop, not the stand-alone listings shown earlier. The DisassemblyDiagnoser shows what was measured; it was not run here.
+
+Five. Random densities are a model. Real bitsets, such as sparse flags or dense masks, may favour a different variant.
+
+Checklist for part nine. You should be able to name the six things to control when benchmarking bit-level code: density, a correctness gate, enough work, confirming the instruction, recording CPU features, and counters. You should be able to recite the popcount run's main ratios at density 0.5, measured on the i7-9750H under dot NET 10: Kernighan 0.65, Swar 0.10, Intrinsic 0.03, and explain why the Naive row at that density is unreliable. You should be able to recite the numeric-type run: checked 1.20 against a noisy baseline of 1.05, float 2.49, double 2.46, decimal 17.41, and say which of those results are established and which are not. And you should be able to name the five threats to validity, above all that the ratios are the result and the absolute times are not portable.
+
+Think-aloud checks for part nine.
+
+Question one. Kernighan's Ratio rose from 0.24 at density 0.1 to 0.65 at density 0.5, but the expected iterations rose five times, from 6.4 to 32. Why did the cost not rise five times?
+
+Pause here and answer before you go on.
+
+Because each iteration is not the whole cost. There is a fixed part per word, the loop over the array, the load, the call or inlined setup, and at low density the loop exit is easier to predict, while at density 0.5 the number of iterations varies from word to word and the exit branch mispredicts more often. The cost is a fixed part plus a part per iteration plus misprediction penalties, so it grows with density but not in proportion. The hardware counters the deck names, branch mispredictions, would separate those parts; they were not run.
+
+Question two. Why does the deck call the Intrinsic ratio a lower bound on the instruction's advantage?
+
+Pause here and answer before you go on.
+
+Because the measured time for Intrinsic includes the loop, the memory read of each word and the summing of the counts, work that every variant shares. The pop-count instruction itself is a small part of that. If you could subtract the shared work, the instruction's advantage over SWAR's 19 instructions would be larger than the 3.6 times the Means show. So the measured ratio understates the instruction's own advantage.
+
+Question three. float and double sums ran at the same speed. Under what condition would float be clearly faster?
+
+Pause here and answer before you go on.
+
+When the loop is limited by memory bandwidth rather than by the add latency: for example a sum over an array much larger than the caches, or a loop that has already been split into several accumulators or vector lanes so that the add latency no longer limits it. Then reading half the bytes, or fitting twice as many floats in a vector register, would show. Class 04 removes the latency limit, class 06 shows when memory takes over, and class 10 doubles the lanes.
+
+Part ten. Pitfalls and misconceptions.
+
+This part covers four frames: pitfalls with integers, pitfalls with floating point, pitfalls in performance code, and a table of misconceptions.
+
+Pitfalls with integers. Five.
+
+Assuming int overflow throws. By default it wraps silently.
+
+1 shifted left by 32 equals 1 in C sharp. Shift counts are masked, not saturated.
+
+Math dot Abs of int dot MinValue throws, and so does int dot MinValue divided by minus one. The branch-free absolute value returns int dot MinValue.
+
+Shift right on a negative int rounds toward minus infinity, not the way division does. Minus 7 shifted right by 3 is minus 1; minus 7 divided by 8 is zero.
+
+Mixing int and uint in comparisons. Both are promoted to long: correct, but not the one-compare trick.
+
+Pitfalls with floating point. Five.
+
+Comparing floats with equals-equals after arithmetic; and forgetting that NaN is not equal to NaN.
+
+Summing in a different order and expecting identical bits. Proposition 10.
+
+Accumulating long sums in float. Worked example 8.
+
+Assuming every int fits a float. Only up to 2 to the 24.
+
+Porting C reasoning about out-of-range conversions. dot NET saturates.
+
+Pitfalls in performance code. Six.
+
+Using decimal in a numeric hot loop for precision when the data are physical measurements.
+
+Using Half as a faster arithmetic type. On this JIT it is 80 instructions per add.
+
+Writing a bit hack the base class library already exposes. BitOperations is one instruction.
+
+Copying bit hacks without their preconditions: overflow in a hand-written Min, and x equal to zero in a hand-written Log2.
+
+Calling BitConverter dot GetBytes in a loop, which allocates. Use BinaryPrimitives on a Span of bytes.
+
+Using checked on a hot loop where overflow is impossible. It blocks optimisations for nothing.
+
+Misconceptions. The frame is a table of five beliefs, each with what is true.
+
+The belief: signed and unsigned need different adders. What is true: one adder; only the flags read afterwards differ.
+
+The belief: x divided by 16 is a shift. What is true: for uint, yes. For int it is a shift plus a bias, five instructions.
+
+The belief: division by a constant runs the div instruction. What is true: the JIT multiplies by a magic reciprocal, with mulx or imul.
+
+The belief: floats are approximate, so order does not matter. What is true: the order decides which roundings happen, and the JIT keeps it.
+
+The belief: branch-free code is always faster. What is true: only when the branch mispredicts; and the JIT already uses cmov.
+
+Checklist for part ten. You should be able to name the integer pitfalls, from silent wrap-around to the int and uint promotion; the floating-point pitfalls, from equality tests to saturation; the performance-code pitfalls, from decimal in a hot loop to needless checked; and correct each of the five misconceptions in one sentence.
+
+Think-aloud checks for part ten.
+
+Question one. A loop runs i from zero while i is at most count minus one, where count is a uint. What happens when count is zero, and how do you fix it?
+
+Pause here and answer before you go on.
+
+count minus one is computed in unsigned arithmetic and wraps to 4,294,967,295, so the condition holds for every i and the loop runs far past the data. That is CS APP's problem 2.25. In C sharp the condition is just as wrong; the difference is that an array access in the loop body throws an IndexOutOfRangeException at once, because of the bounds check of part five, instead of silently reading past the data. The fix is to write the condition as i less than count, which is correct for zero, or to keep counts as ints, as dot NET's array Length does.
+
+Question two. Why is "decimal in a numeric hot loop for precision" a pitfall when the data are physical measurements?
+
+Pause here and answer before you go on.
+
+Because a measurement already carries an error far larger than a double's relative spacing of about ten to the minus 16. decimal's exactness only helps for quantities that are exact decimal fractions, like money. For measured data it buys nothing, and it costs a software call per operation, about 17 times the int sum on the reference machine in part nine's run.
+
+Part eleven. In-class exercises.
+
+This part covers eight frames: four exercises, each followed by its answer. Each question is read, then there is a pause cue, then the answer from the deck.
+
+Exercise 1. Three questions.
+
+Question one. Which 8-bit pattern means minus 1 as an sbyte, and what does it mean as a byte?
+
+Question two. What are hex F 0 cast to sbyte, and hex 8 0 cast to sbyte?
+
+Question three. What is minus 128 times minus 1, cast to sbyte, in an unchecked context, and why?
+
+Pause here and answer before you go on.
+
+The answers. One: the pattern of eight ones. It is minus 1 as an sbyte and 255 as a byte, because 255 minus 256 is minus 1. That is Proposition 2.
+
+Two: hex F 0 is 240, which becomes 240 minus 256, that is minus 16. Hex 8 0 is 128, which becomes minus 128, which is T Min of width 8.
+
+Three: the product is computed in int, and is 128. The cast keeps the low byte, hex 8 0, which is minus 128. T Min has no positive counterpart.
+
+Exercise 2. Three questions.
+
+Question one. Compute, in C sharp, minus 20 divided by 4, minus 20 shifted right by 2, minus 21 divided by 4, and minus 21 shifted right by 2.
+
+Question two. Write the bias formula that makes the shift agree with division for k equal to 2, and check it on minus 21.
+
+Question three. Why does the JIT emit fewer instructions for uint x divided by 4?
+
+Pause here and answer before you go on.
+
+The answers. One: minus 20 divided by 4 is minus 5, and minus 20 shifted right by 2 is also minus 5, because the division is exact. Minus 21 divided by 4 is minus 5, rounding toward zero; but minus 21 shifted right by 2 is minus 6, rounding toward minus infinity.
+
+Two: for negative x, compute x plus 2 to the 2 minus one, then shift right by 2. On minus 21: minus 21 plus 3 is minus 18, and minus 18 shifted right by 2 is minus 5. It checks.
+
+Three: unsigned values are never negative, so the floor of x divided by 4 is already the answer. One shr.
+
+Exercise 3.
+
+Trace the SWAR popcount on the byte hex F F. Question one: what is in each 2-bit field after step 1? Question two: after step 2? Question three: what does step 3 return? Then: how many iterations does Kernighan's loop run on hex F F?
+
+Pause here and answer before you go on.
+
+The answers. One: eight ones, minus zero, one, zero, one, zero, one, zero, one, gives one, zero, one, zero, one, zero, one, zero: four fields, each of value 2.
+
+Two: zero, zero, one, zero, zero, zero, one, zero, plus zero, zero, one, zero, zero, zero, one, zero, gives zero, one, zero, zero, zero, one, zero, zero: two fields, each of value 4.
+
+Three: zero, one, zero, zero, zero, one, zero, zero, plus zero, zero, zero, zero, zero, one, zero, zero, then ANDed with hex 0 F, gives 8.
+
+Kernighan runs 8 iterations, one per set bit. The values were checked by deck numbers dot py.
+
+Exercise 4. Three questions.
+
+Question one. Why can't the JIT turn a loop that adds each element a of i into sum, over a double array, into four independent accumulators?
+
+Question two. What is the largest integer N such that all integers from zero to N are exactly representable as a double?
+
+Question three. A ledger sums 2 million amounts in cents. double or decimal? Justify in one line each way.
+
+Pause here and answer before you go on.
+
+The answers. One: four accumulators change the order of the additions, and floating-point addition is not associative, Proposition 10. The result could differ, so the JIT may not do it.
+
+Two: 2 to the 53. That is Proposition 9 with n equal to 52.
+
+Three: decimal, if the amounts are decimal fractions that must match to the cent, because decimal is exact in base 10. A long holding cents is exact too, and much faster. double only if small relative errors are acceptable and documented.
+
+Checklist for part eleven. You should be able to answer all four exercises without the deck: the sbyte readings of eight ones, hex F 0 and hex 8 0; the shift-against-division table for minus 20 and minus 21; the SWAR trace of hex F F to 8; and the three numeric-type questions, ending with 2 to the 53 and the case for long cents.
+
+Think-aloud checks for part eleven: two variations on the exercises.
+
+Question one, a variation on exercise 2. Compute minus 21 divided by 8 and minus 21 shifted right by 3, then apply the bias.
+
+Pause here and answer before you go on.
+
+Minus 21 over 8 is minus 2.625. Division rounds toward zero: minus 2. The arithmetic shift computes the floor: minus 3. The bias for k equal to 3 is 7: minus 21 plus 7 is minus 14, and minus 14 shifted right by 3 is the floor of minus 1.75, which is minus 2. The bias makes the shift agree with division.
+
+Question two, a variation on exercise 3. How many iterations does Kernighan's loop run on the byte hex 0 F, and what does SWAR return?
+
+Pause here and answer before you go on.
+
+Hex 0 F has four set bits, so Kernighan runs 4 iterations, one per set bit. SWAR's step 1 leaves the 2-bit fields 0, 0, 2 and 2, step 2 the nibbles 0 and 4, and step 3 returns 4.
+
+Part twelve. Wrap-up.
+
+This part covers five frames: the lab brief, the readings, the self-check questions, the summary, and the next class.
+
+The lab brief.
+
+The lab is in the folder Labs, lab-02-data-representation, with its code in Labs, Bench, Lab02.
+
+Implement four popcounts: the naive loop, the Kernighan loop, the SWAR bit hack, and BitOperations dot PopCount. Run them over a ulong array of 1,048,576 elements, filled from a Random with seed 42, with a Density parameter taking the values 0.1, 0.5 and 0.9. Use BenchmarkDotNet with the MemoryDiagnoser attribute, and the DisassemblyDiagnoser attribute with a maximum depth of 1.
+
+The target: SWAR at least 4 times faster than the naive loop, that is, a Ratio of at most 0.25, at density 0.5; and the Intrinsic variant fastest, with the pop-count instruction quoted from the disassembly.
+
+A side experiment: sum one million values as int, unchecked and checked, as float, as double, and as decimal.
+
+In the report, derive each SWAR mask, and explain why minus x equals NOT x plus one, and why int dot MinValue has no positive counterpart.
+
+Record the CPU model and its POPCNT and BMI support. Measure on your machine; do not copy this deck's numbers.
+
+The rules file gives one routine for the lab the deck does not spell out: all four popcounts must return the same value, and you assert that in the GlobalSetup method.
+
+The readings. Six.
+
+CS APP, third edition, chapter 2, Representing and Manipulating Information, sections 2.1 to 2.4. This is the core reading.
+
+Stallings, Computer Organization and Architecture, eighth edition, chapter 9, Computer Arithmetic. The architecture view.
+
+Richter, CLR via C sharp, fourth edition, chapter 5, Primitive, Reference, and Value Types, for checked and unchecked; and chapter 15, Enumerated Types and Bit Flags. The dot NET view.
+
+Hejlsberg and others, The C sharp Programming Language, fourth edition, chapter 4, Types. The language view.
+
+The MIT 6.172 lecture 3 slides, Bit Hacks, on OpenCourseWare. The model course.
+
+And the dot NET API documentation for System dot Numerics dot BitOperations.
+
+The self-check questions. Eight. They are asked, with pause cues and answers, in the self-test near the end of this narration.
+
+The summary. Six lines.
+
+The type picks the instruction. Bits alone mean nothing. Casts between types of the same width are free.
+
+Two's complement: one adder for signed and unsigned, arithmetic modulo 2 to the w, an asymmetric range. C sharp wraps unless the code is checked.
+
+Division: a shift for uint, a shift plus a bias for int, a magic multiply for constants, and idiv for variables.
+
+The unsigned one-compare trick is the JIT's own bounds check.
+
+IEEE 754: the spacing grows with magnitude, every operation rounds once, and addition is not associative. So the JIT keeps your order.
+
+BitOperations maps to single instructions. SWAR computes in parallel inside a register. decimal and Half arithmetic are software.
+
+The next class. Class 03, Machine code and the JIT.
+
+It covers the x64 registers, the calling convention and the addressing modes behind today's listings. It covers what the JIT does with bounds checks, inlining, devirtualisation and Dynamic PGO. And it covers the tools: the DOTNET JitDisasm environment variable, the DisassemblyDiagnoser attribute, and jobs that switch PGO on and off.
+
+To prepare: CS APP, third edition, sections 3.1 to 3.8; and Watson, second edition, chapter 3, JIT Compilation.
+
+Checklist for part twelve. You should be able to state the lab's target, SWAR at least 4 times the naive loop, a Ratio at most 0.25 at density 0.5, with pop-count quoted from the disassembly; name the six readings; recite the six summary lines; and name what class 03 covers.
+
+Think-aloud checks for part twelve.
+
+Question one. The lab's target is a SWAR Ratio of at most 0.25 at density 0.5. If your machine gives 0.30 with a RatioSD of 0.02, what do you report?
+
+Pause here and answer before you go on.
+
+That the target is not met on your machine, with the CPU model, the runtime and the POPCNT and BMI support, and the ratio with its spread. Then look for the reason before changing anything: confirm from the disassembly that the SWAR helper compiled to the branch-free sequence and that the naive baseline is what you think it is, check the CV of each row, and re-run. A ratio is a result only on a named machine; the deck's 0.10 is not a target your machine must hit, but a reference.
+
+Question two. Name the one figure from part nine's runs that a lab report should not quote as established.
+
+Pause here and answer before you go on.
+
+The cost of checked arithmetic: 1.20 against 1.05, with RatioSDs near 0.4, measured on the i7-9750H under dot NET 10. The spreads are larger than the difference, so the run cannot tell whether checked cost anything.

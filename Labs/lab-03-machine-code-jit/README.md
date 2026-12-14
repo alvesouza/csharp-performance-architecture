@@ -50,5 +50,5 @@ calling-convention note.
 ## Readings
 
 CS:APP 3e 3.1-3.8; Watson 2e ch 3; Kusswurm 2e ch 1-3; Fog optimizing_assembly §4,
-optimizing_cpp §8; Richter 4e ch 1; BOTR `clr-abi.md`; Toub, *Performance Improvements in
+optimizing_cpp §9, calling_conventions §6-7; Richter 4e ch 1; BOTR `clr-abi.md`; Toub, *Performance Improvements in
 .NET 10* (JIT section).

@@ -1,0 +1,561 @@
+Class 03, Machine Code, Calling Conventions and the JIT. Part 3 of 6: the JIT, inlining, and dispatch and devirtualisation.
+
+Part six. The JIT.
+
+This part covers five frames: inside RyuJIT, the phases; tiered compilation as a state machine; the observed tier history, which is question 7 of list L03; what Tier0 code looks like; and the knobs, the environment variables.
+
+Inside RyuJIT: the phases.
+
+The frame draws the compiler as a row of seven boxes, each feeding the next. One, import: IL is turned into the compiler's intermediate representation. Two, inline. Three, morph, which simplifies. Four, SSA, static single assignment form, plus value numbering. Five, common-subexpression elimination, range checks, and loop optimisations. Six, register allocation, by the linear-scan register allocator, LSRA. Seven, emit the machine code, plus the GC info.
+
+The phase list comes from the rules file, under the heading execution pipeline in dot NET, which follows Watson chapter 3 and the RyuJIT overview in the runtime documentation.
+
+Four points.
+
+First. Inlining comes early. Everything after it sees the caller and the callee as one body. That is why inlining enables the rest.
+
+Second. Value numbering is how the JIT proves that two expressions are equal, for example the loop bound and a dot Length. It is the basis of bounds-check removal.
+
+Third. The register allocator decides spills. With too many live values you will see loads and stores to stack slots relative to rsp inside loops.
+
+Fourth. Tier0 skips most of these phases; Tier1 runs them all.
+
+An extra example on the phases: what value numbering proves, step by step.
+
+An illustration, not from the book, using SumLen. Value numbering gives every computed value a number, such that two expressions with the same number are guaranteed to be equal. In SumLen, the loop condition reads a dot Length, and the access a of i, before any optimisation, contains its own check that reads a dot Length again. Value numbering sees that both reads load the same field of the same array reference, which is never reassigned in the method, so both get the same number. Now the range-check phase looks at the access: it needs i at least zero and i less than the Length. The loop starts i at zero and only increments it, so i is at least zero. The loop condition guarantees i is less than the value with that number. The check's condition has the same number. So the check can never fire, and it is removed.
+
+The same proof fails in SumN, where the loop bound is n, a different value number from the Length. That is why part nine finds the check, or rather finds the JIT cloning the loop to dodge it.
+
+A second illustration: common-subexpression elimination. If a method computes a of i plus a of i, value numbering sees two loads of the same element with the same number, and the second can reuse the first, provided no store in between could have changed the element. That proviso is aliasing again, the same issue as practice problem 3.5 in part nine.
+
+Why the order of the phases matters. Inlining runs before value numbering. So after Get is inlined into UseGet, in part seven, the caller's knowledge, constant indices 3 and 5, and the callee's checks are in one body when value numbering runs, and the duplicate checks can be matched and removed. If inlining ran after the optimisations, the inlined body would arrive too late to be optimised with its caller.
+
+A common confusion is to think the register allocator "chooses" the slow stack traffic of Tier0. At Tier0 most of these phases do not run at all, including the full register allocation; the locals live on the stack by design, to compile quickly. Spills in a Tier1 listing are a different signal: real register pressure.
+
+Tiered compilation as a state machine.
+
+The frame draws five states. Tier0, quick JIT. Instrumented Tier0, which counts types and blocks. Tier1, optimised plus PGO. Tier1-OSR, the mid-loop entry. And a starting state labelled "method has a loop".
+
+The transitions. From Tier0, after a call count, the method moves to instrumented Tier0. From instrumented Tier0, after more calls, a background rejit produces Tier1. A method that has a loop goes straight into instrumented Tier0. From instrumented Tier0, when the patchpoint counter expires, the running call moves to Tier1-OSR. And from Tier1-OSR, a dashed arrow leads to Tier1: the next call uses Tier1.
+
+Three points.
+
+First. Methods without loops start at plain Tier0. Methods with loops start instrumented. That was observed, as the next frame shows.
+
+Second. On-stack replacement lets a call that is already running leave slow code. Later calls get the normal Tier1 version.
+
+Third. The exact thresholds and policy are runtime internals and change between versions. Observe them with DOTNET JitDisasmSummary set to 1.
+
+The rules file describes the tiers more briefly: Tier0 is a quick JIT; after a call-count threshold the method is queued for a Tier1 rejit with full optimisation and its call sites are patched; and Dynamic PGO adds an instrumented tier. The deck adds the observed detail that methods with loops start directly in the instrumented tier.
+
+Discussion of tiered compilation: what each design choice buys.
+
+Why start methods with loops in the instrumented tier rather than plain Tier0. A method with a loop may run a long time in a single call. If it started in plain Tier0, it would collect no profile, and its optimised version would have to be compiled without one. Starting it instrumented means the profile is being collected from the first iteration, and on-stack replacement can move the long call into optimised code before it finishes.
+
+Why on-stack replacement is needed at all. Tier-up replaces a method for future calls: the next call jumps to the new code. A call that is already running is stuck in the old code until it returns. For a method like Main, or a long-running loop called once, that could be the whole program. On-stack replacement fixes that one case: it builds an optimised version that can be entered in the middle of the loop, takes over the running frame's values, and continues from there.
+
+What breaks without each knob's default. With DOTNET TieredCompilation set to 0, every method is compiled once, fully optimised, at its first call: start-up is slower, because even code run once is optimised, and there is no profile, so no guarded devirtualisation. With DOTNET TieredPGO set to 0, methods still tier up, but without the instrumented stage, so Tier1 knows nothing about types and branches. With DOTNET TC QuickJitForLoops set to 0, methods with loops skip Tier0 and start optimised, which removes the on-stack replacement step but also the profile for those methods.
+
+A sizes illustration, computed from the deck's observed history. SumLen's instrumented Tier0 code is 161 bytes and its final Tier1 code 24, a factor of about 6.7. F goes from 42 bytes to 16, a factor of about 2.6. SumAreas goes from 262 to 124, about 2.1, smaller because the final code includes the inlined Circle body and its fallback. Code size is not speed, as part three showed, but the factor 6.7 for SumLen is roughly the factor of extra instructions per iteration you would time if you measured Tier0.
+
+Observed tier history. This is question 7 of list L03.
+
+The output comes from DOTNET JitDisasmSummary set to 1, on dot NET 10.0.1, Windows x64, on the Intel Core i7-9750H. It is an excerpt; other lines and repeated stages are omitted. Each line names a method, its tier, its IL size and its code size. In order of compilation, numbered by their position in the full log:
+
+Line 39. F, the five-long method. Tier0, IL size 11, code size 42 bytes.
+
+Line 43. SumLen. Instrumented Tier0, IL size 24, code size 161.
+
+Line 55. SumAreas. Instrumented Tier0, IL size 41, code size 262.
+
+Line 92. SumLen. Tier1-OSR at IL offset hex 10, with Synthesized PGO, IL size 24, code size 65.
+
+Line 97. SumAreas. Tier1-OSR at IL offset hex 21, with Synthesized PGO, IL size 41, code size 177.
+
+Line 140. F. Instrumented Tier0, IL size 11, code size 42.
+
+Line 211. F. Tier1, IL size 11, code size 16.
+
+Line 215. SumLen. Tier1 with Dynamic PGO, IL size 24, code size 24.
+
+Line 226. SumAreas. Tier1 with Dynamic PGO, IL size 41, code size 124.
+
+Three readings.
+
+F has no loop. It goes Tier0, then instrumented, then Tier1, shrinking from 42 bytes to 16.
+
+SumLen has a loop. It is instrumented from the start, gets on-stack replacement at IL offset hex 10, which is the loop head, and its final Tier1 is 24 bytes.
+
+SumAreas: the final Tier1 is larger, 124 bytes, than the OSR version. Profile-guided optimisation inlined Circle's Area behind a type test.
+
+An extra example: a second observed tier history, from list L03.
+
+List L03, question 7, shows a different run of the same kind of program, and it is worth comparing with the deck's. In the list's run, the program called each method 600 times in six rounds, with a 250-millisecond pause between rounds, on dot NET 10 on Windows x64. The summary printed, in order: F at Tier0, 42 bytes; SumLen at instrumented Tier0, 161 bytes; SumLen at Tier1-OSR at IL offset hex 10 with synthesized PGO, 65 bytes; then F at instrumented Tier0, 42 bytes; SumLen at instrumented Tier0 again, 161 bytes; SumLen at Tier1-OSR again, 65 bytes; and finally F at Tier1, 16 bytes, and SumLen at Tier1 with Dynamic PGO, 24 bytes.
+
+The list's solution explains the repetition. The instrumented and on-stack-replacement pair appears twice for SumLen because, at the call-count promotion, the runtime compiled a fresh instrumented version, and its OSR variant, before the final Tier1. The exact policy is internal to the runtime and changes between versions; the summary shows what your version did.
+
+The deck's run, by contrast, used the course's dump program with 8 rounds and 200-millisecond sleeps, and its excerpt omits repeated stages. The two runs are consistent: the same sizes, 42 and 16 bytes for F, 161, 65 and 24 bytes for SumLen, and the same order of stages. What differs is the line numbers and the number of repetitions. That is the lesson of the frame: treat the sequence of tiers as an observation of one run, not a fixed law.
+
+The list's question 7 ends with a timing trap. A colleague times SumLen with a Stopwatch around its first 50 calls. Which code is measured? The list's answer: mostly Tier0 and instrumented code, with on-stack replacement switching in mid-run: neither the final code nor a stable mix. And DOTNET TieredPGO set to 0 would make the final tier skip the profile.
+
+What Tier0 code looks like.
+
+The listing is the instrumented Tier0 loop of SumLen, an excerpt. In order of operations, one iteration does this.
+
+Load a constant address into rcx, and call the helper CORINFO HELP COUNTPROFILE32. That records a block count for PGO.
+
+Load the array reference a from its stack slot, relative to the frame pointer rbp. Load i from its own stack slot. Compare i with the array length at offset 8 of the array. If i is above or equal, unsigned, jump to the failure block: the bounds check.
+
+Then, after some omitted lines, add s from its stack slot into eax, and store eax back to s's stack slot.
+
+Then the on-stack-replacement counter: load it from its stack slot; the omitted lines decrement it, store it, and test it; and when it runs out, call the helper CORINFO HELP PATCHPOINT.
+
+Five observations.
+
+Every local lives in the stack frame, at offsets from rbp, and is reloaded at every use.
+
+The bounds check is kept.
+
+COUNTPROFILE32 is a block counter for PGO.
+
+A patchpoint counter, initialised to hex 3E8, which is 1000 in this listing, is decremented each iteration. When it runs out, the patchpoint helper may transfer control to OSR code.
+
+The code is 161 bytes, versus 24 bytes at Tier1.
+
+The pitfall on this frame: profiling or timing this code and blaming the JIT.
+
+Discussion of Tier0 code: the patchpoint counter as arithmetic.
+
+An illustration with the deck's numbers. The patchpoint counter starts at hex 3E8, which is 1000, and is decremented once per iteration. So a call that runs the loop over a 10,000-element array reaches its first patchpoint after 1000 iterations, a tenth of the way through. If the patchpoint decides to transition, the remaining 9,000 iterations run in the optimised OSR code. A call over a 500-element array never reaches a patchpoint at all and finishes in Tier0. Short loops are left to the call-count route instead.
+
+Why every local is reloaded at each use. Tier0 assigns each local a home in the stack frame and, to compile quickly, does not track which values are already in registers. So reading s means a load from its slot, and writing s means a store back. That costs instructions, and it also creates a chain through memory: each iteration's store of s must be followed by the next iteration's load. Class 04 shows that such a store-and-reload chain is slower than a register chain.
+
+A common confusion is to treat the instrumented counters as negligible. Each COUNTPROFILE32 call is a real call to a helper, per block, per iteration. Instrumented code is deliberately slow for a short time so that the final code can be fast for a long time.
+
+The knobs: environment variables. The frame lists seven.
+
+DOTNET JitDisasm set to a method name prints the code of matching methods, at every tier. A pattern of K03 colon star selects every method of the class K03.
+
+DOTNET JitDisasmSummary set to 1 prints one line per method jitted, with its tier and size.
+
+DOTNET JitStdOutFile set to a path sends that output to a file.
+
+DOTNET TieredCompilation set to 0 turns tiers off: FullOpts at the first call. Use it for experiments only.
+
+DOTNET TieredPGO set to 0 keeps tiering but without Dynamic PGO.
+
+DOTNET TC QuickJitForLoops set to 0 makes methods with loops start optimised.
+
+DOTNET ReadyToRun set to 0 ignores precompiled framework code.
+
+All of these are in the rules file. JitDisasm works with the shipping runtime since dot NET 7.
+
+In PowerShell, you set the variable on the environment drive, for example JitDisasm to SumLen, then run dotnet run in Release configuration. Remove the variable afterwards.
+
+The five foundations of the third model, part one: tiered compilation.
+
+The formal problem: for each method of a running program, decide which compiled version runs at each moment, so that start-up is fast, steady-state code is well optimised, and the optimiser has run-time information when it needs it.
+
+The conditions. A method without loops runs Tier0 until its call count passes a threshold, then instrumented Tier0 until more calls, then Tier1 compiled in the background with the collected profile. A method with loops starts instrumented; a running call can move to Tier1-OSR at a patchpoint when its counter expires; later calls use Tier1. A call already running keeps its version, except through on-stack replacement.
+
+The assumptions, and what each buys. That most methods are called rarely buys the right to compile them cheaply. That hot methods stay hot buys the right to spend optimisation effort late, on profile data. That the profile collected early predicts the steady state buys guarded devirtualisation and block layout; when that assumption fails, for example when the type mix changes after start-up, the guard can be wrong and the fallback runs. That the policy is internal buys the runtime the freedom to change thresholds between versions, at the price that you must observe rather than memorise them.
+
+The formal statement: the code a benchmark measures in steady state is the Tier1 version, with Dynamic PGO unless it was disabled, and every other listing is a transient.
+
+How it is tested empirically. DOTNET JitDisasmSummary prints the sequence of versions with their tiers and sizes, as in the deck's history and list question 7; DOTNET JitDisasm prints each version's code; and a benchmark harness with warm-up, BenchmarkDotNet, ensures the measured iterations run the final tier.
+
+Checklist for part six. You should be able to name the seven phases of RyuJIT in order, and say why inlining comes early and what value numbering is for. You should be able to draw the tier state machine: Tier0, instrumented Tier0, Tier1 and Tier1-OSR, with the transitions. You should be able to read a JitDisasmSummary line and say what happened to F, SumLen and SumAreas, with their sizes: 42 to 16 bytes, 161 to 65 to 24 bytes, and 262 to 177 to 124 bytes. You should be able to recognise Tier0 code by its stack traffic, its profile counters and its patchpoint counter of 1000. And you should be able to name the seven environment variables and what each does.
+
+Think-aloud checks for part six.
+
+Question one. You dump a method and find three listings: Tier0, Tier1-OSR, and Tier1 with Dynamic PGO. Your benchmark runs for ten seconds. Which listing explains its numbers, and when could the OSR listing matter?
+
+Pause here and answer before you go on.
+
+The Tier1 with Dynamic PGO listing: after warm-up, every new call enters it. The OSR listing matters only for calls that were already running when tier-up happened, for example a single long call started at Tier0, such as a loop in Main. In a ten-second benchmark of many calls, it is a start-up transient.
+
+Question two. Why does inlining have to come before value numbering in the phase order, and not after?
+
+Pause here and answer before you go on.
+
+Because value numbering and the range-check phase can only reason about code that is in the body they are analysing. If the callee's body were inserted after they ran, its checks and constants would never be compared with the caller's facts. Running inlining first puts caller and callee in one body, so the later phases can fold the constants and remove the redundant checks, as UseGet in part seven shows.
+
+Part seven. Inlining.
+
+This part covers three frames: the definition and why it matters, and a worked example in two frames, question 10 of list L03, the throw helper.
+
+Inlining: definition and why it matters.
+
+Definition. Inlining replaces a call by a copy of the callee's body, with the arguments substituted.
+
+The claim, called the enabling transformation. After inlining, every later phase optimises caller and callee together. In particular, four things happen.
+
+One. Constant arguments propagate into the body, so indices become displacements.
+
+Two. Checks in the callee that the caller already implies disappear, through value numbering.
+
+Three. Values stay in registers across the former call boundary: no callee-saved pushes, no shadow space.
+
+Four. A loop that contained the call becomes a plain loop again, so the transformations of class 04 apply.
+
+The JIT's decision uses heuristics on IL size and estimated benefit. The attribute MethodImpl with the option AggressiveInlining raises the priority; NoInlining forbids it. Virtual and interface calls cannot be inlined until they are devirtualised.
+
+An extra worked example and the discussion of inlining.
+
+The worked example is the one from CS APP chapter 5 that part five used for the cost of a call: section 5.1, printed pages 536 to 537. func1 returns four calls of f added together; f returns a global counter and then increments it. The book's aside on page 537 inlines f by hand: the body becomes "t equals counter, increment; add counter to t, increment;" four times. Now the optimiser can see every read and write of the counter, and consolidates them: the result is 4 times counter plus 6, and the counter is increased by 4. Before inlining, four calls and four increments; after, one multiply-and-add and one update. Every one of the four items of the deck's claim is a version of this: the body becomes visible, so the optimiser can reason about it.
+
+The book also names two reasons to prevent inlining, on the same page: a debugger cannot set a breakpoint on a call that no longer exists, and a profiler will not attribute time to a function that was inlined away. The C sharp counterpart is the NoInlining attribute, which this deck uses on F, Ext and MakeBig for the first reason in a different form: to keep the call visible so that the listing shows the convention.
+
+Why the JIT does not inline everything. Each inlined copy adds the callee's size to the caller. A callee called from a hundred places, inlined everywhere, is a hundred copies in the instruction cache. And a bigger caller may itself become too big to be inlined into its own callers. So the JIT estimates benefit against size, and gives up on large bodies. AggressiveInlining raises the priority but does not guarantee it; some methods cannot be inlined at all, for example ones the runtime must keep as real frames.
+
+Why a virtual call cannot be inlined. Inlining copies one specific body. Through an interface or a virtual method, there is no specific body until the type is known. Devirtualisation, part eight, supplies the type, and then inlining can proceed.
+
+A what-if variation. What if Ext in CallInLoop were not marked NoInlining? It is tiny, so the JIT would very likely inline it, and the loop would lose its call, its three pushes and its shadow space. The deck uses NoInlining precisely so that you can see the convention; the lab asks you to do the reverse, mark Area NoInlining, and explain what changes.
+
+Worked example, list L03 question 10: the throw helper. The problem.
+
+The source is list L03, question 10, an original exercise.
+
+Three methods are defined. Get takes an int array a and an index i. If i, cast to unsigned, is greater than or equal to the length, cast to unsigned, it calls a helper ThrowIndex; otherwise it returns a of i. GetThrowInline does the same test, but instead of calling a helper it throws a new ArgumentOutOfRangeException directly in its body. ThrowIndex is marked DoesNotReturn, and its whole body throws a new ArgumentOutOfRangeException.
+
+Two callers. UseGet takes an array and returns Get of a at 3 plus Get of a at 5. UseGetThrow returns GetThrowInline of a at 3 plus GetThrowInline of a at 5.
+
+Three questions.
+
+Question a. In the Tier1 code of UseGet, is Get inlined? Does the JIT keep both its own bounds check and yours?
+
+Question b. What does the throw-helper version save compared with UseGetThrow?
+
+Question c. Why can inlining a small method speed up its caller far more than the saved call and return?
+
+The method: predict, then read the listing of the caller. The callee's own listing tells you nothing about inlining.
+
+Pause here and predict your answers before you go on.
+
+Steps and answer.
+
+The Tier1 listing of UseGet is 37 bytes. In order of operations.
+
+Subtract 40 from rsp, making a small frame.
+
+Load the array length from offset 8 into eax.
+
+Compare the length with 3, and if it is less than or equal to 3, jump to the throw block. That is your check, for i equal to 3.
+
+Load a of 3 into edx, from offset hex 1C of the array.
+
+Compare the length with 5, and if it is less than or equal to 5, jump to the throw block. That is your check, for i equal to 5.
+
+Move edx into eax, and add a of 5, from offset hex 24, into eax.
+
+Add 40 back to rsp, and return.
+
+The throw block, placed after the return, is a single call to ThrowIndex.
+
+Now the answers.
+
+Answer a. Get is inlined twice. Your unsigned test became "length less than or equal to 3" and "length less than or equal to 5". The JIT dropped its own bounds check, because yours dominates the access. And the constants folded: hex 10 plus 3 times 4 is hex 1C, and hex 10 plus 5 times 4 is hex 24.
+
+Answer b. UseGetThrow is also inlined on dot NET 10, but it is 152 bytes, because each copy carries the allocation, the constructor call and the throw. The helper keeps the hot path at 37 bytes.
+
+Answer c. Items one to three of the claim are all visible here: the constant indices became displacements, the JIT's own check disappeared, and the values stayed in registers with no callee-saved pushes.
+
+The interpretation: keep throw out of small hot methods. The cold path costs one shared call.
+
+A note on the rules file. Its pitfall list says that a throw inside a hot small method prevents inlining. The deck's observation on dot NET 10 is more precise: GetThrowInline was still inlined, but each inlined copy grew to carry the whole throw sequence, 152 bytes against 37. The narration follows the deck; the advice is the same either way: move the throw into a DoesNotReturn helper.
+
+Discussion of the throw-helper example, with the numbers checked.
+
+The displacements, recomputed. Element 3 of an int array is at 16 plus 3 times 4, which is 28, hex 1C. Element 5 is at 16 plus 5 times 4, 36, hex 24. Both appear in the listing as constant displacements: there is no index register at all, because the indices were constants that inlining exposed.
+
+Why the JIT's own check disappeared. Your test, i as unsigned at least the Length as unsigned, jumps to the throw for every bad i. With i equal to 3, a constant, the test becomes "the Length is at most 3". On the path where it does not jump, the Length is more than 3, so 3 is a valid index, and the JIT's check would always pass. Value numbering proves it and removes it. Your check dominates the access: every path to the access passes through it.
+
+Why the helper keeps code small. Allocating an exception object, loading its message, calling its constructor and calling the throw helper is a dozen or more instructions. Written inline in Get, that sequence is copied into every caller that inlines Get: twice in UseGetThrow, which reached 152 bytes, about 4.1 times the 37 bytes of UseGet. Moved into ThrowIndex, it exists once, and every failing check is a single call to it. DoesNotReturn tells the compiler the helper always throws, so code after the call is unreachable and needs no merge with the normal path.
+
+A what-if variation, a prediction rather than an observation: if the index were a variable instead of a constant, the inlined test could not fold into a comparison with a constant. It would remain an unsigned compare of the index with the Length and a jump to the shared throw call, the same shape as the JIT's own bounds check. The JIT would still drop its own check, since yours dominates. Check it with JitDisasm before relying on it.
+
+Where this is used later. The dot NET libraries use the same pattern widely, through a shared ThrowHelper class, which you saw in the SumSlice answer of list question 9: the slicing check jumps to a ThrowHelper method. Class 05 adds the branch-prediction view: the cold throw path is laid out away from the hot code, so the predictor and the instruction cache see only the fast path.
+
+Checklist for part seven. You should be able to define inlining and list the four things it enables. You should be able to name the two attributes that raise or forbid it, and say why a virtual call cannot be inlined. And you should be able to walk the 37-byte UseGet listing: two inlined checks, two folded displacements, hex 1C and hex 24, one shared throw call, and explain why the throw-in-body version is 152 bytes.
+
+Think-aloud checks for part seven.
+
+Question one. A method marked AggressiveInlining still shows up as a call in its caller's listing. Name two possible reasons.
+
+Pause here and answer before you go on.
+
+First, the attribute is a request, not a command: the JIT can still refuse, for example when the callee is too large or contains constructs it will not inline. Second, the call site may be virtual or through an interface, so there is no single body to inline until the call is devirtualised. A third possibility is that you are reading a Tier0 listing, which does not inline at all; check the header.
+
+Question two. In UseGet, the code subtracts 40 from rsp even though the hot path makes no call. Why?
+
+Pause here and answer before you go on.
+
+Because the cold path does make a call, to ThrowIndex, and the convention requires 32 bytes of shadow space and a 16-aligned stack pointer at every call: 8 for the return address plus 40 is 48, a multiple of 16. The frame is set up once at entry, so the hot path pays one subtraction and one addition, not a call.
+
+Part eight. Dispatch and devirtualisation.
+
+This part covers ten frames: virtual dispatch; interface dispatch through a dispatch cell; the definition of devirtualisation; static devirtualisation in a listing; guarded devirtualisation, the idea and the listing; guarded devirtualisation with a mixed profile; generics with one copy per value type; the generics trade-off; and what the JIT keeps improving in dot NET 10 and 11.
+
+All listings in this part were observed on the Intel Core i7-9750H under dot NET 10.0.1, Windows x64.
+
+Virtual dispatch: the mechanism.
+
+The frame draws a chain of four boxes. The object, whose reference is in rcx, starts with a MethodTable pointer, followed by its fields. The MethodTable pointer leads to the MethodTable, which holds type information and, at offset hex 40, a pointer to a vtable chunk. The vtable chunk holds, at offset hex 20, the slot for the method. The slot points at the code, here the method CircleB dot Area.
+
+The listing is the Tier1 loop body of SumBase, which sums Area over an array of ShapeBase, an abstract class, with PGO off. In order of operations.
+
+Load the element, an object reference, into rcx.
+
+Load one: the MethodTable pointer, from offset 0 of the object, into rax.
+
+Load two: the vtable chunk pointer, from offset hex 40 of the MethodTable, into rax.
+
+Load three and call: an indirect call through the slot at offset hex 20 of the chunk.
+
+So: three dependent loads, then an indirect branch the predictor must guess, which is class 05, and no inlining. The offsets are this type's; the shape is general: object, to MethodTable, to chunk, to slot.
+
+Discussion of virtual dispatch: why the three loads are dependent, and why that matters.
+
+Each of the three loads needs the result of the one before it as its address. The MethodTable pointer is inside the object, so it cannot be read before the object's address is known. The chunk pointer is inside the MethodTable, so it waits for the first load. The slot is inside the chunk, so it waits for the second. Only then is the target address known, and only then can the indirect call go. A processor can overlap independent loads, but it cannot overlap a chain like this; the chain's length in load latencies is the minimum time before the call's target is certain. Class 06 gives the load latencies of the reference machine, and class 05 explains how the predictor guesses the target early to hide that chain when the target is predictable.
+
+An illustration, not from the book, of why the table works. Suppose a base class ShapeBase declares a virtual Area, and two derived classes, CircleB and SquareB, override it. The runtime gives both derived MethodTables a slot for Area at the same position in their vtables. CircleB's slot holds the address of CircleB's Area; SquareB's slot holds SquareB's. The caller does not know which type it has, but it knows the position, so the same three loads find the right code for either. That is why the deck says the offsets are this type's but the shape is general: every class derived from ShapeBase puts Area at the same slot position.
+
+A common confusion is to think virtual calls are slow because of the loads. On a well-predicted site, the predictor guesses the target and the processor runs ahead; the loads then only confirm the guess. The cost that does not go away is the one the deck puts last: no inlining. Everything after the call in part five's cost list applies.
+
+Interface dispatch: through a dispatch cell.
+
+The listing is the Tier1 loop of SumAreas over IShape, PGO off, 72 bytes in total. In order of operations, one iteration does this.
+
+Load the element into rcx.
+
+Load a 64-bit constant, the address of a dispatch cell, into r11.
+
+Call indirectly through r11, to IShape's Area method.
+
+Add xmm0, the returned area, into xmm6, the running sum.
+
+Add 8 to rsi, the element pointer.
+
+Decrement ebx, the count, and if it is not zero, jump back.
+
+Three points.
+
+First. An interface method has no fixed slot across all the types that implement it. So the JIT calls through a per-call-site cell, whose address is in r11, and the runtime points that cell at a dispatch stub. The stub maps the pair, receiver type and interface method, to the code.
+
+Second. The cost: an indirect call per element, plus the stub's own type check, plus everything a call blocks.
+
+Third. Note xmm6. The running sum must survive the call, so it lives in a callee-saved register, which is saved in the prologue.
+
+Discussion of interface dispatch: why an interface method has no fixed slot.
+
+An illustration, not from the book. Interface I1 declares a method M1, interface I2 declares M2. Class A implements both, in that order; class B implements only I2. If interface methods had fixed slots, M2 would need the same position in A's table and in B's table. But in A the first interface slot is taken by M1, and in B there is no M1. With many interfaces and many classes implementing different subsets, no single numbering works for all. So the runtime resolves an interface call by the pair, receiver type and interface method, at the call site, through the dispatch cell and stub that the deck describes.
+
+Why the cell is per call site. Different call sites see different receiver types. A cell per site lets the runtime specialise each site's stub to the types that site actually sees, so a site that always sees Circle gets a stub that checks for Circle first. That is a run-time cousin of guarded devirtualisation, but it still costs a call, and it still blocks inlining.
+
+What xmm6 tells you. The running sum must survive the call, and on Windows the vector registers xmm0 to xmm5 are caller-saved, so the JIT keeps the sum in xmm6, a callee-saved register, and saves xmm6's old value in the prologue. The sealed loop in the next frames keeps the sum in xmm0 with no save at all, because there is no call to survive.
+
+Devirtualisation: when the target is known statically.
+
+Definition. A call is devirtualised when the JIT replaces the indirect dispatch by a direct call, which can then be inlined.
+
+The sufficient conditions, from the rules file under devirtualization, are three.
+
+One. The receiver's static type is sealed, or the method is a sealed override.
+
+Two. The exact type is known from a new expression in the same code, including code inlined into it.
+
+Three. The call is in code specialised for a value type: a generic over a struct, or a struct receiver.
+
+Not sufficient: the object happens to be sealed, but the call site only sees IShape. The JIT reasons about the static type at the call site, not about what is in the array.
+
+Discussion of the three sufficient conditions, each with a counterexample.
+
+Condition one, sealed. An illustration, not from the book: a method takes a parameter of static type SealedCircle and calls Area. No class can derive from SealedCircle, so whatever object arrives, its Area is SealedCircle's. Counterexample: the same object stored in an IShape variable. The call site now sees IShape, which many types implement, and sealing SealedCircle tells the JIT nothing about that site. This is the "not sufficient" case of the frame.
+
+The variant sealed override: a class derived from a base can seal one overriding method without sealing the class. A call through that derived static type then has one target for that method, even though other methods remain virtual.
+
+Condition two, the exact type from a new in the same code. If the code says "IShape s equals new Circle", then calls Area on s, the JIT knows s is exactly a Circle at that point, even though the variable's type is IShape. Counterexample: the new happens in another method that returns the object, and that method is not inlined. Then the caller sees only the return type. Inlining the factory restores the knowledge, which is why the frame says "in the same, inlined, code".
+
+Condition three, code specialised for a value type. In a generic method instantiated over a struct, T is one specific struct, and a struct cannot have derived types. So T's Area has exactly one target. Counterexample: the same generic instantiated over a class, which runs in the shared Canon body, where T is unknown.
+
+Why the JIT does not simply assume a class has no derived classes because none is loaded yet. Assemblies can be loaded later in the run, and a derived class could appear after the method was compiled. A guess of that kind would need a way to undo compiled code when a subclass appears, which this JIT does not rely on for ordinary calls; it uses guarded devirtualisation instead, which checks the type every time and is therefore always correct.
+
+Static devirtualisation in the listing: an array of SealedCircle.
+
+SealedCircle is a sealed class implementing IShape, with a double field R, and an Area method that returns Math dot PI times R times R. The method SumAreasSealed takes an array of SealedCircle, sums Area over it with a foreach loop, and returns the sum.
+
+The Tier1 listing is 61 bytes. In order of operations.
+
+Before the loop: load the constant pi from the method's read-only data into xmm1. Add 16 to rcx, so it points at the first element.
+
+The loop, eight instructions. Load the element reference, sh, into rdx. Load sh dot R, the double at offset 8 of the object, into xmm2. Multiply R by pi into xmm3. Multiply that by R again into xmm2. Add the product into xmm0, the sum. Add 8 to rcx. Decrement eax, the count. If it is not zero, jump back.
+
+Then return, with the sum in xmm0.
+
+No call, no frame, no saved registers: pi is hoisted into xmm1 once. The field R sits at offset 8, right after the MethodTable pointer.
+
+The order of operations, pi times R first, then times R again, is C sharp's left-to-right evaluation of Math dot PI times R times R. The JIT does not reorder floating-point math, which is class 04.
+
+An extra example on the sealed loop: the field offset and the order of operations.
+
+The field R is at offset 8 of each SealedCircle object: offset 0 holds the MethodTable pointer, so the first field follows it. With the header word at minus 8 from part five, each SealedCircle object occupies 24 bytes: 8 of header, 8 of MethodTable pointer, 8 for R. The array itself holds 8-byte references, which is why the loop advances rcx by 8, and each iteration makes two loads: the reference, then R through it.
+
+Why the order pi times R, then times R, matters. Floating-point multiplication is not associative in general: rounding after each step means that pi times R times R computed in a different grouping can differ in the last bit. C sharp fixes the order, left to right, and the JIT preserves it, which is why the listing multiplies R by pi first. Class 02 showed the rounding; class 04 shows the speed cost of this rule, because a compiler that may not reorder floating-point additions cannot split a sum into several accumulators on its own.
+
+A what-if variation: hoisting. pi is loaded into xmm1 once, before the loop, because it is a constant. If Area had read a static field that might change, the JIT would have to reload it every iteration, unless it is a static readonly field, which the rules file says Tier1 treats as a constant.
+
+Guarded devirtualisation, GDV: the idea.
+
+The mechanism. Instrumented Tier0 records which receiver types reach each virtual or interface call site. If one type dominates, Tier1 emits three things.
+
+One. A compare of the object's MethodTable pointer with that type's MethodTable.
+
+Two. On a match, the inlined body of that type's method.
+
+Three. Otherwise, the original indirect call, so correctness is never lost.
+
+It has been on by default since dot NET 8, as part of Dynamic PGO.
+
+The frame draws it as a flowchart. Load the element sh. Ask: is the MethodTable of sh equal to the MethodTable of Circle? If yes, run the inlined Circle Area. If no, run the call through r11, the cold path. Both paths meet at "add the result to s".
+
+The rules file describes the same thing in one line: if the object's type equals typeof Likely, run the inlined body, else make the virtual call.
+
+GDV in the listing: an IShape array of Circle, PGO on.
+
+The listing is SumAreas, Tier1 with Dynamic PGO, an excerpt. In order of operations.
+
+Before the loop: load the constant MethodTable address of Circle into rsi. An lea makes rdi point at the first element, offset hex 10.
+
+The loop. Load the element reference into rcx. The guard: compare the 8-byte value at the start of the object, its MethodTable pointer, with rsi. If not equal, jump to block 8, the fallback.
+
+The inlined body: load R, at offset 8 of the object, into xmm0. Multiply it by pi, read directly from read-only data, into xmm1. Multiply that by R again into xmm7.
+
+Then the join point: add xmm7 into xmm6, the sum. Add 8 to rdi. Decrement ebx. If not zero, jump back to the loop top.
+
+Then the epilogue, omitted in the excerpt.
+
+Then block 8, the cold fallback, placed after the epilogue: load a dispatch cell address into r11, and call through it to IShape's Area.
+
+Four observations.
+
+The guard is one load and a compare against a constant MethodTable address.
+
+The hot path is the same three floating-point instructions as the sealed version.
+
+The fallback block is placed after the epilogue. Block layout from the profile keeps the loop compact.
+
+The cost of keeping the fallback: xmm6 and xmm7 must survive a possible call, so they are callee-saved registers and must be saved in the prologue. That is why the code is 124 bytes, against 61 for the sealed version.
+
+An extra example on guarded devirtualisation: the guard as arithmetic on a profile.
+
+An illustration, not from the book, of a simple cost model, using the measured per-element times of part ten as its inputs, on the Intel Core i7-9750H under dot NET 10.0.1. Treat each element as costing either the fast path, if the guard hits, or the slow path, the interface call, if it misses. Take the fast-path cost as the all-Circle loop with profile-guided optimisation on, about 2.93 nanoseconds per element, and the slow-path cost as the all-Circle loop with it off, about 7.18 nanoseconds per element. Then the model predicts, for a profile with a share h of guard hits, h times 2.93 plus 1 minus h times 7.18. At h equal to 0.9, the 90 per cent Circle site of worked example five, about 3.35 nanoseconds per element: most of the gain survives. At h equal to one half, about 5.05.
+
+At h equal to one third, the mixed array of the deck, the model predicts about 5.76 nanoseconds per element. The measured value with profile-guided optimisation on is about 14.13, more than twice the prediction. So the simple model is wrong, and the way it is wrong is informative: something in the mixed case costs much more per element than either input. The inputs were measured on arrays of one type, where every indirect call goes to the same target and is easy to predict. In the mixed array, the targets are random, so the indirect call, and the guard's own branch, are mispredicted often. The deck states this as a hypothesis for class 05 and for hardware counters, and the model's failure is the reason to believe it is worth testing.
+
+Why the guard is safe. The compare reads the object's MethodTable pointer and compares it with Circle's exact MethodTable. If they are equal, the object is exactly a Circle, so Circle's Area is exactly the right code, whatever the profile said. If they differ, the original interface call runs. The profile only decides which type to test for and where to place the code; it never decides what result is computed. A stale profile can make the code slower, never wrong.
+
+GDV with a mixed profile.
+
+The array now holds three types, Circle, Square and Tri, in random order. The method is SumAreasMixed, Tier1, and the listing is a loop excerpt. In order of the blocks.
+
+Block 4, the Circle path: load R, multiply by pi, multiply by R again.
+
+Block 5, the join: add the result into xmm6, the sum. Add 8 to rdi. Decrement ebx. If it reached zero, jump to the exit.
+
+Block 6, the guard for the next element: load the element into rcx, compare its MethodTable pointer with rsi, Circle's. If equal, jump back to block 4.
+
+Block 7, which is now inside the loop: load a dispatch cell address into r11, call through it to IShape's Area, and jump to block 5.
+
+Two observations.
+
+The JIT still guessed Circle, which is about one third of the elements here, but it laid the fallback call inside the loop: the profile says it is not cold.
+
+Two thirds of the elements still pay the guard plus the indirect call. With many types in equal shares, which is called megamorphic, the guard buys little. That is list L03, question 8, parts e and f.
+
+Discussion of the mixed profile: block layout as a decision.
+
+In the all-Circle listing, the fallback block sits after the epilogue, outside the loop: when the profile says the fallback almost never runs, moving it away keeps the loop body short and the hot path free of taken jumps. In the mixed listing, the fallback is inside the loop: when two thirds of elements take it, placing it far away would add two jumps per element, out and back. The JIT reads the same kind of profile and makes the opposite placement decision. Neither placement changes correctness; both are about which path should be the straight line.
+
+Megamorphic, defined with numbers, an illustration. With 20 shape types in equal shares, each type is 5 per cent of the elements; with 12, as in part twelve's exercise 5, about 8.3 per cent. A guard for any one type hits that rarely, so it costs a compare on almost every element and saves a call on very few. The JIT may test for a few types instead of one, or not guard at all, but no guarding strategy turns a flat profile into a fast loop. Part twelve's exercise 5 answers with a code change instead.
+
+Generics: one copy per value type.
+
+SCircle is a struct implementing IShape, with a double field R and the same Area method. The method SumAreasStruct is generic over T, with the constraint that T is a struct implementing IShape. It loops over the array with a for loop and adds a of i dot Area into s. That call is a constrained call.
+
+The Tier1 listing of SumAreasStruct instantiated over SCircle, the loop. In order of operations.
+
+Load a of i dot R, the double at the address in rcx, into xmm2. Multiply by xmm1, which holds pi, into xmm3. Multiply by R again into xmm2. Add into xmm0, the sum. Add 8 to rcx. Decrement eax. If not zero, jump back.
+
+Three observations.
+
+The method name says SCircle, not Canon: this is a specialised copy.
+
+The struct is stored inline in the array: there is no object pointer to chase, no guard, and no boxing. Note that the load of R is directly from the array element, with no offset for a MethodTable pointer.
+
+Contrast the Canon listing from part five: there it was an interface call with PGO off, or a guard with PGO on.
+
+An extra example on generic specialisation: counting copies, and the memory picture.
+
+An illustration, not from the book. Suppose a program calls SumAreasStruct over three different structs, SCircle, SSquare and STri, and calls SumAreasShared over Circle, Square and Tri, three classes. The runtime compiles three specialised copies of SumAreasStruct, one per struct, and one shared Canon copy of SumAreasShared for all three classes: four bodies in total. The three struct copies each have a direct, inlinable call; the shared copy has an interface call, or a guard with profile-guided optimisation on.
+
+The memory picture explains the listing. An SCircle is 8 bytes, its one double, with no header and no MethodTable pointer, because a struct in an array is just its fields. So an SCircle array of n elements is the 16-byte header plus 8 n bytes of doubles, and the loop reads R directly from the array, at the element pointer, advancing by 8. There is no reference to follow and no type to check, because the element's type is fixed by the instantiation. Compare the SealedCircle array: 8-byte references in the array, each pointing to a separate 24-byte object.
+
+Why the struct instantiation needs no boxing. Calling an interface method on a struct normally means converting it to an object first, boxing, because interface calls need an object with a MethodTable. The constrained call in a struct-specialised generic avoids that: the compiler knows the exact struct type, so it calls the struct's own Area directly on the element in place.
+
+Where this is used later. Class 07 measures the data-layout side of this choice, an array of structs against an array of references. Class 10 uses generic maths over struct types to write vector code once for several element types. Class 14 counts the code-size cost of many specialisations in ahead-of-time compiled programs.
+
+Generics: the trade-off. Three points.
+
+Value-type instantiations get their own code. The call target is known, so it can be inlined. This is how a constraint of the form "T is a struct implementing some interface", and static abstract interface members, which is generic maths, reach hand-written speed.
+
+Reference-type instantiations share one Canon body. The code is smaller, but calls through T stay indirect unless PGO guards them, and some type-specific operations need a runtime lookup through the generic context.
+
+The cost of specialisation: one copy per value type means more machine code, which costs instruction cache and start-up time, class 14.
+
+The key idea of the frame: there are three devirtualisation routes. Sealed, or the exact type at the call site. Struct generics. And Dynamic PGO guards. Each one is visible in the listing, so check it.
+
+What the JIT keeps improving, dot NET 10 and dot NET 11.
+
+Stephen Toub's yearly posts, Performance Improvements in dot NET 10, and in dot NET 11, have long JIT sections: deabstraction, which covers devirtualisation and escape analysis with stack allocation; bounds-check removal; inlining; and loop optimisations.
+
+An example from this deck: the rule of thumb that a of i plus 1 keeps a bounds check is false on dot NET 10 when the loop runs while i is less than a dot Length minus 1. That is list L03, question 9, observed: no check.
+
+Treat every such claim as a hypothesis for your own code. Reproduce it with DisassemblyDiagnoser and a ratio benchmark, and state the runtime version.
+
+Prefer code the JIT can understand, meaning sealed types, concrete types on hot paths, small methods and simple loops, to tricks that the next release may make unnecessary.
+
+The rules file adds two concrete examples of deabstraction from Toub's posts: escape analysis that can stack-allocate objects that do not escape, and devirtualising interface calls on arrays and enumerators. It also notes that static readonly fields are constants to Tier1 code, because the class is initialised before Tier1 compiles, so branches on them fold away. Verify each in your own disassembly before relying on it.
+
+The five foundations of the third model, part two: the devirtualisation decision.
+
+The formal problem: for a call site whose target depends on the receiver's type, decide which code the JIT emits: a direct, inlinable call; a guarded inlined body with a fallback; or an indirect call through a vtable slot or a dispatch cell.
+
+The conditions. Direct when the exact target is provable at the call site: a sealed static type or sealed override, an exact type from a visible new, or a value-type instantiation. Guarded when the target is not provable but the profile shows one dominant receiver type, or a few. Indirect otherwise.
+
+The assumptions, and what each buys. That the JIT reasons only about static facts at the call site buys correctness without whole-program analysis, at the price that runtime contents, such as an array that happens to hold only sealed objects, do not count. That every object carries an exact MethodTable pointer buys a one-compare type test, which makes guards cheap and always correct. That the profile collected during the instrumented tier predicts the steady state buys the choice of which type to guard for. That value-type instantiations are compiled separately buys exact types inside generic code, at the price of code size.
+
+The formal statement, as the deck's key idea put it: the routes to devirtualisation are sealed or exact types at the call site, struct generics, and Dynamic PGO guards, and each one is visible in the listing.
+
+How it is tested empirically. Two ways, both used in this class. First, the listing: a direct call or no call at all, a compare of the MethodTable pointer with a constant followed by an inlined body, or an indirect call through r11 or through a slot. Second, the benchmark: a two-job comparison with profile-guided optimisation on and off isolates the guard's effect, as in part ten, where the monomorphic interface site reached a ratio of 0.41 and the sealed and struct sites stayed near 1, on the i7-9750H under dot NET 10.0.1.
+
+Checklist for part eight. You should be able to describe virtual dispatch as three dependent loads and an indirect call, and interface dispatch as a call through a per-call-site cell to a stub. You should be able to state the three sufficient conditions for devirtualisation, and the one that is not sufficient. You should be able to walk the 61-byte sealed loop and the 124-byte guarded loop, and say why the guarded one is bigger. You should be able to say where the JIT places the fallback call with a single dominant type, and where with a mixed profile. You should be able to explain why a struct instantiation gets its own direct, inlinable code and a class instantiation shares one Canon body. And you should be able to say how to treat a claim from a release blog post.
+
+Think-aloud checks for part eight.
+
+Question one. A method takes a parameter of static type Circle, not sealed, and calls its virtual Area once. The program has no class derived from Circle. Is the call direct?
+
+Pause here and answer before you go on.
+
+Not by static proof: Circle is not sealed, so a derived class could exist, or be loaded later, and the JIT reasons about the static type. With Dynamic PGO, if the profile shows only Circle at that site, the call becomes guarded: a MethodTable compare, the inlined body, and a fallback. Sealing Circle, or the method, would make it direct with no guard. That is worked example five, case c.
+
+Question two. Why does the guarded all-Circle loop need to save xmm6 and xmm7 in its prologue, while the sealed loop saves nothing?
+
+Pause here and answer before you go on.
+
+Because the guarded loop still contains a call, the fallback, even if it never runs. Values that must survive a possible call have to live in callee-saved registers, and on Windows those are xmm6 to xmm15, which the method must save and restore. The sealed loop contains no call at all, so it can keep its sum and temporaries in caller-saved registers with no save. That is part of the difference between 124 and 61 bytes.
+
+Question three. Why is a value-type generic instantiation a direct call even through an interface constraint, while a reference-type one is not?
+
+Pause here and answer before you go on.
+
+Because each value-type instantiation is compiled as its own copy, in which T is one known struct, and a struct cannot be derived from, so its Area has exactly one target. Reference-type instantiations share one Canon body, compiled once for every class T, in which T is unknown, so the call must stay an interface call or be guarded by the profile.

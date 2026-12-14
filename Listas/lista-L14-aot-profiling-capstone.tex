@@ -78,13 +78,13 @@
 
 {\footnotesize\noindent\textbf{Instructions.} Class 14 scope: linking and loading (CS:APP 3e ch.~7), Amdahl's law and
 choosing what to optimize (CS:APP 3e \S1.9.1, \S5.14), JIT tiers, ReadyToRun and Native AOT, sampling profilers and flame
-graphs (\texttt{rules/14\_aot-profiling-capstone.md}). Questions 1--7 are book exercises from CS:APP 3e, statements
-reproduced verbatim with everything they refer to; Questions 8--11 are original, because the .NET books of this class
-(Watson, Richter) have no exercises. \texttt{Listas/check/L14-check.py} reproduces every number in the key; the C\# programs
+graphs (\texttt{rules/14\_aot-profiling-capstone.md}). Questions 1--7 are book exercises from CS:APP 3e and Question 8 from
+Bakhvalov, \textit{Performance Analysis and Tuning on Modern CPUs}, 2nd ed., statements reproduced verbatim with everything
+they refer to; Questions 9--11 are original, because the .NET books of this class (Watson, Richter) have no exercises. \texttt{Listas/check/L14-check.py} reproduces every number in the key; the C\# programs
 of Question 11 are in \texttt{Listas/check/L14/}. Show your steps.\par}
 
 % =============================================================================
-\bloco{1}{Book exercises: Amdahl's law and linking}{Questions 1--7}
+\bloco{1}{Book exercises: Amdahl's law, linking and profiling}{Questions 1--8}
 
 % ---------------------------------------------------------------- Q1
 \questao{Amdahl's law on a road trip (basic).}
@@ -547,9 +547,57 @@ stays valid when a dependency is serviced.
 \end{sol}
 
 % =============================================================================
-\bloco{2}{Original exercises: profiling, deployment modes and Native AOT}{Questions 8--11}
-
 % ---------------------------------------------------------------- Q8
+\questao{Top-down categories, event-based sampling and skid (basic).}
+\fonte{Bakhvalov, \textit{Performance Analysis and Tuning on Modern CPUs}, 2nd ed.\ (2024), Ch.~6 ``CPU
+Features for Performance Analysis'', Questions and Exercises, Questions 1--3, printed p.~158 [PDF p.~158];
+no answer in the book (the facts are in \S5.4.1, \S6.1 and \S6.3).}
+
+\begin{enumerate}[label=\arabic*.]
+\item Name the four level-1 categories in the TMA performance methodology.
+\item What are the benefits of hardware event-based sampling?
+\item What is a performance event skid?
+\end{enumerate}
+\resolespaco
+\begin{sol}
+\begin{notacao}
+\item TMA: Top-down Microarchitecture Analysis; PMU/PMC: performance monitoring unit / counter; EBS:
+event-based sampling; IP: instruction pointer.
+\end{notacao}
+\passo{1, TMA level 1 (\S6.1, p.~130)}{Every issue slot of the pipeline is classified as
+\emph{Frontend Bound} (no $\mu$op was delivered: fetch/decode could not keep up, e.g.\ I-cache or iTLB
+misses), \emph{Backend Bound} (a $\mu$op could not be allocated because the back end was full: waiting on
+memory or on execution units), \emph{Bad Speculation} (the $\mu$op was issued but never retired: it came
+from a mispredicted path) and \emph{Retiring} (useful work). The four shares sum to 100\%, so the largest
+non-Retiring bucket tells you where to drill down next. In unit 14 terms: a .NET service whose hot code has
+grown past the I-cache/$\mu$op cache shows up as Frontend Bound even though each method looks fast alone.}
+\passo{2, benefits of EBS (\S5.4.1, p.~111; \S6.3)}{EBS programs a PMU counter to overflow every $N$
+events and records the IP (and stack) at the overflow interrupt. (i) Overhead is low (the book: under 1\%,
+versus about 5\% for user-mode timer sampling at 10 ms), so you can sample at a higher rate and get more
+accurate profiles. (ii) You can sample on \emph{any} event, not only time: cycles for hotspots, but also
+L3 misses, branch mispredictions or TLB misses, which is what TMA and cache-miss attribution need;
+user-mode sampling can only find hotspots. (iii) Hardware-based sampling features (Intel PEBS, AMD IBS,
+Arm SPE) go further: they buffer many samples without an interrupt each and can record the exact
+instruction and extra data such as the data address and latency of a load.}
+\passo{3, skid (\S6.3.4, p.~156)}{Skid is the distance between the instruction that caused the event and
+the instruction where the sample is tagged: after the counter overflows, an out-of-order core takes some
+time to stop and record an IP, so the blame lands on a later instruction --- in a sequence
+\texttt{load1; load2; load3} the profiler may tag \texttt{load3} for misses caused by \texttt{load1}; on
+high-performance cores the skid can be hundreds of instructions. Precise events (PEBS's EventingIP) remove
+it for a subset of events. In practice: when a cheap instruction is ``hot'' in a disassembly view, look at
+the instructions just before it; in .NET, inlining blurs attribution further at the method level.}
+\par\textbf{Answer.} (1) Frontend Bound, Backend Bound, Bad Speculation, Retiring. (2) Low overhead, hence higher
+sampling rates and accuracy; sampling on any PMU event (cache misses, mispredictions), which time-based
+sampling cannot do; with PEBS/IBS/SPE, buffered and precise samples. (3) The offset between the
+instruction that caused an event and the one the sample is attributed to, caused by the delay in
+stopping an out-of-order core; fixed for precise events.
+\refbib{Bakhvalov 2e \S5.4, \S6.1, \S6.3; \texttt{rules/14\_aot-profiling-capstone.md}, ``Code size and the
+front end'', ``Sampling profilers''.}
+\end{sol}
+
+\bloco{2}{Original exercises: profiling, deployment modes and Native AOT}{Questions 9--11}
+
+% ---------------------------------------------------------------- Q9
 \questao{Reading a profile and choosing what to fix (medium).}
 \origem{original exercise on flame graphs and Amdahl-guided prioritization, built on \texttt{rules/14\_aot-profiling-capstone.md}
 ``Sampling profilers'' and ``Choosing what to fix (CS:APP 5.14)''; deck slides ``Reading a flame graph'' and ``Capstone walk-through: a JSON log aggregator''.}
@@ -601,37 +649,6 @@ $S_A = 1/(0.4 + 0.6/2.4) = 1/0.65 = 1.538$ (directly $2000/1300$). Note that a t
 $S_B \approx 1.18$, $S_C \approx 1.18$, $S_{A+B} = 2.0$: do A first. (c) $2.5\times$. Confirm the predicted 1.54 end to end after the change: the micro-benchmark
 does not see the GC share.
 \refbib{\texttt{rules/14\_aot-profiling-capstone.md}; CS:APP 3e \S1.9.1 and \S5.14; deck ``Reading a flame graph''.}
-\end{sol}
-
-% ---------------------------------------------------------------- Q9
-\questao{How many samples does a profile need? (medium).}
-\origem{original exercise on the statistics of sampling profilers, built on \texttt{rules/14\_aot-profiling-capstone.md}
-``Sampling profilers'' (``samples are proportional to time spent, so the result is statistical''); deck slide ``How a sampling profiler works''.}
-
-A sampling profiler records one stack per thread every 1 ms. Treat each sample of a busy thread as an independent draw that
-lands in function $f$ with probability $p$ (its true share of the time), and use a 95\,\% normal interval ($z = 1.96$).
-\begin{enumerate}[label=(\alph*)]
-\item A 10 s single-threaded profile shows $f$ at 5\,\%. What is the standard error of that share, and the 95\,\% interval?
-\item How many samples are needed to estimate a 2\,\% function within $\pm 10\,\%$ of its value (i.e. $\pm 0.2$ percentage points)?
-How long must the single-threaded run last, and how long if 8 busy threads are sampled?
-\item In the 10 s profile, a function has true share 0.5\,\%. How many samples does it get, and what is the relative half-width of its interval?
-Why is ``this method went from 0.5\,\% to 0.4\,\%'' not evidence of an improvement?
-\item Name two reasons the independence model overstates the precision of a real profile.
-\end{enumerate}
-\resolespaco
-\begin{sol}
-\begin{notacao}
-\item $n$: number of samples; $\hat p$: observed share; $\mathrm{SE} = \sqrt{p(1-p)/n}$ (binomial proportion).
-\end{notacao}
-\passo{1 (a)}{$n = 10\,000$; $\mathrm{SE} = \sqrt{0.05 \cdot 0.95/10^4} = 0.00218$; interval $5\,\% \pm 1.96 \cdot 0.218 = 5\,\% \pm 0.43$ pp.}
-\passo{2 (b)}{Require $z\sqrt{p(1-p)/n} \le 0.1p$: $n \ge z^2(1-p)/(0.01\,p) = 3.8416 \cdot 0.98/(0.02 \cdot 0.01) = 18\,824$ samples:
-about 18.8 s single-threaded, or $18\,824/8000 = 2.35$ s with 8 busy threads (each contributes 1,000 samples/s).}
-\passo{3 (c)}{$np = 50$ samples; relative half-width $1.96\sqrt{0.005 \cdot 0.995/10^4}/0.005 = 27.6\,\%$. A move from 0.5 to 0.4\,\% (20\,\%) lies inside the
-noise; measure that change with a benchmark, not a profile.}
-\passo{4 (d)}{(i) Samples are not independent: periodic code can alias with the timer, and phases (startup, GC bursts) cluster samples. (ii) Skid and inlining
-attribute samples to the wrong frame, a bias that more samples do not remove. Also: tier-0 code and JIT time in short runs (profile after warm-up).}
-\par\textbf{Answer.} (a) SE $\approx 0.22$ pp, $5\,\% \pm 0.43$ pp. (b) $\approx 18\,824$ samples: 18.8 s, or 2.35 s with 8 threads. (c) 50 samples, $\pm 27.6\,\%$. (d) See step 4.
-\refbib{\texttt{rules/14\_aot-profiling-capstone.md}, ``Sampling profilers'' and pitfalls; Watson 2e ch.~8 (ETW events behind PerfView's CPU stacks).}
 \end{sol}
 
 % ---------------------------------------------------------------- Q10

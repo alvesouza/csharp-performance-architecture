@@ -1,0 +1,97 @@
+Class 13, The operating system, I O, and async, part 4 of 5: code and the empirical side. A narrated script for listening, one track of the full class narration.
+
+Two abbreviations come up all the time. I O means input and output. IOCP means I O completion ports, the Windows completion mechanism. Other names, such as epoll, kqueue and io uring, are explained when they first appear.
+
+Part seven. Code and the empirical side.
+
+This part covers the line-echo server with Pipelines, its try-read-line helper, positioned parallel file reads, what to measure and with what, BenchmarkDotNet for async code, dotnet-counters, dotnet-trace and PerfView, load-testing methodology, and threats to validity.
+
+Code: a line-echo server with Pipelines, the lab's version two.
+
+The routine is echo-lines-async, and its input is a connected socket. The order of operations. Create a network stream that owns the socket, with an await-using declaration so it is disposed asynchronously. Create a pipe reader and a pipe writer over the stream. Then loop forever. Await a read from the reader, and take its buffer. While the try-read-line helper can cut a line off the front of the buffer, write each segment of that line to the writer, then write a newline. After the inner loop, await the writer's flush; this is the backpressure point. Then call the reader's advance-to with the remaining buffer's start and end, which keeps the partial line. If the read result says completed, break out of the loop. Finally, await completion of the reader and of the writer.
+
+The trap: advancing to the end of the whole result buffer instead of the remaining buffer loses the partial line. The source is the rules file, section Code patterns.
+
+Code: try-read-line, and what each step does.
+
+The routine takes the buffer by reference and returns a line through an output parameter. The order of operations. Find the position of the newline byte in the buffer. If there is none, set the line to default and return false. Otherwise, set the line to the slice from the start up to the newline. Then set the buffer to the slice starting one position past the newline. Return true.
+
+Four remarks. Position-of searches across segments, vectorized per segment, as in class 10. Slice creates views, and no bytes are copied. The buffer shrinks past each newline, so what is left at the end is the partial line. An alternative is the sequence reader's try-read-to with the newline byte.
+
+Verify by replaying every split of a test message through an in-memory pipe, as in worked example 7, and then load-test, as in the lab.
+
+Code: positioned, parallel file reads.
+
+The order of operations. Open a safe file handle on the path for reading, shared for reading, with the asynchronous file option, in a using declaration. Get the file length from random access. Set the block size to 1 shifted left by 20, which is 1 mebibyte per read. Compute the number of blocks as the length plus the block size minus 1, divided by the block size. Allocate an array of long counts, one per block. Then run an async parallel for over the block indices. For each block i: rent a buffer of one block from the shared array pool. Inside a try: await random-access read-async on the handle into the first block-size bytes of the buffer, at file offset i times the block size, and get n. Count the newline bytes in the first n bytes of the buffer, which is a vectorized count, and store it in counts at i. In the finally: return the buffer to the pool.
+
+Three properties: no shared position, because offsets are explicit; pooled 1 mebibyte buffers, so few system calls; and one slot per block, so no sharing, as in class 11.
+
+Verify: the total equals a sequential count of the file's lines on a test file, and time it cold and warm.
+
+The empirical side: what to measure, and with what. Six quantities, each with its tool.
+
+Bytes allocated per operation: BenchmarkDotNet's memory diagnoser; deltas of get-total-allocated-bytes with precise set; or, from counters, the allocation rate divided by the request rate.
+
+Work items and lock contention per operation: BenchmarkDotNet's threading diagnoser.
+
+Throughput and latency at the 50th and 99th percentiles: a load generator, the lab's Lab13 LoadGen project, over many runs.
+
+Thread count, pool queue length and CPU: dotnet-counters, monitoring the System Runtime counters.
+
+Where threads wait, and on what: a dotnet-trace thread-time profile, or PerfView's Thread Time view.
+
+System calls and context switches: operating-system tools, on Linux perf trace and strace with a summary count, and on Windows event tracing for Windows, ETW, through PerfView.
+
+Report ratios against a baseline, with CPU, operating system, runtime version and client placement.
+
+BenchmarkDotNet for async code.
+
+The benchmark class, read-byte bench, carries the memory diagnoser and the threading diagnoser. It holds one buffered byte reader over a memory stream of 1 shifted left by 20 bytes, one mebibyte. Two benchmark methods. The baseline, the Task version, is async and returns a Task of int: it resets the reader, then 1000 times awaits the Task-returning read-byte and sums the bytes, and returns the sum. The ValueTask version is async and returns a ValueTask of int: it resets the reader, then 1000 times awaits the ValueTask-returning read-byte and sums, and returns the sum.
+
+Two remarks. BenchmarkDotNet awaits Task and ValueTask benchmarks. Allocated is bytes per invocation; Completed Work Items counts pool items; Ratio is against the baseline. And a memory stream always has data, so this measures the synchronous fast path only: say so. The class and method names are illustrative lab code; measure, do not assume the ratio.
+
+Dotnet-counters: live triage.
+
+The command monitors the process named Lab13 EchoServer, with the System Runtime counters. Read three counters, and compare the two diagnoses.
+
+Thread pool thread count: under starvation, climbing steadily; under CPU saturation, stable.
+
+Thread pool queue length: under starvation, long and growing; under CPU saturation, short or moderate.
+
+CPU usage: under starvation, low; under CPU saturation, near 100 per cent.
+
+Next step: under starvation, find the blocking call with a thread-time trace; under CPU saturation, take a CPU profile, as in class 14.
+
+Two remarks. Counter names differ by version: threadpool-queue-length in the classic System Runtime event counters, and dotnet thread pool queue length in the System Runtime meter of dot net 9 and later. And the allocation rate divided by the request rate gives bytes per request, the lab's allocation metric.
+
+The sources are Microsoft Learn's dotnet-counters page and the lab 13 readme. The tool was not installed on the machine that built this deck, so these commands were not run there.
+
+Dotnet-trace and PerfView: where threads wait.
+
+Two commands, described. First, dotnet-trace collect on the process named Lab13 EchoServer, with the profile called dotnet sampled thread time, output in Speedscope format. This is cross-platform EventPipe, and thread time means CPU samples plus blocked time. Second, on Windows, PerfView with the thread-time option, collecting ETW events for CPU plus blocked time; then open the Thread Time Stacks view.
+
+Three remarks. A CPU-only profile shows nothing for a thread that sleeps reading a task's result. A thread-time view shows the blocked stacks: the wait under your handler is the culprit. Look for stacks ending in monitor wait, manual-reset-event-slim wait, or task wait under request handlers. And ETW also records context switches and thread-pool events, such as thread injection and work items, so the starvation story can be read off a timeline.
+
+The sources: the class 14 rules file, for the commands; Microsoft Learn's dotnet-trace page; and class 14, which covers the profilers in depth.
+
+Load-testing methodology. Five rules.
+
+Closed against open loop. A client that waits for each reply before sending the next is closed-loop: it slows down with the server and hides latency. An open-loop generator sends at a fixed rate whatever happens. Report which.
+
+Coordinated omission. A closed-loop client never measures the requests it did not send while stuck, so the 99th percentile looks good exactly when the server is bad. Measure latency from the intended send time.
+
+Percentiles, not means. The 50th and 99th percentiles per run; several runs; report the spread.
+
+Placement. Client and server on one machine compete for cores and use loopback, with no network card and no wire, so the result is bound by CPU and runtime. Say so.
+
+Ramp and duration. Warm up, so tier-1 code is in place and the pool is sized, then measure a steady window. Also test a step, because starvation shows in the transient.
+
+Threats to validity for I O and async measurements.
+
+For I O: warm against cold page cache, which are orders of magnitude apart; report which, and for cold runs use a file larger than memory or operating-system-specific cache flushing. Antivirus, such as Windows Defender, scanning files on open. And the SSD's state, the power plan, and CPU frequency boost.
+
+For async and threads: Debug builds, and runs too short for tier-1 code. The runtime version, because of runtime async and pool heuristics. The core count, because the pool minimum and the starvation thresholds scale with it. And tool overhead: tracing slows the program, so compare like with like.
+
+The key idea: every number in a report carries the CPU model, core count, operating system, runtime version, build configuration, cache state and client placement.
+
+Checklist for part seven. You should be able to describe the echo server's loop and where backpressure and the partial line are handled. You should be able to describe try-read-line and why it copies nothing. You should be able to describe the parallel positioned read and its three properties. You should be able to name a tool for each of the six quantities. You should be able to tell starvation from CPU saturation in three counters. You should be able to explain coordinated omission and the five load-testing rules, and list the threats to validity.

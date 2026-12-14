@@ -1,0 +1,407 @@
+Class 02, Data Representation and Bit-Level Tricks. Part 2 of 6: the core theory for integers.
+
+Part five. Core theory: integers.
+
+This part covers sixteen frames. Propositions 1 to 7, each with its proof. Between them, the C sharp story: unchecked by default and the cost of checked; negation and Math dot Abs; multiplication and multiplying by constants; dividing by powers of two, by other constants, and by a variable; the one-compare range check; and shifts. Almost every proposition is followed by the real machine code that implements it, from the i7-9750H under dot NET 10.
+
+Proposition 1: the encodings are bijections.
+
+The claim. B 2 U of width w is a bijection from the set of w-bit vectors onto the integers from zero to 2 to the w minus one. And B 2 T of width w is a bijection from the set of w-bit vectors onto the integers from minus 2 to the w minus one, up to 2 to the w minus one, minus one.
+
+A bijection means every pattern maps to exactly one value, and every value in the range is hit by exactly one pattern.
+
+The proof, in three steps.
+
+Step one. Both sets have 2 to the w elements: there are 2 to the w bit patterns of width w, and each range contains 2 to the w integers.
+
+Step two, for B 2 U. Every integer in the range has a unique base-2 expansion. So B 2 U is a bijection.
+
+Step three, for B 2 T. Split on the top bit. If the top bit x sub w minus one is zero, B 2 T equals B 2 U, and it covers the integers from zero up to but not including 2 to the w minus one. If the top bit is one, B 2 T equals B 2 U minus 2 to the w, and it covers the integers from minus 2 to the w minus one up to but not including zero. The two pieces are disjoint and together cover the whole range. End of proof.
+
+The frame draws a circle with sixteen points, for the 16 patterns of a 4-bit word. Each point carries two labels. On the outside, the unsigned label, going around the circle from 0 to 15. On the inside, the two's-complement label: 0 to 7 for the first half, then minus 8, minus 7, and so on up to minus 1 for the second half. The caption: same sixteen patterns, two labellings; adding one walks the circle.
+
+An extra example and the discussion of Proposition 1.
+
+An illustration, not from the book: the 3-bit case. There are 2 to the 3, eight, patterns. Read as unsigned, zero, zero, zero up to one, one, one are 0 to 7. Read as two's complement, the first four, with top bit zero, are 0, 1, 2 and 3; the last four, with top bit one, are the unsigned values 4, 5, 6 and 7 minus 8, which is minus 4, minus 3, minus 2 and minus 1. So the signed range is minus 4 to 3: eight distinct values, each hit once. That is the proposition for w equal to 3, and it is also the split the proof uses: the lower half unchanged, the upper half shifted down by 2 to the w.
+
+Why the proposition matters for performance code. A bijection means no information is lost by reinterpreting: from the int you can always recover the uint, and back. That is the formal reason a cast between int and uint is free. If the map were not a bijection, if two patterns meant the same value as in sign-magnitude, a cast would need a decision about which pattern to produce, and that decision would be an instruction.
+
+The circle on the frame is the intuition for the rest of the class. Adding one walks one step around the circle. Overflow is not an error in the arithmetic; it is the walk passing the point where the labels jump, from 7 to minus 8 in the 4-bit picture, or from T Max to T Min for an int. Unsigned wrap-around is the walk passing from 15 back to 0. The two labelings jump at different points of the same circle.
+
+Proposition 2: casting between signed and unsigned.
+
+The claim. For a w-bit pattern read both ways, B 2 U of x minus B 2 T of x equals x sub w minus one times 2 to the w. So the conversion from two's complement to unsigned, T 2 U sub w of x, equals x plus 2 to the w when x is negative, and equals x itself when x is zero or positive.
+
+The proof, in two steps.
+
+Step one. Subtract the two definitions. Every term is the same except the top one. B 2 U has x sub w minus one times 2 to the w minus one; B 2 T has minus x sub w minus one times 2 to the w minus one. The difference is x sub w minus one times 2 to the w minus one, minus the negative of that, which is x sub w minus one times 2 to the w.
+
+Step two. The top bit is one exactly when the signed value is negative. End of proof.
+
+In C sharp, casting minus 1 to uint gives 2 to the 32 minus one, which is 4,294,967,295. Casting the uint literal hex 8 0 0 0 0 0 0 0 to int gives minus 2,147,483,648. The cast keeps the bits and costs nothing.
+
+Mixed comparisons. When C sharp compares an int with a uint, it promotes both to long. That is correct, unlike C, which converts the signed operand to unsigned. But it is not the one-compare trick you may have meant.
+
+The source: CS APP, section 2.2.4, pages 106 to 110.
+
+Extra examples and the discussion of Proposition 2.
+
+An illustration, not from the book: casting the int minus 100 to a byte-sized unsigned value. The pattern of minus 100 in 8 bits is hex 9 C, from part four, and the proposition says the unsigned reading is minus 100 plus 256, which is 156. The cast changes no bit.
+
+An extra worked example on the danger of unsigned arithmetic: CS APP, third edition, practice problem 2.25, printed page 119, with the solution in the book on page 187. A C function sums the elements of a float array, with the number of elements passed as an unsigned length. The loop runs i from zero while i is at most length minus one. Called with length zero, it should return zero; instead it crashes with a memory error. Why?
+
+The book's reasoning: length is unsigned, so length minus one is computed in unsigned arithmetic. Zero minus one wraps to U Max, which for 32 bits is 4,294,967,295. The comparison is also unsigned, and every value is at most U Max, so the loop condition never fails, and the loop reads far past the array. The fixes are to declare the length as a signed int, or to write the test as i less than length.
+
+The C sharp angle. dot NET's array Length is an int, not a uint, and that choice keeps this class of bug out of ordinary code: an int length minus one on an empty array is minus one, and the loop does not run. And C sharp's comparison rule for mixed operands, promoting int and uint to long, is the second guard: a negative int compared with a uint is compared as a negative long, so it is correctly smaller. C would convert the signed operand to unsigned and get it wrong. The deck's caveat stands: that promotion is correct, but it is a 64-bit comparison of two values, not the one-compare range trick of Proposition 7, which needs both sides cast to uint deliberately.
+
+A common confusion is to think the cast "converts" a negative number to a positive one by taking its absolute value. It does not. The uint of minus 1 is not 1; it is 4,294,967,295, because the bits of minus 1 are all ones.
+
+Proposition 3: widening and narrowing.
+
+Zero extension, for unsigned values: prepend zeros. The value is unchanged.
+
+Sign extension, for two's complement: prepend copies of the top bit, x sub w minus one. The value is unchanged.
+
+The proof for one extra bit, when the top bit is one. The new top bit has weight minus 2 to the w. The old top bit, which used to weigh minus 2 to the w minus one, now weighs plus 2 to the w minus one. Together they give minus 2 to the w plus 2 to the w minus one, which equals minus 2 to the w minus one: exactly the old weight. When the top bit is zero, the new bit is zero and nothing changes. Then induct, one bit at a time.
+
+Truncation to k bits. The unsigned value of the kept bits, B 2 U sub k, equals B 2 U sub w modulo 2 to the k. The signed result is that same value read as B 2 T sub k.
+
+C sharp examples. Casting minus 5 to long sign-extends; the instruction is a move with sign extension, movsx. Casting 200 to sbyte keeps the low byte, which reads as 200 minus 256, that is minus 56. And for s equal to minus 128, the expression s times minus one, cast to sbyte, gives minus 128. That is question 7 of list L02.
+
+The source: CS APP, sections 2.2.6 to 2.2.7, pages 112 to 119.
+
+Extra worked examples on extension and truncation.
+
+The first is CS APP, third edition, practice problem 2.23, printed page 116, with the solution in the book on page 186. Two C functions take an unsigned 32-bit word. The first shifts the word left by 24 and then right by 24, all in unsigned arithmetic, and returns the result as an int. The second casts the word to int first, then shifts left by 24 and right by 24, so its right shift is arithmetic. What do they return for four inputs, and what do they compute?
+
+The shift left by 24 moves the low byte to the top; the shift right by 24 brings it back down. The only difference is what fills the upper 24 bits on the way back: zeros for the unsigned shift, copies of the byte's top bit for the arithmetic one.
+
+For hex 7 6: the low byte is 7 6, whose top bit is zero, so both functions return hex 7 6, which is 118. For hex 8 7 6 5 4 3 2 1: the low byte is 2 1, top bit zero, so both return hex 2 1, which is 33. For hex C 9: the low byte's top bit is one. The first function returns hex C 9, which is 201. The second sign-extends and returns hex F F F F F F C 9, which is minus 55. For hex E D C B A 9 8 7: the low byte is 8 7, top bit one; the first returns hex 8 7, which is 135, and the second returns hex F F F F F F 8 7, which is minus 121.
+
+What they compute, in the book's words: the first extracts the low 8 bits as a value from zero to 255, the second extracts them with sign extension, as a value from minus 128 to 127. In C sharp you write the same two things without shifts: cast the value to byte and then to int for zero extension, which the JIT does with one movzx; or cast it to sbyte and then to int for sign extension, one movsx. The shift idiom and the cast idiom compile to the same kind of single instruction.
+
+The second is CS APP practice problem 2.24, printed page 118, with the solution in the book on pages 186 to 187: truncate a 4-bit value to 3 bits, for the hex digits 1, 3, 5, C and E, and give the unsigned and two's-complement values before and after.
+
+Work it with the proposition. Truncation to 3 bits keeps the value modulo 8. Unsigned: 1 stays 1; 3 stays 3; 5 stays 5; C, which is 12, becomes 4; E, which is 14, becomes 6. Two's complement: take the residue modulo 8 and read it as a 3-bit signed value, whose range is minus 4 to 3. 1 stays 1. 3 stays 3. The original 5, read in 3 bits as one, zero, one, becomes 5 minus 8, which is minus 3. C, originally minus 4, keeps the bits one, zero, zero, which is still minus 4. E, originally minus 2, keeps one, one, zero, which is still minus 2.
+
+A note on the book. In the copy of the third edition on disk, the printed solution table on page 187 repeats the unsigned truncated values, 1, 3, 5, 4 and 6, in the two's-complement truncated column. The book's own explanation under that table, which applies Equation 2.10 and says the residues are read as 3-bit two's-complement values, gives 1, 3, minus 3, minus 4 and minus 2, as worked here. Trust the equation.
+
+The discussion. Why must sign extension copy the sign bit? Because the narrow value's top bit carries a negative weight; padded with a zero, it becomes an ordinary positive bit and the value jumps by 2 to the w: hex C 9 as sbyte is minus 55, but zero-padded it is 201.
+
+Truncation is the one conversion that loses information, and the C sharp cast hides it. Casting 200 to sbyte gives minus 56 with no exception in the default unchecked context. In a checked context the same narrowing cast throws an OverflowException, which is the right setting for code that parses external data.
+
+Where this returns: class 03 reads movsx and movzx in every listing that touches a byte, a short or a bool, and class 07 packs fields into narrow types to save cache space, which makes every read a widening.
+
+Proposition 4: unsigned addition.
+
+The claim. For x and y each at least zero and below 2 to the w, unsigned w-bit addition of x and y equals x plus y modulo 2 to the w. In cases: it equals x plus y when x plus y is below 2 to the w; and it equals x plus y minus 2 to the w when x plus y is at least 2 to the w and below 2 to the w plus one.
+
+Why. The hardware adder computes w plus one bits; the register keeps w. Dropping bit w subtracts 2 to the w.
+
+The overflow test. Let s be the unsigned w-bit sum of x and y. Then the addition overflowed if and only if s is less than x.
+
+The proof. If there is no overflow, s equals x plus y, which is at least x. If there is overflow, s equals x plus y minus 2 to the w, and since y is below 2 to the w, s is below x. End of proof.
+
+Modular arithmetic is the algorithm in hashing. An FNV-style hash step multiplies the running hash h by the uint constant 16777619 and exclusive-ors in the next character c, inside an unchecked context. It relies on wrap-around.
+
+The source: CS APP, section 2.3.1, equation 2.11, pages 120 to 126.
+
+Extra examples and the discussion of Proposition 4.
+
+An illustration, not from the book: 8-bit unsigned addition of 200 and 100. The true sum is 300. The register keeps 300 modulo 256, which is 44. The overflow test says compare the result with an operand: 44 is less than 200, so it overflowed. Check the proof's reasoning on these numbers: the result is the true sum minus 256, and since y, 100, is below 256, subtracting 256 must take the sum below x.
+
+An extra worked example: CS APP, third edition, practice problem 2.27, printed page 125, with the solution in the book on page 188. Write a function uadd ok that returns one when two unsigned arguments can be added without overflow. The book's solution is the proposition itself: compute the sum and return whether the sum is at least x. In C sharp the same test is one compare, and the hardware also offers it for free as the carry flag.
+
+A second, on the inverse: CS APP practice problem 2.28, also on page 125, with the solution on page 188. For 4-bit unsigned values, the additive inverse of x, the value that adds to x to give zero modulo 16, is 16 minus x for nonzero x. So the inverse of 1 is 15, hex F; of 4 is 12, hex C; of 7 is 9; of hex A, which is 10, is 6; and of hex E, 14, is 2. Unsigned numbers have negatives in modular arithmetic; they are just large.
+
+Why the overflow test must compare with an operand. A tempting wrong test is "the sum is less than 2 to the w", which can never fail, because the register cannot hold anything larger. The overflow is invisible in the result's size; it is visible only in the relation between the result and the inputs. A what-if: does comparing with y instead of x work? Yes, by symmetry, since addition is commutative; the book's proof applies with the roles swapped.
+
+Where wrap-around is the algorithm, not a bug. The FNV-style hash on the frame multiplies and exclusive-ors in unsigned arithmetic and depends on the high bits falling off. So do checksums and random number generators. The ring buffer of class 12 computes its fill level as tail minus head; computed modulo 2 to the w, that difference would stay correct even after the counters wrapped, as long as the true distance is below 2 to the w, although with the 64-bit counters that class uses a wrap never happens in practice.
+
+Proposition 5: two's-complement addition.
+
+This is CS APP equation 2.13. The claim. For x and y each between T Min sub w and T Max sub w, the two's-complement w-bit sum of x and y equals one of three things.
+
+It equals x plus y minus 2 to the w, when 2 to the w minus one is at most x plus y. That is positive overflow.
+
+It equals x plus y, when x plus y is at least minus 2 to the w minus one and below 2 to the w minus one. That is the normal case.
+
+It equals x plus y plus 2 to the w, when x plus y is below minus 2 to the w minus one. That is negative overflow.
+
+The frame draws a vertical axis for the true sum x plus y, marked from minus 2 to the w at the bottom, through minus 2 to the w minus one, zero, and plus 2 to the w minus one, up to plus 2 to the w at the top. The middle band, from minus 2 to the w minus one to plus 2 to the w minus one, is labelled normal. The upper band is labelled positive overflow: subtract 2 to the w. The lower band is labelled negative overflow: add 2 to the w.
+
+The proof, in three steps.
+
+Step one. Two's-complement addition and unsigned addition produce the same bits. By Proposition 2, both are x plus y modulo 2 to the w, computed on the patterns.
+
+Step two. The true sum lies between minus 2 to the w and 2 to the w minus two. Reading the truncated pattern as B 2 T maps it into the range from minus 2 to the w minus one up to but not including 2 to the w minus one, by adding or subtracting 2 to the w at most once. Those are the three cases.
+
+Step three, the overflow rule. Overflow happens if and only if x and y have the same sign and the sum s has the other sign. The positive case: x and y are both at least zero, and x plus y is at least 2 to the w minus one. Then s equals x plus y minus 2 to the w, which is negative, because x plus y is below 2 to the w. The negative case is symmetric. And operands of different signs can never overflow: the magnitude of x plus y is at most the larger of the magnitudes of x and y. End of proof.
+
+The key idea: one adder serves both int and uint. Signed and unsigned differ only in how the flags are read afterwards. A jump on overflow, jo, tests signed overflow. A jump on carry, or jump if below, tests unsigned carry.
+
+The source: CS APP, section 2.3.2, pages 126 to 131, figure 2.24.
+
+Extra examples and the discussion of Proposition 5.
+
+An illustration, not from the book: 8-bit signed addition of 100 and 100. The true sum, 200, is at least 2 to the 7, which is 128, so this is positive overflow, and the result is 200 minus 256, which is minus 56. The overflow rule agrees: both operands are positive and the result is negative.
+
+An extra worked example on the overflow test: CS APP, third edition, practice problem 2.30, printed page 130, with the solution in the book on page 189. Write tadd ok, returning one when two ints can be added without overflow. The book's solution computes the sum, then flags negative overflow when both inputs are negative and the sum is at least zero, and positive overflow when both are at least zero and the sum is negative, and returns one when neither happened. That is the proposition's step three as code.
+
+And its famous wrong answer: CS APP practice problem 2.31, on the same page, with the solution on page 189. A coworker proposes: compute the sum, and return whether the sum minus x equals y and the sum minus y equals x. The book's verdict is that this test always returns one. Two's-complement addition forms an abelian group: addition and subtraction modulo 2 to the w undo each other exactly, so the sum minus x gives back y even when the sum overflowed. The test checks an identity that is always true. Try it on the 8-bit example: the sum of 100 and 100 is minus 56, and minus 56 minus 100 is minus 156, which modulo 256 is 100. The test passes, but the addition overflowed.
+
+How the hardware reports it. The adder computes one result and sets both flags: carry, meaning the unsigned reading overflowed, and overflow, meaning the signed reading overflowed. In the 8-bit example, 100 plus 100 sets the overflow flag but not the carry flag, because 200 fits in an unsigned byte. In the unsigned example, 200 plus 100 sets the carry flag but not the overflow flag, because, read as signed bytes, those operands are minus 56 and 100, whose sum, 44, fits. Same adder, two flags, two readings. checked code on an int reads the overflow flag with jo; checked code on a uint reads the carry flag.
+
+C sharp: unchecked by default; checked costs a branch.
+
+The C sharp code on the frame does five things in order. It sets big to int dot MaxValue. It adds one to big in the default context: the result wraps to int dot MinValue. It adds one to big inside checked: that throws an OverflowException. It calls Math dot Abs on int dot MinValue: that throws an OverflowException. And it divides int dot MinValue by minus one: that also throws an OverflowException.
+
+Checked arithmetic can be switched on for a whole project with the build property CheckForOverflowUnderflow. Constant expressions are always checked at compile time.
+
+Now the two real listings, from the i7-9750H under dot NET 10.
+
+AddUnchecked, adding two ints, is two instructions: a load-effective-address, lea, that adds the two argument registers into the result register, and a return.
+
+AddChecked is longer. In order: subtract 40 from the stack pointer to make a frame; move the first argument into the result register; add the second argument; jump on overflow, jo, to a throw block; otherwise add 40 back to the stack pointer and return. The throw block calls the runtime helper CORINFO HELP OVERFLOW.
+
+So checked turns the single lea into an add plus a jo, and it needs a stack frame for the throw call. The branch is never taken in correct code, so it predicts well. But it blocks transformations, such as vectorising a sum.
+
+The rules file adds one detail: checked arithmetic is an extra compare-and-branch per operation.
+
+The discussion of checked arithmetic.
+
+What checked buys and what it costs. It buys a guarantee: the program never continues with a wrapped value. It costs one conditional branch per operation, which is predicted correctly whenever overflow does not happen, and a stack frame for the throw path. The deck's warning is the real cost: the conditional exit inside a loop body is a side effect the JIT must preserve in order, and that prevents it from reordering or vectorising the loop. Part nine reads a real run in which the checked sum came out 1.20 against 1.05 for unchecked, and explains why that run cannot tell whether the difference is real.
+
+Where this returns: class 04 shows how a loop-carried dependency limits speed, and class 10 shows that the vectorised loop needs all lanes to run without a per-element exit.
+
+Negation and Math dot Abs.
+
+Negation in two's complement: minus x equals NOT x, plus one. Why: NOT x gives minus x minus one, because x plus NOT x is a pattern of all ones, and all ones is minus one.
+
+The negation of T Min sub w is T Min sub w itself. The positive value 2 to the w minus one is not representable.
+
+So the absolute value is not a total function on int. Math dot Abs must check, and it throws for int dot MinValue.
+
+The source: CS APP, section 2.3.3, page 131.
+
+The real Tier-1 listing of a method that calls Math dot Abs on an int, on the i7-9750H under dot NET 10, runs in this order. Make a 40-byte stack frame. Move the argument into the result register. Test it against itself. If it is less than zero, jump to the negative path; otherwise remove the frame and return the value unchanged. On the negative path: move the argument into the result register again, negate it with neg, and jump if the result is not negative, back to the return. If it is still negative, call the helper Math dot ThrowNegateTwosCompOverflow.
+
+The reading: after neg, a result that is still negative means the input was int dot MinValue.
+
+An extra worked example: CS APP, third edition, practice problem 2.33, printed page 131, with the solution in the book on page 189. For 4-bit two's-complement values, find the additive inverse of the hex digits 2, 3, 9, B and C.
+
+Decode, negate, encode. Hex 2 is 2; its negation is minus 2, the pattern hex E. Hex 3 is 3; minus 3 is hex D. Hex 9 is one, zero, zero, one, which is minus 8 plus 1, minus 7; its negation is 7, hex 7. Hex B is minus 5; its negation is 5, hex 5. Hex C is minus 4; its negation is 4, hex 4. And had the table included hex 8, minus 8, its negation would be minus 8 again, because 8 does not exist in 4 bits.
+
+The book's observation: the negated bit patterns are exactly those of the unsigned negation in problem 2.28. Of course they are: negation is subtraction from zero, and subtraction is the same bit operation for both readings.
+
+Check the rule minus x equals NOT x plus one on hex 3: NOT of zero, zero, one, one is one, one, zero, zero, which is hex C, and adding one gives hex D. It agrees.
+
+Multiplication and multiplying by constants.
+
+A w-bit multiplication keeps the low w bits of the 2w-bit product: x times y modulo 2 to the w. That holds for signed and unsigned alike, because the low bits are the same.
+
+x times 2 to the k equals x shifted left by k. A constant c that is a sum of powers of two, 2 to the k sub i, becomes shifts and adds.
+
+The x64 instruction lea computes a plus s times b, with the scale s equal to 1, 2, 4 or 8. So 9 x, which is x plus 8 x, is one lea.
+
+An example of wrap-around: 65535 squared is congruent to minus 131071 modulo 2 to the 32, as an int. That is list L02, question 4, part C.
+
+The source: CS APP, sections 2.3.4 to 2.3.6, pages 132 to 139.
+
+The C sharp method Mul9 returns x times 9. Its real Tier-1 listing, on the i7-9750H under dot NET 10, is two instructions: one lea that computes the argument plus 8 times the argument, and a return. No multiply instruction at all.
+
+An extra worked example: CS APP, third edition, practice problem 2.40, printed page 139, with the solution in the book on page 192. Express x times K using only a given number of shifts and additions or subtractions.
+
+K equal to 7, with one shift and one subtraction: x shifted left by 3, minus x, because 7 is 8 minus 1. K equal to 30, with four shifts and three additions: x shifted left by 4, plus x shifted left by 3, plus x shifted left by 2, plus x shifted left by 1, because 30 is 16 plus 8 plus 4 plus 2. K equal to 28, with two shifts and one subtraction: x shifted left by 5, minus x shifted left by 2, because 28 is 32 minus 4. K equal to 55, with two shifts and two subtractions: x shifted left by 6, minus x shifted left by 3, minus x, because 55 is 64 minus 8 minus 1. Each identity was checked in the build script on two thousand values.
+
+The book's remark about 55 is the general trick: its bits are one, one, zero, one, one, one, a run of six ones with a zero in it, so you compute the run as a difference of two powers of two and subtract the missing bit.
+
+Why this matters in dot NET. The JIT applies the same rewriting, with lea as an extra tool, because lea computes a register plus 1, 2, 4 or 8 times another register in one instruction. Mul9 became one lea because 9 is 1 plus 8. And because the low w bits of a product do not depend on whether the operands are signed, the same rewriting is valid for int and uint. Whether a shift-and-add sequence beats a real multiply depends on the core's multiply latency, which class 04 reads from Agner Fog's instruction tables; the JIT makes that choice for you, and the listing shows what it chose.
+
+Proposition 6: dividing by 2 to the k with shifts.
+
+The claim has two parts.
+
+Part a, unsigned. x shifted right logically by k equals the floor of x divided by 2 to the k.
+
+Part b, two's complement. x shifted right arithmetically by k equals the floor of x divided by 2 to the k. For negative x, that is not what C sharp's division x divided by 2 to the k gives, because C sharp division rounds toward zero. Rounding toward zero is: x shifted right by k, when x is at least zero; and x plus 1 shifted left by k, minus one, all shifted right by k, when x is negative. In words: for negative x, first add the bias 2 to the k minus one, then shift.
+
+The proof, in three steps.
+
+Step one, part a. Write x as q times 2 to the k, plus r, with r at least zero and below 2 to the k. Shifting drops the low k bits, which are r, and keeps q.
+
+Step two, part b. The same argument with B 2 T. The dropped bits are a nonnegative r, so the result is the floor of x divided by 2 to the k.
+
+Step three, the bias. For negative x, the ceiling of x divided by 2 to the k equals the floor of x plus 2 to the k minus one, divided by 2 to the k, for integers. This is CS APP's biasing identity. End of proof.
+
+The example. Minus 7 divided by 8. Shifting minus 7 right arithmetically by 3 gives minus 1, the floor. But minus 7 plus 7, shifted right by 3, gives zero, which is the C sharp answer.
+
+The source: CS APP, section 2.3.7, pages 139 to 143, figures 2.28 to 2.30.
+
+An extra example and the discussion of Proposition 6.
+
+An illustration, not from the book: minus 13 divided by 4. The true quotient is minus 3.25. Rounding toward zero, what C sharp's division operator returns, gives minus 3. The arithmetic shift right by 2 gives the floor, minus 4. With the bias, 2 to the 2 minus one, which is 3: minus 13 plus 3 is minus 10, and minus 10 shifted right arithmetically by 2 is minus 3, the C sharp answer. For the positive 13, the shift alone gives 3, which is already right, and no bias is added.
+
+Why the bias identity holds. For a negative x, adding 2 to the k minus one pushes x up by just less than one whole step of 2 to the k. If x was already an exact multiple, the push stays inside the same step and the floor is unchanged, which is correct because the ceiling of an exact quotient is the quotient itself. If x was not a multiple, the push crosses exactly one multiple, and the floor moves up by one, which is the ceiling. Adding the full 2 to the k would be wrong on exact multiples: minus 8 plus 4 is minus 4, and minus 4 shifted right by 2 is minus 1, instead of the correct minus 2.
+
+What if the language had chosen floor division, as some languages do? Then the signed shift would be the whole answer and the bias would vanish. C and C sharp round toward zero, which has the symmetric property that minus x divided by y equals minus the quantity x divided by y. The bias is the price of that symmetry, paid in three instructions.
+
+Proposition 6 in real JIT output.
+
+The frame shows four real Tier-1 listings, from the i7-9750H under dot NET 10.
+
+Div2, signed division by 2. In order: move the argument into the result register; shift it right logically by 31, which leaves just the sign bit, zero or one; add the original argument; shift arithmetic right by 1; return.
+
+UDiv2, unsigned division by 2: move the argument, shift right logically by 1, return.
+
+Div16, signed division by 16. In order: move the argument; shift arithmetic right by 31, which produces the sign mask, zero or minus one; AND it with 15, which makes the bias 2 to the 4 minus one, but only when the argument is negative; add the original argument; shift arithmetic right by 4; return.
+
+UDiv16, unsigned division by 16: move the argument, shift right logically by 4, return.
+
+Three readings. The shift arithmetic right by 31 is the sign mask, zero or minus one, and the AND with 15 turns it into the bias 15 only when the value is negative. For k equal to 1 the bias is just the sign bit, so a logical shift right by 31 is enough. And for unsigned values, one shift.
+
+Div16 is exactly CS APP practice problem 2.42, which is worked example 3 of this class. The JIT writes the textbook answer.
+
+Dividing by other constants: multiply by a reciprocal.
+
+Two real Tier-1 listings, from the i7-9750H under dot NET 10.
+
+UDiv7, unsigned division by 7. In order: load the 64-bit constant hex 2 4 9 2 4 9 2 4 9 2 4 9 2 4 9 3 into a register; move the argument into the d x register; multiply with mulx, keeping the high 64 bits of the 128-bit product; return.
+
+Div7, signed division by 7. In order: load the constant hex 9 2 4 9 2 4 9 3, sign-extended, into a register; copy it; do a signed multiply, imul, of it by the argument, with the high half of the product landing in one register; add the argument to that high half; copy the result; shift the copy right logically by 31 to get the sign bit; shift the original arithmetically right by 2; add the sign bit; return.
+
+The mathematics. For the unsigned case, m is the ceiling of 2 to the 64 divided by 7, which is hex 2 4 9 2 4 9 2 4 9 2 4 9 2 4 9 3. The mulx keeps the high 64 bits of x times m, that is, the floor of x times m divided by 2 to the 64. That equals the floor of x divided by 7 for every 32-bit x.
+
+For the signed case, m prime is the ceiling of 2 to the 34 divided by 7, which is hex 9 2 4 9 2 4 9 3. Take the high half of x times m prime, add x, shift by 2, then add the sign bit to round toward zero.
+
+There is no div instruction at all.
+
+Both sequences were checked against exact division by the deck's script deck numbers dot py: on every x whose magnitude is below 2 to the 20, on the extremes, and on 200,000 random values.
+
+Why the magic constant works: a derivation, with every step computed.
+
+The unsigned case. m is the ceiling of 2 to the 64 divided by 7. 2 to the 64 leaves a remainder of 2 when divided by 7, so rounding the quotient up adds 5 sevenths: 7 times m equals 2 to the 64 plus 5. Now x times m divided by 2 to the 64 equals x over 7, plus a small extra term, 5 x over 7 times 2 to the 64.
+
+The floor of x over 7 plus that small term equals the floor of x over 7 as long as the small term is less than one seventh, because x over 7 has a fractional part of at most six sevenths, so there is at least one seventh of room before the next integer. The small term is below one seventh whenever x is below 2 to the 64 divided by 5, which is about 3.7 times ten to the 18. Every 32-bit x is far below that. So the high 64 bits of the product, which is exactly what mulx delivers, is the floor of x over 7.
+
+An illustration: x equal to 100. The high 64 bits of 100 times m are 14, and 100 divided by 7 is 14 with remainder 2. The build script also checked every x below 2 to the 20 and the largest 32-bit values.
+
+What if x were 64 bits? Then the extra term is no longer tiny for the largest x, and compilers generally need a sequence with an extra correction step, which is why you read the listing instead of guessing.
+
+Dividing by a variable.
+
+The C sharp method DivVar returns x divided by y, both ints.
+
+Its real Tier-1 listing, on the i7-9750H under dot NET 10, runs in this order: move the divisor into a spare register; move the dividend into e a x; cdq, which sign-extends e a x into the register pair e d x and e a x; then idiv by the divisor; then return.
+
+Four points. The divisor is unknown at JIT time, so the hardware divider runs.
+
+Integer division by a variable is one of the slowest integer instructions. Its latency varies by core; see Agner Fog's instruction tables for yours.
+
+Divide-by-zero, and int dot MinValue divided by minus one, are raised by the hardware fault, not by extra code in this listing.
+
+The fixes: hoist a loop-invariant divisor out of the loop and multiply by a precomputed reciprocal; use powers of two for table sizes; and use uint when values are nonnegative.
+
+The source: the Integer arithmetic paragraph of the rules file.
+
+The discussion of division by a variable.
+
+Why the faults need no code. The idiv instruction itself raises a hardware exception when the divisor is zero, and also when the quotient does not fit, which for 32-bit signed division happens only for int dot MinValue divided by minus one, whose true quotient, 2 to the 31, is one more than T Max. The runtime turns the hardware exception into a DivideByZeroException or an OverflowException. So the listing is short, but the error checking is not missing; it is done by the divider.
+
+What changes with the types. For uint operands the JIT emits div, and it zeroes the high register instead of sign-extending with cdq, because an unsigned dividend has no sign to extend. For long operands it uses the 64-bit forms. The modulo operator uses the same instruction and keeps the remainder instead of the quotient, so x modulo a variable costs the same as x divided by it. That is why the deck advises power-of-two table sizes: x modulo a power of two, for a nonnegative x, is x AND the size minus one, one instruction.
+
+An illustration, not from the book: a hash table of 1,024 buckets. The bucket index, hash modulo 1,024, for a uint hash, is the hash AND 1,023, which keeps the low 10 bits. With 1,000 buckets the JIT, seeing a constant, would use a multiply-based sequence; with a bucket count read from a field, it would use div on every lookup.
+
+A confusion to avoid: power-of-two sizes are cheap for indexing, but class 06 shows that power-of-two strides through memory cause conflict misses in the cache. The two facts do not contradict each other: one is about the arithmetic of the index, the other about where the addresses land.
+
+Proposition 7: the one-compare range check.
+
+The claim. For 32-bit int values with lo at most hi: the uint cast of x minus lo is at most the uint cast of hi minus lo, if and only if lo is at most x and x is at most hi. This holds even when x minus lo overflows.
+
+The proof, in four steps.
+
+Step one. Let d be hi minus lo. Its true value lies between zero and 2 to the 32 minus one, exactly, so the uint cast of hi minus lo equals d.
+
+Step two. If lo is at most x and x is at most hi, then x minus lo lies between zero and d, and the cast keeps it. The test is true.
+
+Step three. If x is below lo, then x minus lo lies between minus 2 to the 32 minus one, and minus one. The cast gives 2 to the 32 plus x minus lo, which is greater than d, because 2 to the 32 plus x is greater than hi. The test is false.
+
+Step four. If x is above hi, then x minus lo is greater than d and at most 2 to the 32 minus one. The test is false. End of proof.
+
+The proposition was checked exhaustively on the 8-bit analogue, about 8.4 million cases, and on 5 million random 32-bit cases, with zero mismatches. That is list L02, question 8, with the check programs in the folder Listas, check, L02.
+
+Proposition 7 in real JIT output.
+
+Three real Tier-1 listings, from the i7-9750H under dot NET 10.
+
+InRange, taking x, lo and hi. In order: subtract lo from x; subtract lo from hi; compare the two; set the result byte if below or equal, setbe, an unsigned condition; zero-extend that byte to the result register; return.
+
+IsLowerAscii, taking a char. In order: zero-extend the char; add minus 97, which subtracts the code of lowercase a; compare with 25; set the result if below or equal.
+
+Get, which returns a of i from an int array. In order: make a 40-byte stack frame; compare the index with the array length, which lives at offset 8 from the array reference; jump if above or equal, jae, to the failure block; otherwise move the index, load the element at the array reference plus 4 times the index plus 16, remove the frame and return. The failure block calls the helper CORINFO HELP RNGCHKFAIL, the range-check failure.
+
+Two readings. setbe and jae are unsigned condition codes: one compare covers both bounds. And the array bounds check is exactly this trick with lo equal to zero: the uint cast of i is less than the uint cast of the array length. The Length field lives at offset 8; the elements start at offset 16, hex 1 0.
+
+The rules file adds a practical consequence: writing the unsigned check yourself lets the JIT drop its own.
+
+Extra examples and the discussion of Proposition 7.
+
+An illustration, not from the book, with lo equal to 10 and hi equal to 20, so d, hi minus lo, is 10. For x equal to 15: x minus lo is 5, the uint is 5, and 5 is at most 10: in range. For x equal to 25: x minus lo is 15, and 15 is greater than 10: out of range. For x equal to 5: x minus lo is minus 5, and the uint cast turns it into 2 to the 32 minus 5, which is 4,294,967,291, far above 10: out of range. The single unsigned compare has rejected a value below the range by turning it into a huge number.
+
+The same idea in IsLowerAscii. The character q has code 113; 113 minus 97 is 16, which is at most 25, so q is a lowercase letter. The character capital A has code 65; 65 minus 97 is minus 32, whose uint is 4,294,967,264, far above 25, so A is not.
+
+Why the assumption lo at most hi is needed, and what breaks without it. If lo is greater than hi, the range is empty and the correct answer is always false. But hi minus lo is then negative, and its uint cast is a huge number, so almost every x passes the test. For example, an illustration, with lo equal to 20 and hi equal to 10, x equal to 15 gives the uint of minus 5, which is huge, compared against the uint of minus 10, which is just as huge and slightly smaller: 4,294,967,291 against 4,294,967,286, so the test is false here; but x equal to 25 gives 5 against 4,294,967,286, and the test says true for a value in an empty range. The trick silently inverts its meaning. The precondition is not decoration.
+
+Step three of the proof leans on x, lo and hi all being 32-bit ints: 2 to the 32 plus x exceeds hi because x is at least minus 2 to the 31. With 64-bit operands, cast to ulong and the same proof works with 2 to the 64.
+
+The bounds check, in depth. The array access listing compares the index with the length and jumps if above or equal, an unsigned condition. A negative index becomes a huge unsigned value and fails the same single compare that catches an index past the end. That is Proposition 7 with lo equal to zero and hi equal to the length minus one. The rules file adds the consequence that class 03 develops: if your own guard with the same unsigned test dominates the access, the JIT's range analysis knows the index is in range and removes its own check, which list L02, question 8, part b, also states.
+
+Where this returns: class 03 on bounds-check elimination, class 04 where a bounds check in a hot loop costs a compare and a branch per element, and class 10 where vectorised loops hoist the check out of the loop entirely.
+
+Shifts: C sharp masking matches the hardware.
+
+Three real Tier-1 listings, from the i7-9750H under dot NET 10. Shl, x shifted left by n, is a single shlx and a return. Sar, x shifted right by n on an int, is a single sarx and a return. Lsr, x shifted by n with the unsigned shift right operator, is a single shrx and a return.
+
+Four readings. The x86 shift instructions themselves use only the low 5 bits of the count for 32-bit operands, and 6 bits for 64-bit operands. C sharp's rule, n AND 31, is exactly that, so no extra AND is emitted. shlx, sarx and shrx are BMI2 forms: three operands, and the flags are left untouched. And the ordinary shift right on an int became sarx, arithmetic, while the unsigned shift right operator became shrx, logical.
+
+Observed values, list L02, question 7, on dot NET 10. 1 shifted left by 33 is 2. The long 1 shifted left by 33 is 8,589,934,592. Minus 16 shifted right arithmetically by 2 is minus 4. Minus 16 shifted right logically by 2 is 1,073,741,820.
+
+The discussion of shifts in hardware.
+
+The BMI2 forms, shlx, sarx and shrx, exist because the old shift instructions have two awkward properties: they can only take a variable count in the c l register, and they update the flags, which creates extra dependencies between instructions. The BMI2 forms take the count from any register and leave the flags alone. The JIT used them because the reference machine, the i7-9750H, supports BMI2. On a CPU without BMI2 the same C sharp would compile to the older shift with the count moved into c l first, as the Rol listing in part seven still does.
+
+The five foundations of the integer model.
+
+This is the second of the class's three models: fixed-width integers.
+
+The formal problem: given w-bit patterns and an operation, addition, subtraction, multiplication, negation, shift, or conversion between widths, determine the pattern the hardware produces and the value it means under the unsigned and the two's-complement readings, and decide whether that value equals the true mathematical result.
+
+The conditions that characterise the solution. The result pattern is the true result reduced modulo 2 to the w, for addition, subtraction and multiplication alike, signed or unsigned. The unsigned value is that residue; the signed value is that residue minus 2 to the w when its top bit is set. The result is correct, meaning no overflow, exactly when the true result lies in the type's range: from zero to 2 to the w minus one for unsigned, from T Min to T Max for signed.
+
+The assumptions, and what each buys. A fixed width w buys modular arithmetic, and with it a single adder and a single multiplier for both readings. Two's complement, rather than sign-magnitude, buys a single zero and identical bit-level addition for signed and unsigned values. The language's unchecked default buys speed and vectorisability, at the price of silent wrap-around. And C sharp's defined shift masking buys single-instruction variable shifts, at the price of a surprise for counts of 32 or more.
+
+The formal statement, in the propositions of this part: the encodings are bijections; casts reinterpret without changing bits; extension preserves value and truncation reduces modulo 2 to the k; addition and multiplication are reduction modulo 2 to the w; signed overflow happens exactly when two operands of the same sign give a result of the other sign; division by 2 to the k is a shift for unsigned values and a biased shift for signed ones; and one unsigned compare tests a closed range.
+
+How it is tested empirically. Each statement is checked by running code on edge values, T Min, T Max, zero, minus one, the values next to a power of two, and comparing with exact arithmetic. That is what list L02 does: its C program, compiled with wrap-around defined, checked the puzzles of CS APP problem 2.44; its C sharp program printed the shifts and casts of question 7; and the range check of Proposition 7 was tested exhaustively on 8 bits, about 8.4 million cases, and on 5 million random 32-bit cases, with zero mismatches. For an 8-bit analogue, exhaustive testing is cheap, and it is the strongest evidence short of a proof.
+
+Checklist for part five. You should be able to prove that B 2 U and B 2 T are bijections, and state the casting identity: B 2 U minus B 2 T equals the top bit times 2 to the w. You should be able to prove that sign extension preserves the value, and compute 200 cast to sbyte as minus 56. You should be able to state and prove the unsigned overflow test, s less than x, and the signed overflow rule, same-sign operands with a different-sign result. You should be able to describe what checked adds to the machine code: an add plus a jo, and a stack frame. You should be able to explain why Math dot Abs throws for int dot MinValue. You should be able to derive the bias for signed division by a power of two, and read the five-instruction Div16 listing. You should be able to explain how division by 7 becomes a multiply by a magic reciprocal, and why division by a variable runs idiv. You should be able to prove the one-compare range check and recognise it as the JIT's own bounds check. And you should be able to say why C sharp's shift-count masking costs no instruction on x64.
+
+Think-aloud checks for part five.
+
+Question one. A colleague checks for signed overflow with: compute the sum, then test whether the sum minus x equals y. Will it ever report overflow?
+
+Pause here and answer before you go on.
+
+No. Addition and subtraction modulo 2 to the 32 undo each other exactly, so the sum minus x always gives back y, overflow or not. That is CS APP problem 2.31. The correct test compares signs: overflow exactly when x and y share a sign and the sum has the other one, or, in C sharp, put the addition in a checked context and let the overflow flag decide.
+
+Question two. The JIT compiles int x divided by 4 with a bias. What exactly is the bias, when is it added, and what would go wrong without it on x equal to minus 1?
+
+Pause here and answer before you go on.
+
+The bias is 2 to the 2 minus one, which is 3, added only when x is negative, using the sign mask. Without it, minus 1 shifted right arithmetically by 2 is minus 1, the floor of minus one quarter, but C sharp's division must round toward zero and give zero. With the bias: minus 1 plus 3 is 2, and 2 shifted right by 2 is zero. Correct.
+
+Question three. Why is int dot MinValue divided by minus one an error, and where is the error detected?
+
+Pause here and answer before you go on.
+
+The true quotient is 2 to the 31, one more than T Max, so it cannot be represented; it is the division version of minus T Min equals T Min. It is detected by the idiv instruction itself, which faults when the quotient does not fit, and the runtime turns the fault into an OverflowException. No extra instruction in the listing checks it.

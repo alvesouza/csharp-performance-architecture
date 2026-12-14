@@ -2,7 +2,7 @@
 
 > **Class** - 12 (deck: Aula/class-12/class-12-lock-free.pdf; lab: Labs/lab-12-lock-free/)
 > **Main book** - CS:APP 3e 12.5 (Synchronizing Threads with Semaphores), 12.7 (Other Concurrency Issues: thread safety, races, deadlocks); Richter 4e ch 29 Primitive Thread Synchronization Constructs (Interlocked, volatile, spin locks)
-> **Other refs** - Richter 4e ch 30 Hybrid Thread Synchronization Constructs; Albahari ch 22 Advanced Threading; Herlihy, Shavit et al. *The Art of Multiprocessor Programming* 2e (gap book, not on disk); Toub, *Performance Improvements in .NET 10* <https://devblogs.microsoft.com/dotnet/performance-improvements-in-net-10/> and *in .NET 11* <https://devblogs.microsoft.com/dotnet/performance-improvements-in-net-11/> (threading sections); `System.Threading.Channels` docs <https://learn.microsoft.com/en-us/dotnet/core/extensions/channels>; dotnet/runtime sources of `ConcurrentQueue<T>` and `ConcurrentDictionary<TKey,TValue>` (<https://github.com/dotnet/runtime>)
+> **Other refs** - Richter 4e ch 30 Hybrid Thread Synchronization Constructs; Albahari ch 22 Advanced Threading; Herlihy, Shavit, Luchangco, Spear, *The Art of Multiprocessor Programming* 2e (2021, on disk, EPUB; has exercises) Ch. 2 (Mutual exclusion), Ch. 3 (Concurrent objects: linearizability, progress conditions), Ch. 5 (The relative power of primitive synchronization operations), Ch. 7 (Spin locks and contention), Ch. 10 (Queues, memory management, and the ABA problem), Ch. 11 (Stacks and elimination), Ch. 13 (Concurrent hashing and natural parallelism); Duffy, *Concurrent Programming on Windows* (2009) Ch. 10 (Memory Models and Lock Freedom), Ch. 11 (Concurrency Hazards), Ch. 12 (Parallel Containers); McKenney (ed.), *Is Parallel Programming Hard, And, If So, What Can You Do About It?* (perfbook, v2025.12.18a, on disk, free) Ch. 9 (Deferred Processing: §9.2 Reference Counting, §9.3 Hazard Pointers, §9.5 RCU), Ch. 14 (Advanced Synchronization, §14.2 Non-Blocking Synchronization); Toub, *Performance Improvements in .NET 10* <https://devblogs.microsoft.com/dotnet/performance-improvements-in-net-10/> and *in .NET 11* <https://devblogs.microsoft.com/dotnet/performance-improvements-in-net-11/> (threading sections); `System.Threading.Channels` docs <https://learn.microsoft.com/en-us/dotnet/core/extensions/channels>; dotnet/runtime sources of `ConcurrentQueue<T>` and `ConcurrentDictionary<TKey,TValue>` (<https://github.com/dotnet/runtime>)
 > **Model course** - MIT 6.172 L16 (Nondeterministic Parallel Programming), L17 (Synchronization Without Locks); Cornell CS 3410 assignment 11 (Concurrent Hash Table); CMU 15-213 L23 (Synchronization: Advanced)
 
 ---
@@ -107,8 +107,8 @@ using System.Numerics;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 
-[StructLayout(LayoutKind.Explicit, Size = 128)]
-internal struct PaddedLong { [FieldOffset(0)] public long Value; }
+[StructLayout(LayoutKind.Explicit, Size = 128)]   // 128-B stride, value at offset 64: its line holds only padding (rules/11)
+internal struct PaddedLong { [FieldOffset(64)] public long Value; }
 
 public sealed class SpscRing<T>
 {

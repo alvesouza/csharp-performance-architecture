@@ -6,19 +6,46 @@
 \date{}
 
 \lstset{language=[Sharp]C}
-\lstdefinelanguage{asmx}{morekeywords={mov,add,inc,cmp,jg,jle,jne,test,xor,ret,call,jmp,push,pop,sub,lea},sensitive=false,morecomment=[l]{;}}
+\lstdefinelanguage{asmx}{morekeywords={mov,movsxd,movzx,add,sub,inc,dec,cmp,test,xor,and,or,sar,shl,lea,imul,jg,jge,jl,jle,jne,je,jae,jb,jmp,jns,cmovg,ret,call,push,pop,int3,vmovsd,vmovaps,vmulsd,vaddsd,vxorps,movq,movl,movw,movb,leaq,addq,addb,movslq},sensitive=false,morecomment=[l]{;}}
+\newcommand{\obs}{\par\vspace{1pt}{\scriptsize\color{gray}Observed: .NET 10.0.1, Windows x64, Intel Core i7-9750H, \texttt{DOTNET\_JitDisasm}.}\par}
 
 \begin{document}
 
+% =====================================================================
 \begin{frame}
   \titlepage
+\end{frame}
+
+\begin{frame}{Agenda}
+  \begin{columns}[T]
+    \begin{column}{0.5\textwidth}
+      \begin{enumerate}\small
+        \item Motivation: one C\# loop, three machine codes
+        \item The machine model: registers, operands, \texttt{lea}
+        \item Control flow and conditional moves
+        \item Procedures: \texttt{call}/\texttt{ret}, ABIs, the stack frame
+        \item The CLR's additions to the ABI
+        \item How C\# becomes machine code: IL, RyuJIT, tiers, OSR, PGO
+      \end{enumerate}
+    \end{column}
+    \begin{column}{0.5\textwidth}
+      \begin{enumerate}\small\setcounter{enumi}{6}
+        \item Inlining and the throw-helper pattern
+        \item Virtual and interface dispatch; devirtualisation
+        \item Generics: specialised vs.\ shared code
+        \item Worked examples (CS:APP ch.~3, list L03)
+        \item Empirical side: JIT dumps, BenchmarkDotNet, statistics, PMU counters, profiling
+        \item Pitfalls, exercises, lab, readings
+      \end{enumerate}
+    \end{column}
+  \end{columns}
 \end{frame}
 
 \begin{frame}{Where this sits}
   \begin{columns}[T]
     \begin{column}{0.55\textwidth}
       \begin{itemize}
-        \item \textbf{Previous:} Class 02 --- bits, integer and FP representation.
+        \item \textbf{Previous:} Class 02 --- bits, integer and floating-point representation.
         \item \textbf{This class:} the path from C\# to machine code, how to read what the JIT emits,
               and what makes calls cheap or expensive.
         \item \textbf{Next:} Class 04 --- how the core executes that code (pipelines, ILP).
@@ -39,13 +66,16 @@
 \begin{frame}{Learning goals}
   \begin{enumerate}
     \item Trace C\# $\to$ IL $\to$ JIT $\to$ x64/Arm64 machine code, and know when each step happens.
-    \item Read a short x64 listing: registers, addressing modes, loops, calls.
-    \item State the Windows x64, System V and Arm64 argument registers and what a stack frame holds.
-    \item Get the JIT's output with \texttt{DOTNET\_JitDisasm} and \texttt{[DisassemblyDiagnoser]}.
-    \item Explain inlining, virtual/interface dispatch, and (guarded) devirtualisation.
-    \item Use tiered compilation, OSR and Dynamic PGO knobs in experiments.
+    \item Read a short x64 listing: registers, addressing modes, loops, calls, bounds checks.
+    \item State the Windows x64, System V and Arm64 argument registers, which registers a callee must preserve, and what a stack frame holds.
+    \item Get the JIT's output with \texttt{DOTNET\_JitDisasm} and \texttt{[DisassemblyDiagnoser]}, and say which tier you are reading.
+    \item Explain inlining, virtual/interface dispatch, and static and guarded devirtualisation.
+    \item Design a BenchmarkDotNet experiment that isolates one JIT decision, and read its statistics.
   \end{enumerate}
 \end{frame}
+
+% =====================================================================
+\section{Motivation}
 
 \begin{frame}{Motivation: what you write is not what runs}
   \centering
@@ -70,99 +100,261 @@
   \end{itemize}
 \end{frame}
 
-\begin{frame}{x86-64 and Arm64 in one slide}
+\begin{frame}[fragile]{Motivation: one loop, three machine codes}
+\begin{lstlisting}
+static double SumAreas(IShape[] shapes)
+{ double s = 0; foreach (IShape sh in shapes) s += sh.Area(); return s; }
+\end{lstlisting}
+  \centering\footnotesize
+  \begin{tabular}{llcl}
+    \toprule
+    Variant & What the loop body does & Size & Call in loop? \\
+    \midrule
+    \texttt{IShape[]}, PGO off & indirect call through a dispatch cell & 72 B & every element \\
+    \texttt{IShape[]}, PGO on & type test, inlined \texttt{Circle.Area}, fallback & 124 B & if not \texttt{Circle} \\
+    \texttt{SealedCircle[]} & load, two multiplies, add & 61 B & never \\
+    \bottomrule
+  \end{tabular}
+  \obs
+  \begin{itemize}\small
+    \item Same source line, three very different instruction streams. The \emph{bigger} code is the faster one.
+    \item By the end of this class you can read all three listings and predict which one the JIT will give you.
+  \end{itemize}
+\end{frame}
+
+\begin{frame}{Motivation: questions this class answers}
+  \begin{enumerate}
+    \item Why does \texttt{sealed} (or a \texttt{struct} type argument) sometimes make a loop several times faster, and sometimes do nothing?
+    \item A \texttt{Stopwatch} says method \texttt{X} is slow; the benchmark says it is fast. Which code did each one time?
+    \item Why is a five-line ``getter'' free in one place and a real call in another?
+    \item Where do the arguments live when the call happens, and what does a call cost beyond \texttt{call}/\texttt{ret}?
+    \item What did the JIT do with the bounds check in my loop?
+  \end{enumerate}
+  \keyidea{The question is never ``is C\# fast?'' but ``what did the JIT emit for \emph{this} loop, and why?''}
+\end{frame}
+
+% =====================================================================
+\section{Formal setup}
+
+\begin{frame}{Definition: the machine state seen by a program}
+  \textbf{Definition} (ISA view, CS:APP 3.2.1). An instruction-set architecture fixes the state a program can observe and the instructions that change it:
+  \begin{itemize}
+    \item the \textbf{program counter} (\texttt{rip} on x86-64): address of the next instruction;
+    \item the \textbf{integer register file}: 16 registers of 64 bits;
+    \item the \textbf{condition codes} (flags): set by the last arithmetic or compare instruction, read by jumps and \texttt{cmov};
+    \item the \textbf{vector registers} \texttt{xmm0--15} (\texttt{ymm}, \texttt{zmm0--31} with AVX-512), used for \emph{all} scalar \texttt{float}/\texttt{double} work too;
+    \item \textbf{memory}: a byte-addressed array; the OS and hardware make it look this way (Class 08).
+  \end{itemize}
+  \small Caches, pipelines and renaming are \emph{not} part of the ISA: they are invisible to correctness and decisive for speed (Classes 04--06).
+\end{frame}
+
+\begin{frame}{x86-64 integer registers and their views}
+  \centering
+  \begin{tikzpicture}[x=0.16cm,y=0.55cm]
+    \draw[fill=accent!10] (0,0) rectangle (64,1); \node[font=\scriptsize] at (32,0.5) {\texttt{rax} (64 bits)};
+    \draw[fill=accent!20] (32,-1.2) rectangle (64,-0.2); \node[font=\scriptsize] at (48,-0.7) {\texttt{eax} (32)};
+    \draw[fill=accent!30] (48,-2.4) rectangle (64,-1.4); \node[font=\scriptsize] at (56,-1.9) {\texttt{ax}};
+    \draw[fill=accent!40] (56,-3.6) rectangle (64,-2.6); \node[font=\scriptsize] at (60,-3.1) {\texttt{al}};
+    \node[font=\tiny] at (0,1.4) {63}; \node[font=\tiny] at (32,1.4) {31}; \node[font=\tiny] at (64,1.4) {0};
+  \end{tikzpicture}
+
+  \medskip\scriptsize
+  \begin{tabular}{llll}
+    \toprule
+    64 bit & 32 bit & 16 / 8 bit & Typical role (Windows x64) \\
+    \midrule
+    \texttt{rax} & \texttt{eax} & \texttt{ax} / \texttt{al} & return value \\
+    \texttt{rcx rdx r8 r9} & \texttt{ecx edx r8d r9d} & \ldots & arguments 1--4 \\
+    \texttt{rbx rsi rdi rbp r12--15} & \texttt{ebx} \ldots & \ldots & callee-saved \\
+    \texttt{r10 r11} & \texttt{r10d r11d} & \ldots & scratch (\texttt{r11}: dispatch cells) \\
+    \texttt{rsp} & & & stack pointer \\
+    \bottomrule
+  \end{tabular}
+  \begin{itemize}\small
+    \item Writing a 32-bit view (\texttt{mov eax, \ldots}) \textbf{zeroes} the upper 32 bits; writing 8/16-bit views does not (CS:APP 3.4).
+    \item That is why the JIT uses \texttt{eax}, \texttt{edx} for C\# \texttt{int} and \texttt{rax} for \texttt{long} and pointers.
+  \end{itemize}
+\end{frame}
+
+\begin{frame}{x86-64 and Arm64 side by side}
   \centering\scriptsize
   \begin{tabular}{lll}
     \toprule
     & x86-64 & Arm64 (AArch64) \\
     \midrule
     General registers & 16: \texttt{rax rbx rcx rdx rsi rdi rbp rsp r8--r15} & 31: \texttt{x0--x30} (\texttt{w} = low 32) \\
-    32-bit views & \texttt{eax}, \texttt{r8d}, \ldots{} (writes zero the top half) & \texttt{w0}, \ldots \\
     Stack / link & \texttt{rsp}; return address pushed by \texttt{call} & \texttt{sp}; return address in \texttt{x30} (\texttt{lr}) \\
-    Flags & \texttt{rflags} set by most ALU ops & \texttt{nzcv} set only by \texttt{s}-suffixed ops \\
-    Vector / FP & \texttt{xmm0--15} (\texttt{ymm}, \texttt{zmm0--31} with AVX-512) & \texttt{v0--v31} (128-bit) \\
-    Memory operands & ALU ops can read memory & load/store architecture \\
+    Flags & \texttt{rflags} set by most ALU ops & \texttt{nzcv} set only by \texttt{s}-suffixed ops and \texttt{cmp} \\
+    Vector / FP & \texttt{xmm0--15} (\texttt{zmm0--31} with AVX-512) & \texttt{v0--v31} (128-bit) \\
+    Memory operands & ALU ops can read memory directly & load/store architecture \\
+    Instruction length & 1 to 15 bytes & fixed 4 bytes \\
     \bottomrule
   \end{tabular}
   \begin{itemize}\small
-    \item x64 addressing: \texttt{[base + index*scale + disp]}, scale $\in\{1,2,4,8\}$ --- array indexing in one operand (CS:APP 3.4.1).
-    \item \texttt{lea} computes such an address without touching memory: often used for cheap arithmetic.
+    \item .NET runs on both (Windows/Linux/macOS on Arm64). The concepts of this class carry over; the listings look different.
+    \item All listings in this deck are x64 from the course machine. Learn to read one ISA well, then the other is a table lookup.
   \end{itemize}
 \end{frame}
 
-\begin{frame}{Calling conventions}
-  \centering\footnotesize
+\begin{frame}{Definition: operand forms}
+  \textbf{Definition} (CS:APP 3.4.1, Fig.~3.3). An operand is one of
+  \begin{itemize}
+    \item an \textbf{immediate} $\mathit{Imm}$ (a constant in the instruction);
+    \item a \textbf{register} $r_a$, with value $R[r_a]$;
+    \item a \textbf{memory reference} with the general form
+    \[
+      \mathit{Imm}(r_b, r_i, s) \;\longmapsto\; M\big[\,\mathit{Imm} + R[r_b] + R[r_i]\cdot s\,\big],
+      \qquad s \in \{1,2,4,8\}.
+    \]
+  \end{itemize}
+  Missing parts count as 0 (and $s$ as 1). $r_b$ is the \emph{base}, $r_i$ the \emph{index}, $s$ the \emph{scale}.
+  \begin{itemize}\small
+    \item The scale is a 2-bit field in the encoding: \textbf{only} 1, 2, 4, 8 exist. (Two CS:APP exercises forget this: see the worked examples.)
+    \item This one form is exactly ``base of array + index $\times$ element size + offset''.
+  \end{itemize}
+\end{frame}
+
+\begin{frame}{AT\&T syntax (CS:APP) vs.\ Intel syntax (the JIT)}
+  \centering\small
+  \begin{tabular}{lll}
+    \toprule
+    & AT\&T (gcc, CS:APP) & Intel (JIT, Visual Studio) \\
+    \midrule
+    Operand order & \texttt{op src, dst} & \texttt{op dst, src} \\
+    Registers & \texttt{\%rax} & \texttt{rax} \\
+    Immediates & \texttt{\$8} & \texttt{8} \\
+    Memory & \texttt{0x10(\%rcx,\%rdx,4)} & \texttt{[rcx+4*rdx+0x10]} \\
+    Size & suffix: \texttt{movq}, \texttt{movl}, \texttt{movw}, \texttt{movb} & \texttt{qword/dword/word/byte ptr} \\
+    \bottomrule
+  \end{tabular}
+
+  \medskip
+  \begin{itemize}\small
+    \item Same instruction: \texttt{addl 0x10(\%rcx,\%rdx,4), \%eax} $\equiv$ \texttt{add eax, dword ptr [rcx+4*rdx+0x10]}.
+    \item The exercises (CS:APP) use AT\&T and the System V ABI; the JIT listings use Intel syntax and the Windows ABI.
+          Translate deliberately: the \emph{order} flips, nothing else changes meaning.
+  \end{itemize}
+\end{frame}
+
+\begin{frame}{Definition: calling convention (ABI)}
+  \textbf{Definition.} A \emph{calling convention} is the contract between caller and callee that fixes
+  \begin{enumerate}
+    \item where arguments are passed (which registers, then which stack slots);
+    \item where the result is returned;
+    \item which registers the callee must preserve (\textbf{callee-saved}, ``non-volatile'') and which it may destroy (\textbf{caller-saved}, ``volatile'');
+    \item stack alignment and any reserved stack area (Windows: 32-byte shadow space; System V: 128-byte red zone below \texttt{rsp}).
+  \end{enumerate}
+  \small Separately compiled code (your method, the runtime, a native library) interoperates only because both sides obey the same contract.
+  Sources: CS:APP 3.7; Fog \emph{optimizing\_assembly} \S4 (ABI standards, Table 4.1); BOTR \texttt{clr-abi.md}.
+\end{frame}
+
+\begin{frame}{The three conventions you will meet}
+  \centering\scriptsize
   \begin{tabular}{llll}
     \toprule
-    & Windows x64 & System V x64 (Linux, macOS) & Arm64 \\
+    & Windows x64 & System V x64 (Linux, macOS) & Arm64 (AAPCS64) \\
     \midrule
     Integer args & \texttt{rcx rdx r8 r9} & \texttt{rdi rsi rdx rcx r8 r9} & \texttt{x0--x7} \\
     FP args & \texttt{xmm0--3} & \texttt{xmm0--7} & \texttt{v0--v7} \\
     Return & \texttt{rax} / \texttt{xmm0} & \texttt{rax} / \texttt{xmm0} & \texttt{x0} / \texttt{v0} \\
-    Extra & 32-byte shadow space & red zone (native code) & \texttt{lr} holds return address \\
+    Callee-saved & \texttt{rbx rsi rdi rbp r12--15 xmm6--15} & \texttt{rbx rbp r12--r15} & \texttt{x19--x28} (+ fp, lr) \\
+    Extra & 32-byte shadow space & red zone & \texttt{lr} holds return address \\
     \bottomrule
   \end{tabular}
+
+  \medskip
   \begin{itemize}\small
-    \item Managed code follows the platform ABI with CLR additions (BOTR \texttt{clr-abi.md}):
-          \texttt{this} is the first argument; large struct returns use a hidden return buffer;
-          shared generic code may receive a hidden generic-context argument.
-    \item Arguments beyond the registers go on the stack: many parameters or large structs passed by value cost memory traffic.
-    \item Callee-saved registers must be preserved: a call in a hot loop forces spills around it.
+    \item x64 rows: Fog \emph{optimizing\_assembly} Table 4.1 and \S4.3. Note Windows treats \texttt{xmm6--15} as callee-saved: a method that needs many FP registers must save them in its prologue (you will see it in Class 04's 16-accumulator loop).
+    \item Windows x64 counts \emph{positions}, not types: \texttt{F(int a, double b)} puts \texttt{a} in \texttt{ecx} and \texttt{b} in \texttt{xmm1}.
   \end{itemize}
 \end{frame}
 
-\begin{frame}{The stack frame}
+\begin{frame}{Definition: the stack frame}
   \begin{columns}[c]
     \begin{column}{0.42\textwidth}
       \centering
       \begin{tikzpicture}[fr/.style={draw,minimum width=3.6cm,minimum height=0.5cm,font=\scriptsize}]
-        \node[fr,fill=gray!10] at (0,3.0) {caller's frame};
-        \node[fr,fill=accent!10] at (0,2.5) {stack args / shadow space};
+        \node[fr,fill=gray!10] at (0,3.5) {caller's frame};
+        \node[fr,fill=accent!10] at (0,3.0) {stack args 5, 6, \ldots};
+        \node[fr,fill=accent!10] at (0,2.5) {shadow space (32 B)};
         \node[fr,fill=warn!15] at (0,2.0) {return address};
-        \node[fr,fill=accent!20] at (0,1.5) {saved \texttt{rbp} (if framed)};
-        \node[fr,fill=accent!20] at (0,1.0) {saved callee-saved regs};
-        \node[fr,fill=ok!15] at (0,0.5) {locals, spills};
-        \node[fr,fill=accent!10] at (0,0.0) {outgoing args area};
-        \draw[-{Stealth},thick] (2.4,-0.25) node[right,font=\scriptsize] {\texttt{rsp}} -- (1.85,-0.25);
-        \draw[-{Stealth}] (-2.3,3.1) -- (-2.3,-0.2) node[below,font=\tiny] {lower addresses};
+        \node[fr,fill=accent!20] at (0,1.5) {saved callee-saved regs};
+        \node[fr,fill=ok!15] at (0,1.0) {locals, spills};
+        \node[fr,fill=accent!10] at (0,0.5) {outgoing shadow space};
+        \draw[-{Stealth},thick] (2.4,0.25) node[right,font=\scriptsize] {\texttt{rsp}} -- (1.85,0.25);
+        \draw[-{Stealth}] (-2.3,3.7) -- (-2.3,0.3) node[below,font=\tiny] {lower addresses};
       \end{tikzpicture}
     \end{column}
     \begin{column}{0.55\textwidth}
+      \textbf{Definition} (CS:APP 3.7.1). A procedure's \emph{frame} is the stack region it owns between entry and return.
       \begin{itemize}\small
-        \item \texttt{call} pushes the return address and jumps; \texttt{ret} pops it (CS:APP 3.7).
-        \item The prologue saves registers and reserves space; the epilogue undoes it.
-        \item A \emph{leaf} method with few locals may need no frame at all.
-        \item The GC needs to find references in frames and registers: the JIT records where they live (GC info).
-        \item Cost of a call: the prologue/epilogue, argument shuffling, spills around it --- and the
-              optimisations it \emph{prevents}. Inlining removes all of that.
+        \item The \textbf{prologue} pushes callee-saved registers it will use and subtracts from \texttt{rsp};
+              the \textbf{epilogue} undoes both, then \texttt{ret}.
+        \item A \emph{leaf} method (calls nothing) with few live values may need no frame at all.
+        \item The JIT also records, per instruction range, which slots and registers hold object references
+              (GC info), so the GC can find and update them.
       \end{itemize}
     \end{column}
   \end{columns}
 \end{frame}
 
-\begin{frame}[fragile]{Getting the JIT's output}
-\begin{lstlisting}[language=bash]
-# any Release build, .NET 7+ (no special runtime needed)
-DOTNET_JitDisasm="Sum"            dotnet run -c Release   # methods matching "Sum"
-DOTNET_JitDisasmSummary=1         dotnet run -c Release   # list every method jitted + tier
-DOTNET_JitStdOutFile=jit.txt      # send the listing to a file
-DOTNET_TieredCompilation=0        # skip Tier 0 (experiments only)
-\end{lstlisting}
-\begin{lstlisting}
-[DisassemblyDiagnoser(maxDepth: 2, printSource: true)]
-public class DispatchBench { /* ... */ }   // listing saved in BenchmarkDotNet.Artifacts
-\end{lstlisting}
-  \begin{itemize}\small
-    \item With tiering on, \texttt{JitDisasm} prints \emph{every} tier of a method: the header of each listing names the tier --- read the last optimised one.
-    \item \texttt{[DisassemblyDiagnoser]} shows the code that ran in the measured iterations. (PowerShell: \texttt{\$env:DOTNET\_JitDisasm="Sum"}.)
-  \end{itemize}
+\begin{frame}{Definition: IL, JIT, tiers, OSR, PGO}
+  \begin{description}\small
+    \item[IL] Common Intermediate Language: a stack-machine bytecode in the assembly, plus metadata (types, signatures).
+    \item[JIT] RyuJIT compiles one \emph{method} to machine code the first time it is called (Richter ch.~1, Watson ch.~3).
+    \item[Tier] Which compilation of a method is running. \textbf{Tier0}: fast to compile, barely optimised. \textbf{Instrumented Tier0}: Tier0 plus counters.
+          \textbf{Tier1}: fully optimised. \textbf{FullOpts}: optimised without tiering (\texttt{DOTNET\_TieredCompilation=0}).
+    \item[OSR] On-stack replacement: a method stuck in a long loop at Tier0 switches \emph{mid-loop} to optimised code.
+    \item[Dynamic PGO] Profile-guided optimisation from data collected in this very process (on by default since .NET 8):
+          receiver types at call sites, branch and block counts.
+  \end{description}
+  \small Every JIT listing header names its tier. Reading the wrong tier is the most common mistake in this class.
 \end{frame}
 
-\begin{frame}[fragile]{Worked example: summing an \texttt{int[]}}
+% =====================================================================
+\section{Core mechanism}
+
+\begin{frame}{Proposition: where \texttt{a[i]} lives}
   \begin{columns}[T]
-    \begin{column}{0.4\textwidth}
+    \begin{column}{0.48\textwidth}
+      \centering
+      \begin{tikzpicture}[c/.style={draw,minimum height=0.55cm,font=\scriptsize}]
+        \node[c,minimum width=2.4cm,fill=accent!20] (mt) at (0,0) {MethodTable ptr};
+        \node[c,minimum width=1.2cm,fill=accent!10,right=0pt of mt] (len) {Length};
+        \node[c,minimum width=1.2cm,fill=gray!15,right=0pt of len] (pad) {pad};
+        \node[c,minimum width=1.0cm,fill=ok!15,below=0.5cm of mt.south west,anchor=north west] (e0) {\texttt{a[0]}};
+        \node[c,minimum width=1.0cm,fill=ok!15,right=0pt of e0] (e1) {\texttt{a[1]}};
+        \node[c,minimum width=1.0cm,fill=ok!15,right=0pt of e1] (e2) {\texttt{a[2]}};
+        \node[c,minimum width=1.0cm,right=0pt of e2] {\ldots};
+        \node[font=\tiny,above] at (mt.north west) {$+0$};
+        \node[font=\tiny,above] at (len.north west) {$+8$};
+        \node[font=\tiny,above] at (pad.north west) {$+12$};
+        \node[font=\tiny,below] at (e0.south west) {$+16$};
+        \node[font=\tiny,below] at (e1.south west) {$+20$};
+        \node[font=\tiny,below] at (e2.south west) {$+24$};
+      \end{tikzpicture}
+
+      \scriptsize Layout of an \texttt{int[]} on x64 (reference \texttt{a} points at the MethodTable pointer).
+    \end{column}
+    \begin{column}{0.5\textwidth}
+      \textbf{Proposition.} For a one-dimensional array of element size $w$ on x64,
+      $\mathrm{addr}(a[i]) = a + 16 + w\,i$, \quad $\mathrm{addr}(\texttt{Length}) = a + 8$.
+      \textbf{Derivation.}
+      \begin{enumerate}\scriptsize
+        \item Every object starts with an 8-byte MethodTable pointer: offset 0.
+        \item An array stores its 4-byte \texttt{Length} next: offset 8; padding keeps elements 8-aligned: data at 16.
+        \item Elements are contiguous (CS:APP 3.8.1): element $i$ is $w\,i$ bytes after element 0.
+      \end{enumerate}
+      With $w\in\{1,2,4,8\}$ this is \emph{one} operand: \texttt{[rcx+4*rdx+0x10]}.
+    \end{column}
+  \end{columns}
+\end{frame}
+
+\begin{frame}[fragile]{From the proposition to the listing}
+  \begin{columns}[T]
+    \begin{column}{0.46\textwidth}
 \begin{lstlisting}
-static int Sum(int[] a)
+static int SumLen(int[] a)
 {
     int s = 0;
     for (int i = 0; i < a.Length; i++)
@@ -170,177 +362,796 @@ static int Sum(int[] a)
     return s;
 }
 \end{lstlisting}
-      \footnotesize
-      \textbf{Array object (x64):}\\
-      \texttt{[a+0]} method-table pointer\\
-      \texttt{[a+8]} \texttt{Length} (4 bytes, padded)\\
-      \texttt{[a+16]} first element
-    \end{column}
-    \begin{column}{0.57\textwidth}
-\begin{lstlisting}[language=asmx]
-; Tier 1, Windows x64: a in rcx  (typical shape)
-       xor   eax, eax                   ; s = 0
-       xor   edx, edx                   ; i = 0
-       mov   r8d, dword ptr [rcx+0x08]  ; a.Length
-       test  r8d, r8d
-       jle   SHORT DONE
-LOOP:  add   eax, dword ptr [rcx+4*rdx+0x10] ; s += a[i]
-       inc   edx
-       cmp   r8d, edx
-       jg    SHORT LOOP
-DONE:  ret
-\end{lstlisting}
-      \footnotesize
+      \small
       \begin{itemize}
-        \item No bounds check in the loop: \texttt{i < a.Length} proves it (Class 04).
-        \item One load+add, one increment, one compare-and-branch per element.
-        \item Your listing may differ in registers and labels; the structure is what to look for.
+        \item \texttt{[rcx+0x08]}: \texttt{a.Length}.
+        \item \texttt{add rcx, 16}: pointer to \texttt{a[0]}.
+        \item Loop: one load-and-add, pointer bump, count down, branch.
+        \item No bounds check: \texttt{i < a.Length} proves it.
+      \end{itemize}
+    \end{column}
+    \begin{column}{0.52\textwidth}
+\begin{lstlisting}[language=asmx]
+; K03:SumLen(int[]):int (Tier1), 24 bytes
+       xor      eax, eax
+       mov      edx, dword ptr [rcx+0x08]
+       test     edx, edx
+       jle      SHORT G_M000_IG05
+       add      rcx, 16
+G_M000_IG04:
+       add      eax, dword ptr [rcx]
+       add      rcx, 4
+       dec      edx
+       jne      SHORT G_M000_IG04
+G_M000_IG05:
+       ret
+\end{lstlisting}
+      \obs
+      \small The JIT turned \texttt{a[i]} with index arithmetic into a walking pointer (strength reduction) and counts \texttt{edx} down to 0.
+    \end{column}
+  \end{columns}
+\end{frame}
+
+\begin{frame}[fragile]{\texttt{lea}: arithmetic with the address unit}
+  \begin{columns}[T]
+    \begin{column}{0.48\textwidth}
+\begin{lstlisting}
+static long Lea(long p, long q) => q + 3 * p;
+static long Mul9(long x) => x * 9;
+\end{lstlisting}
+\begin{lstlisting}[language=asmx]
+; K03:Lea (Tier1)
+       lea      rax, [rcx+2*rcx]     ; 3p
+       add      rax, rdx             ; + q
+       ret
+; K03:Mul9 (Tier1)
+       lea      rax, [rcx+8*rcx]     ; 9x
+       ret
+\end{lstlisting}
+      \obs
+    \end{column}
+    \begin{column}{0.5\textwidth}
+      \textbf{Definition} (CS:APP 3.5.1). \texttt{lea S, D} writes the \emph{effective address} of \texttt{S} into \texttt{D}, without accessing memory:
+      \[ D \gets \mathit{Imm} + R[r_b] + R[r_i]\cdot s. \]
+      \begin{itemize}\small
+        \item With $r_b = r_i = x$: computes $x(1+s)$, i.e.\ $2x, 3x, 5x, 9x$ in one instruction.
+        \item It also writes a different register than its inputs (\texttt{lea rax, [rcx+r9]} = add + move) and does not touch the flags.
+        \item $q + 3p$ needs two instructions: there is no scale 3, so $3p = p + 2p$ first.
       \end{itemize}
     \end{column}
   \end{columns}
 \end{frame}
 
-\begin{frame}{Tiers, OSR and Dynamic PGO}
+\begin{frame}[fragile]{Proposition: signed division by $2^k$}
+  \begin{columns}[T]
+    \begin{column}{0.44\textwidth}
+\begin{lstlisting}
+static int Div8(int x) => x / 8;
+\end{lstlisting}
+\begin{lstlisting}[language=asmx]
+; K03:Div8 (Tier1)
+       mov      eax, ecx
+       sar      eax, 31      ; 0 or -1
+       and      eax, 7       ; 0 or 7
+       add      eax, ecx     ; x + bias
+       sar      eax, 3       ; >> 3
+       ret
+\end{lstlisting}
+      \obs
+    \end{column}
+    \begin{column}{0.54\textwidth}
+      \textbf{Proposition} (CS:APP 2.3.7). For a two's-complement $x$ and $0<k<w$, C\#'s \texttt{x / (1 << k)}, which rounds toward zero, equals
+      \[ \big(x + b\big) \gg_{\text{arith}} k,\qquad b = \begin{cases} 0 & x\ge 0\\ 2^k-1 & x<0. \end{cases} \]
+      \textbf{Proof sketch.}
+      \begin{enumerate}\small
+        \item $x \gg k$ (arithmetic) is $\lfloor x/2^k\rfloor$: right for $x\ge0$, rounds \emph{down} for $x<0$.
+        \item For $x<0$, $\lceil x/2^k\rceil = \lfloor (x + 2^k - 1)/2^k \rfloor$.
+        \item \texttt{sar eax,31} gives all ones iff $x<0$; \texttt{and 7} turns that into $b$.
+      \end{enumerate}
+      Five 1-cycle instructions replace a divide. Use \texttt{>>} yourself only if you want floor semantics.
+    \end{column}
+  \end{columns}
+\end{frame}
+
+\begin{frame}{Control: condition codes and jumps}
+  \begin{columns}[T]
+    \begin{column}{0.5\textwidth}
+      \textbf{Mechanism} (CS:APP 3.6).
+      \begin{itemize}\small
+        \item \texttt{cmp a, b} computes $a-b$ and sets flags (ZF, SF, CF, OF) without storing it; \texttt{test a, b} does the same with \texttt{and}.
+        \item \texttt{jcc} reads the flags: \texttt{jl/jg} (signed), \texttt{jb/jae} (unsigned), \texttt{je/jne}.
+        \item Arithmetic sets flags too: \texttt{dec edx; jne} needs no \texttt{cmp}.
+      \end{itemize}
+      \textbf{Why bounds checks use \texttt{jae}}: one unsigned compare $i <_u \mathit{len}$ covers both $i\ge0$ and $i<\mathit{len}$ (a negative $i$ is a huge unsigned number).
+    \end{column}
+    \begin{column}{0.48\textwidth}
+      \centering
+      \begin{tikzpicture}[b/.style={draw,rounded corners,fill=accent!10,font=\scriptsize,align=center,minimum width=2.6cm},arr/.style={-{Stealth},thick}]
+        \node[b] (g) at (0,0) {guard: \texttt{test n,n; jle done}};
+        \node[b,fill=ok!15] (body) at (0,-1.2) {loop body};
+        \node[b] (t) at (0,-2.4) {\texttt{dec; jne loop}};
+        \node[b,fill=gray!10] (d) at (0,-3.6) {done};
+        \draw[arr] (g) -- (body); \draw[arr] (body) -- (t); \draw[arr] (t) -- (d);
+        \draw[arr] (t.east) -- ++(0.5,0) |- (body.east);
+        \draw[arr] (g.west) -- ++(-0.5,0) |- (d.west);
+      \end{tikzpicture}
+
+      \scriptsize ``Guarded do-while'' loop shape (CS:APP 3.6.7): exactly the shape of \texttt{SumLen}.
+    \end{column}
+  \end{columns}
+\end{frame}
+
+\begin{frame}[fragile]{Conditional moves}
+  \begin{columns}[T]
+    \begin{column}{0.46\textwidth}
+\begin{lstlisting}
+static int Max(int a, int b) => a > b ? a : b;
+\end{lstlisting}
+\begin{lstlisting}[language=asmx]
+; K03:Max (Tier1)
+       cmp      ecx, edx
+       mov      eax, edx
+       cmovg    eax, ecx
+       ret
+\end{lstlisting}
+      \obs
+    \end{column}
+    \begin{column}{0.52\textwidth}
+      \begin{itemize}\small
+        \item \texttt{cmovg eax, ecx}: copy if ``greater'' --- the \emph{data} depends on the flags, the instruction stream does not.
+        \item Both values are computed; no branch, so nothing to mispredict (CS:APP 3.6.6).
+        \item Trade-off: a branch is free when well predicted, a \texttt{cmov} always pays for both sides and adds a data dependency.
+        \item Whether the JIT emits a branch or \texttt{cmov} is a heuristic: read the listing. Class 05 measures when each wins.
+      \end{itemize}
+    \end{column}
+  \end{columns}
+\end{frame}
+
+\begin{frame}{Procedures: what \texttt{call} and \texttt{ret} do}
   \centering
-  \begin{tikzpicture}[
-      box/.style={draw,rounded corners,fill=accent!10,align=center,font=\scriptsize,minimum height=0.95cm,minimum width=3.1cm},
-      arr/.style={-{Stealth},thick}]
-    \node[box] (t0) at (0,0) {Tier 0 (instrumented)\\counts calls, types, branches};
-    \node[box,fill=ok!15] (t1) at (6,0) {Tier 1\\optimised with profile};
-    \node[box] (osr) at (0,-1.6) {loop in Tier-0 method\\hits OSR patchpoint};
-    \node[box,fill=ok!15] (osrc) at (6,-1.6) {OSR method\\continues the loop optimised};
-    \draw[arr] (t0) -- node[above,font=\tiny]{called enough times; rejit in background} (t1);
-    \draw[arr] (osr) -- node[above,font=\tiny]{iteration count reached} (osrc);
+  \begin{tikzpicture}[fr/.style={draw,minimum width=2.4cm,minimum height=0.45cm,font=\scriptsize},arr/.style={-{Stealth},thick}]
+    \node[font=\scriptsize\bfseries] at (0,2.2) {before \texttt{call}};
+    \node[fr,fill=gray!10] at (0,1.5) {caller data};
+    \node[fr,fill=accent!10] at (0,1.05) {shadow (32 B)};
+    \draw[arr] (1.7,0.83) node[right,font=\tiny]{\texttt{rsp}} -- (1.25,0.83);
+    \node[font=\scriptsize\bfseries] at (4.6,2.2) {after \texttt{call F}};
+    \node[fr,fill=gray!10] at (4.6,1.5) {caller data};
+    \node[fr,fill=accent!10] at (4.6,1.05) {shadow (32 B)};
+    \node[fr,fill=warn!15] at (4.6,0.6) {return address};
+    \draw[arr] (6.3,0.38) node[right,font=\tiny]{\texttt{rsp}} -- (5.85,0.38);
+    \node[font=\scriptsize\bfseries] at (9.2,2.2) {after prologue};
+    \node[fr,fill=gray!10] at (9.2,1.5) {caller data};
+    \node[fr,fill=accent!10] at (9.2,1.05) {shadow (32 B)};
+    \node[fr,fill=warn!15] at (9.2,0.6) {return address};
+    \node[fr,fill=accent!20] at (9.2,0.15) {saved regs};
+    \node[fr,fill=ok!15] at (9.2,-0.3) {locals / out-shadow};
+    \draw[arr] (10.9,-0.52) node[right,font=\tiny]{\texttt{rsp}} -- (10.45,-0.52);
   \end{tikzpicture}
+  \begin{enumerate}\small
+    \item \texttt{call F}: push the address of the next instruction ($\texttt{rsp} \mathrel{-}= 8$), jump to \texttt{F}.
+    \item Prologue: \texttt{push} callee-saved registers it needs; \texttt{sub rsp, n} for locals and the outgoing shadow space.
+    \item Epilogue: \texttt{add rsp, n}; \texttt{pop} in reverse order. \texttt{ret}: pop the return address into \texttt{rip}.
+  \end{enumerate}
+  \small The stack grows towards lower addresses (CS:APP 3.7.2). A frame is popped by moving \texttt{rsp}; nothing is erased.
+\end{frame}
+
+\begin{frame}[fragile]{Windows x64: where is the fifth argument? (L03 Q6)}
+  \begin{columns}[T]
+    \begin{column}{0.47\textwidth}
+\begin{lstlisting}
+[MethodImpl(MethodImplOptions.NoInlining)]
+static long F(long a, long b, long c,
+              long d, long e)
+    => a + b + c + d + e;
+\end{lstlisting}
+\begin{lstlisting}[language=asmx]
+; K03:F (Tier1), 16 bytes
+       add      rcx, rdx
+       add      rcx, r8
+       lea      rax, [rcx+r9]
+       add      rax, qword ptr [rsp+0x28]
+       ret
+\end{lstlisting}
+      \obs
+    \end{column}
+    \begin{column}{0.51\textwidth}
+      \textbf{Derivation} of the offset of \texttt{e} at entry:
+      \begin{enumerate}\small
+        \item \texttt{[rsp]}: return address pushed by \texttt{call}, 8 bytes.
+        \item The caller reserved 32 bytes of shadow space for \texttt{a--d} above it: \texttt{[rsp+0x08]} to \texttt{[rsp+0x27]}.
+        \item The first stack argument follows: $8 + 32 = 40 = \texttt{0x28}$.
+      \end{enumerate}
+      \small
+      \begin{itemize}
+        \item No prologue: a leaf with all values in scratch registers needs no frame.
+        \item \texttt{lea rax, [rcx+r9]}: add and move to the return register in one step.
+        \item System V would pass all five in registers (\texttt{rdi rsi rdx rcx r8}).
+      \end{itemize}
+    \end{column}
+  \end{columns}
+\end{frame}
+
+\begin{frame}[fragile]{A non-leaf method: prologue, callee-saved registers, shadow space}
+  \begin{columns}[T]
+    \begin{column}{0.4\textwidth}
+\begin{lstlisting}
+[MethodImpl(MethodImplOptions.NoInlining)]
+static int Ext(int x) => x + 1;
+
+static int CallInLoop(int[] a)
+{
+    int s = 0;
+    for (int i = 0; i < a.Length; i++)
+        s += Ext(a[i]);
+    return s;
+}
+\end{lstlisting}
+      \small Values that must survive \texttt{call Ext} (\texttt{s}, count, pointer) go to callee-saved \texttt{rbx}, \texttt{rsi}, \texttt{rdi}, which this method must itself save.
+    \end{column}
+    \begin{column}{0.58\textwidth}
+\begin{lstlisting}[language=asmx]
+; K03:CallInLoop (Tier1), excerpt
+       push     rdi
+       push     rsi
+       push     rbx
+       sub      rsp, 32                 ; shadow space for Ext
+       xor      ebx, ebx                ; s
+       mov      esi, dword ptr [rcx+0x08] ; count
+       ...
+       lea      rdi, bword ptr [rcx+0x10] ; &a[0]
+G_M000_IG04:
+       mov      ecx, dword ptr [rdi]    ; arg 1 = a[i]
+       call     [K03:Ext(int):int]
+       add      ebx, eax
+       add      rdi, 4
+       dec      esi
+       jne      SHORT G_M000_IG04
+\end{lstlisting}
+      \obs
+    \end{column}
+  \end{columns}
+\end{frame}
+
+\begin{frame}{What a call costs}
+  \begin{columns}[T]
+    \begin{column}{0.55\textwidth}
+      \textbf{Direct costs} (visible in the listing)
+      \begin{itemize}\small
+        \item \texttt{call}/\texttt{ret} and argument moves;
+        \item prologue/epilogue of the callee (pushes, \texttt{sub rsp});
+        \item in the caller: save/restore of every live value that is in a caller-saved register, or moving it to a callee-saved one (which then needs a push).
+      \end{itemize}
+      \textbf{Indirect costs} (usually larger)
+      \begin{itemize}\small
+        \item the JIT cannot see through the call: no constant folding, no bounds-check removal, no keeping memory values in registers across it;
+        \item a loop with a call is not a candidate for the Class 04 transformations.
+      \end{itemize}
+    \end{column}
+    \begin{column}{0.42\textwidth}
+      \keyidea{A call's price is mostly the optimisations it \emph{blocks}. Inlining removes the call and unblocks them.}
+      \small\medskip
+      The \texttt{CallInLoop} listing: 3 pushes, 32-byte shadow space, a \texttt{call} per element --- versus 4 instructions per element in \texttt{SumLen}, once \texttt{Ext} would be inlined.
+    \end{column}
+  \end{columns}
+\end{frame}
+
+\begin{frame}{The CLR's additions to the platform ABI}
+  BOTR \texttt{clr-abi.md}: managed code follows the platform convention, plus:
+  \begin{enumerate}
+    \item \textbf{\texttt{this}} is the first argument: in \texttt{rcx} on Windows x64, so the declared arguments shift by one.
+    \item \textbf{Hidden return buffer}: a struct too large for \texttt{rax} is returned by the caller passing a pointer to space it owns;
+          the callee writes there and returns the pointer.
+    \item \textbf{Generic context}: shared generic code over reference types receives a hidden argument that identifies the actual instantiation.
+    \item \textbf{GC info}: for every safepoint the JIT records which registers and stack slots hold object references.
+  \end{enumerate}
+  \small The next two frames show items 2 and 3 in real listings. Item 1 is in every instance method you read (e.g.\ \texttt{Combiner.Combine1} in Class 04: \texttt{this} in \texttt{rcx}).
+\end{frame}
+
+\begin{frame}[fragile]{Hidden return buffer: returning a 24-byte struct}
+  \begin{columns}[T]
+    \begin{column}{0.44\textwidth}
+\begin{lstlisting}
+public struct Big { public long A, B, C; }
+
+[MethodImpl(MethodImplOptions.NoInlining)]
+static Big MakeBig(long a)
+    => new Big { A = a, B = a + 1, C = a + 2 };
+\end{lstlisting}
+      \small
+      \begin{itemize}
+        \item The declared argument \texttt{a} arrives in \texttt{rdx}, not \texttt{rcx}.
+        \item \texttt{rcx} is the caller's buffer; the callee fills it and returns its address in \texttt{rax}.
+      \end{itemize}
+    \end{column}
+    \begin{column}{0.54\textwidth}
+\begin{lstlisting}[language=asmx]
+; K03:MakeBig(long):Big (Tier1)
+       lea      rax, [rdx+0x01]
+       lea      r8, [rdx+0x02]
+       mov      qword ptr [rcx], rdx        ; A
+       mov      qword ptr [rcx+0x08], rax   ; B
+       mov      qword ptr [rcx+0x10], r8    ; C
+       mov      rax, rcx                    ; return &buffer
+       ret
+\end{lstlisting}
+      \obs
+      \small Returning large structs by value costs stores and loads through memory. Inlining often makes the buffer disappear.
+    \end{column}
+  \end{columns}
+\end{frame}
+
+\begin{frame}[fragile]{Hidden generic context: shared code for reference types}
+\begin{lstlisting}
+static double SumAreasShared<T>(T[] shapes) where T : class, IShape
+{ double s = 0; for (int i = 0; i < shapes.Length; i++) s += shapes[i].Area(); return s; }
+\end{lstlisting}
+\begin{lstlisting}[language=asmx]
+; K03:SumAreasShared[System.__Canon](System.__Canon[]):double (Tier1), PGO off, excerpt
+       mov      ebx, dword ptr [rdx+0x08]       ; shapes.Length -- the array is in rdx!
+       lea      rsi, bword ptr [rdx+0x10]
+G_M000_IG04:
+       mov      rcx, gword ptr [rsi]
+       mov      r11, 0x7FF7A39C00B0
+       call     [r11]IShape:Area():double:this  ; interface call
+\end{lstlisting}
+  \obs
   \begin{itemize}\small
-    \item Dynamic PGO (default since .NET 8): Tier 0 records which concrete types reach a virtual/interface call
-          and which way branches go; Tier 1 uses it to devirtualise, inline and lay out hot paths.
-    \item OSR (on-stack replacement) means a long-running loop in \texttt{Main} does not stay in Tier-0 code forever.
-    \item Consequence for measurement: a benchmark's steady state includes PGO's decisions. Compare with
-          \texttt{DOTNET\_TieredPGO=0} to see what PGO bought you.
+    \item The method name says \texttt{\_\_Canon}: one body for \emph{every} reference type \texttt{T}.
+    \item \texttt{rcx} carries the generic context, so the declared argument moves to \texttt{rdx}.
+    \item Because \texttt{T} is unknown in the shared body, \texttt{Area()} is an interface call. Contrast: the struct instantiation, later.
   \end{itemize}
 \end{frame}
 
-\begin{frame}[fragile]{Inlining}
-  \begin{columns}[T]
-    \begin{column}{0.5\textwidth}
-\begin{lstlisting}
-[MethodImpl(MethodImplOptions.AggressiveInlining)]
-static int Clamp(int v, int lo, int hi)
-    => v < lo ? lo : (v > hi ? hi : v);
+% ---------------------------------------------------------------------
+\section{The JIT}
 
-static int Get(int[] a, int i)
-{
-    if ((uint)i >= (uint)a.Length)
-        ThrowOutOfRange();          // cold path
-    return a[i];
-}
-[DoesNotReturn, MethodImpl(MethodImplOptions.NoInlining)]
-static void ThrowOutOfRange() => throw new ArgumentOutOfRangeException();
+\begin{frame}{Inside RyuJIT: the phases}
+  \centering
+  \begin{tikzpicture}[node distance=0.25cm and 0.3cm,
+      ph/.style={draw,rounded corners,fill=accent!10,font=\scriptsize,align=center,minimum height=0.95cm,minimum width=1.7cm},
+      arr/.style={-{Stealth},thick}]
+    \node[ph] (imp) {Import\\IL $\to$ IR};
+    \node[ph,right=of imp,fill=ok!15] (inl) {Inline};
+    \node[ph,right=of inl] (mor) {Morph\\(simplify)};
+    \node[ph,right=of mor] (ssa) {SSA + value\\numbering};
+    \node[ph,right=of ssa] (opt) {CSE, range\\checks, loops};
+    \node[ph,right=of opt] (lsra) {Register\\alloc (LSRA)};
+    \node[ph,right=of lsra,fill=gray!10] (emit) {Emit\\+ GC info};
+    \foreach \a/\b in {imp/inl,inl/mor,mor/ssa,ssa/opt,opt/lsra,lsra/emit} \draw[arr] (\a) -- (\b);
+  \end{tikzpicture}
+  \begin{itemize}\small
+    \item Phase list: \texttt{rules/03\_machine-code-jit.md} (``Execution pipeline in .NET''), after Watson ch.~3 and the RyuJIT overview in the runtime docs.
+    \item \textbf{Inlining comes early}: everything after it sees the caller and callee as one body. That is why inlining ``enables'' the rest.
+    \item Value numbering is how the JIT proves two expressions equal (e.g.\ the loop bound and \texttt{a.Length}): the basis of bounds-check removal.
+    \item The register allocator decides spills: with too many live values you will see \texttt{[rsp+\ldots]} traffic in loops.
+    \item Tier0 skips most of these phases; Tier1 runs them all.
+  \end{itemize}
+\end{frame}
+
+\begin{frame}{Tiered compilation as a state machine}
+  \centering
+  \begin{tikzpicture}[
+      st/.style={draw,rounded corners,fill=accent!10,align=center,font=\scriptsize,minimum height=0.95cm,minimum width=2.4cm},
+      arr/.style={-{Stealth},thick}]
+    \node[st] (t0) at (0,0) {Tier0\\quick JIT};
+    \node[st] (i0) at (5.0,0) {Instrumented Tier0\\counts types, blocks};
+    \node[st,fill=ok!15] (t1) at (10.2,0) {Tier1\\optimised + PGO};
+    \node[st] (osr) at (5.0,-1.9) {Tier1-OSR\\mid-loop entry};
+    \node[st,fill=gray!10] (start) at (0,-1.9) {method has a loop};
+    \draw[arr] (t0) -- node[above,font=\tiny]{call count} (i0);
+    \draw[arr] (i0) -- node[above,font=\tiny]{more calls} node[below,font=\tiny]{background rejit} (t1);
+    \draw[arr] (start) -- node[above,font=\tiny]{} (i0.south west);
+    \draw[arr] (i0) -- node[right,font=\tiny]{patchpoint counter expires} (osr);
+    \draw[arr,dashed] (osr) -| node[below,pos=0.25,font=\tiny]{next call uses Tier1} (t1);
+  \end{tikzpicture}
+  \begin{itemize}\small
+    \item Methods \emph{without} loops start at plain Tier0; methods \emph{with} loops start instrumented (observed below).
+    \item OSR lets a call that is already running leave slow code; later calls get the normal Tier1 version.
+    \item The exact thresholds and policy are runtime internals and change between versions: observe them with \texttt{DOTNET\_JitDisasmSummary=1}.
+  \end{itemize}
+\end{frame}
+
+\begin{frame}[fragile]{Observed tier history (L03 Q7)}
+\begin{lstlisting}[language={}]
+ 39: JIT compiled K03:F(long,long,long,long,long) [Tier0, IL size=11, code size=42]
+ 43: JIT compiled K03:SumLen(int[]) [Instrumented Tier0, IL size=24, code size=161]
+ 55: JIT compiled K03:SumAreas(IShape[]) [Instrumented Tier0, IL size=41, code size=262]
+ 92: JIT compiled K03:SumLen(int[]) [Tier1-OSR @0x10 with Synthesized PGO, IL size=24, code size=65]
+ 97: JIT compiled K03:SumAreas(IShape[]) [Tier1-OSR @0x21 with Synthesized PGO, IL size=41, code size=177]
+140: JIT compiled K03:F(long,long,long,long,long) [Instrumented Tier0, IL size=11, code size=42]
+211: JIT compiled K03:F(long,long,long,long,long) [Tier1, IL size=11, code size=16]
+215: JIT compiled K03:SumLen(int[]) [Tier1 with Dynamic PGO, IL size=24, code size=24]
+226: JIT compiled K03:SumAreas(IShape[]) [Tier1 with Dynamic PGO, IL size=41, code size=124]
 \end{lstlisting}
+  {\scriptsize\color{gray}Observed: \texttt{DOTNET\_JitDisasmSummary=1}, .NET 10.0.1, Windows x64; excerpt (other lines and repeated stages omitted).}
+  \begin{itemize}\small
+    \item \texttt{F} (no loop): Tier0 $\to$ instrumented $\to$ Tier1, 42 $\to$ 16 bytes.
+    \item \texttt{SumLen} (loop): instrumented from the start; OSR at IL offset \texttt{0x10} (the loop head); final Tier1 is 24 bytes.
+    \item \texttt{SumAreas}: the final Tier1 is \emph{larger} (124 bytes) than the OSR version: PGO inlined \texttt{Circle.Area} behind a type test.
+  \end{itemize}
+\end{frame}
+
+\begin{frame}[fragile]{What Tier0 code looks like}
+  \begin{columns}[T]
+    \begin{column}{0.58\textwidth}
+\begin{lstlisting}[language=asmx]
+; K03:SumLen (Instrumented Tier0), loop excerpt
+G_M000_IG03:
+       mov      rcx, 0x7FF7A3D7CAA0
+       call     CORINFO_HELP_COUNTPROFILE32
+       mov      rax, gword ptr [rbp+0x10]  ; a
+       mov      ecx, dword ptr [rbp-0x40]  ; i
+       cmp      ecx, dword ptr [rax+0x08]
+       jae      SHORT G_M000_IG08          ; check
+       ...
+       add      eax, dword ptr [rbp-0x3C]  ; s
+       mov      dword ptr [rbp-0x3C], eax
+G_M000_IG04:
+       mov      eax, dword ptr [rbp-0x48]  ; OSR counter
+       ...                                 ; dec, store, test
+       call     CORINFO_HELP_PATCHPOINT
+\end{lstlisting}
+      \obs
     \end{column}
-    \begin{column}{0.47\textwidth}
-      \begin{itemize}\small
-        \item Inlining removes the call and, more importantly, exposes the callee to the caller's optimisations
-              (constant propagation, bounds-check removal, register allocation).
-        \item The JIT decides by heuristics on IL size and benefit; \texttt{AggressiveInlining} is a strong hint, not a guarantee.
-        \item The \textbf{throw-helper} pattern keeps the throw (big, cold) out of a small hot method so it stays inlinable.
-        \item Virtual and interface calls cannot be inlined until they are devirtualised.
+    \begin{column}{0.4\textwidth}
+      \begin{itemize}\scriptsize
+        \item Every local lives in the stack frame (\texttt{[rbp-\ldots]}) and is reloaded each use.
+        \item The bounds check is kept.
+        \item \texttt{COUNTPROFILE32}: block counters for PGO.
+        \item A patchpoint counter, initialised to \texttt{0x3E8} = 1000 in this listing, is decremented each iteration; when it runs out, \texttt{CORINFO\_HELP\_PATCHPOINT} may transfer to OSR code.
+        \item 161 bytes vs.\ 24 bytes at Tier1.
       \end{itemize}
+      \pitfall{Profiling or timing this code and blaming ``the JIT''.}
     \end{column}
   \end{columns}
 \end{frame}
 
-\begin{frame}{Virtual and interface dispatch}
+\begin{frame}{The knobs (environment variables)}
+  \centering\footnotesize
+  \begin{tabular}{ll}
+    \toprule
+    Variable & Effect \\
+    \midrule
+    \texttt{DOTNET\_JitDisasm="Name"} & code of matching methods, every tier (\texttt{"K03:*"}: a class) \\
+    \texttt{DOTNET\_JitDisasmSummary=1} & one line per method jitted, with tier and size \\
+    \texttt{DOTNET\_JitStdOutFile=path} & send that output to a file \\
+    \texttt{DOTNET\_TieredCompilation=0} & no tiers: FullOpts at first call (experiments only) \\
+    \texttt{DOTNET\_TieredPGO=0} & tiering without Dynamic PGO \\
+    \texttt{DOTNET\_TC\_QuickJitForLoops=0} & methods with loops start optimised \\
+    \texttt{DOTNET\_ReadyToRun=0} & ignore precompiled framework code \\
+    \bottomrule
+  \end{tabular}
+
+  \medskip
+  \begin{itemize}\small
+    \item All are in \texttt{rules/03\_machine-code-jit.md}; \texttt{JitDisasm} works with the shipping runtime since .NET 7.
+    \item PowerShell: \texttt{\$env:DOTNET\_JitDisasm="SumLen"; dotnet run -c Release}. Remove the variable afterwards.
+  \end{itemize}
+\end{frame}
+
+% ---------------------------------------------------------------------
+\section{Inlining}
+
+\begin{frame}{Inlining: definition and why it matters}
+  \textbf{Definition.} Inlining replaces a call by a copy of the callee's body, with the arguments substituted.
+
+  \medskip
+  \textbf{Claim} (the enabling transformation). After inlining, every later phase optimises caller and callee together. In particular:
+  \begin{enumerate}\small
+    \item constant arguments propagate into the body (indices become displacements);
+    \item checks in the callee that the caller already implies disappear (value numbering);
+    \item values stay in registers across the former call boundary: no callee-saved pushes, no shadow space;
+    \item a loop that contained the call becomes a plain loop again (Class 04 transformations apply).
+  \end{enumerate}
+  \textbf{The JIT's decision}: heuristics on IL size and estimated benefit; \texttt{AggressiveInlining} raises priority, \texttt{NoInlining} forbids.
+  Virtual and interface calls cannot be inlined until devirtualised.
+\end{frame}
+
+\begin{frame}[fragile]{Worked example (L03 Q10): the throw helper --- problem}
+\begin{lstlisting}
+static int Get(int[] a, int i)            // throw helper
+{ if ((uint)i >= (uint)a.Length) ThrowIndex(); return a[i]; }
+static int GetThrowInline(int[] a, int i) // throw in the body
+{ if ((uint)i >= (uint)a.Length) throw new ArgumentOutOfRangeException(nameof(i)); return a[i]; }
+[DoesNotReturn] static void ThrowIndex() => throw new ArgumentOutOfRangeException("i");
+
+static int UseGet(int[] a)      => Get(a, 3) + Get(a, 5);
+static int UseGetThrow(int[] a) => GetThrowInline(a, 3) + GetThrowInline(a, 5);
+\end{lstlisting}
+  {\footnotesize Source: list L03, Question 10 (original exercise).}
+  \begin{enumerate}[(a)]\small
+    \item In the Tier1 code of \texttt{UseGet}, is \texttt{Get} inlined? Does the JIT keep both its own bounds check and yours?
+    \item What does the throw-helper version save compared with \texttt{UseGetThrow}?
+    \item Why can inlining a small method speed up its caller far more than the saved \texttt{call}/\texttt{ret}?
+  \end{enumerate}
+  \small Method: predict, then read the listing of the caller (the callee's own listing tells you nothing about inlining).
+\end{frame}
+
+\begin{frame}[fragile]{Worked example (L03 Q10): steps and answer}
+  \begin{columns}[T]
+    \begin{column}{0.52\textwidth}
+\begin{lstlisting}[language=asmx]
+; K03:UseGet(int[]):int (Tier1), 37 bytes
+       sub      rsp, 40
+       mov      eax, dword ptr [rcx+0x08] ; Length
+       cmp      eax, 3
+       jle      SHORT G_M000_IG04  ; your check, i=3
+       mov      edx, dword ptr [rcx+0x1C] ; a[3]
+       cmp      eax, 5
+       jle      SHORT G_M000_IG04  ; your check, i=5
+       mov      eax, edx
+       add      eax, dword ptr [rcx+0x24] ; + a[5]
+       add      rsp, 40
+       ret
+G_M000_IG04:
+       call     [K03:ThrowIndex()]
+\end{lstlisting}
+      \obs
+    \end{column}
+    \begin{column}{0.46\textwidth}
+      \begin{enumerate}[(a)]\small
+        \item Inlined twice. Your unsigned test became \texttt{Length <= 3} / \texttt{<= 5}; the JIT dropped its own check because yours dominates the access.
+              Constants folded: $\texttt{0x10}+3\cdot4=\texttt{0x1C}$, $\texttt{0x10}+5\cdot4=\texttt{0x24}$.
+        \item \texttt{UseGetThrow} is also inlined on .NET 10, but is 152 bytes: each copy carries allocate + construct + throw. The helper keeps the hot path at 37 bytes.
+        \item Items 1--3 of the claim, all visible here.
+      \end{enumerate}
+      \small\textbf{Interpretation}: keep \texttt{throw} out of small hot methods; the cold path costs one shared \texttt{call}.
+    \end{column}
+  \end{columns}
+\end{frame}
+
+% ---------------------------------------------------------------------
+\section{Dispatch and devirtualisation}
+
+\begin{frame}[fragile]{Virtual dispatch: the mechanism}
   \centering
   \begin{tikzpicture}[
       cell/.style={draw,minimum width=2.2cm,minimum height=0.45cm,font=\scriptsize},
       arr/.style={-{Stealth},thick}]
     \node[cell,fill=accent!10] (obj) at (0,0) {MT pointer};
     \node[cell] at (0,-0.45) {fields\ldots};
-    \node[font=\scriptsize,above] at (0,0.25) {object};
-    \node[cell,fill=accent!20] (mt) at (4,0.45) {type info};
-    \node[cell,fill=accent!20] at (4,0) {\ldots};
-    \node[cell,fill=warn!15] (slot) at (4,-0.45) {vtable slot \emph{k}};
-    \node[font=\scriptsize,above] at (4,0.7) {method table};
-    \node[cell,fill=ok!15] (code) at (8,-0.45) {\texttt{Circle.Area} code};
-    \draw[arr] (obj.east) -- (mt.west);
+    \node[font=\scriptsize,above] at (0,0.25) {object (\texttt{rcx})};
+    \node[cell,fill=accent!20] at (3.6,0.45) {type info};
+    \node[cell,fill=accent!20] (chunkp) at (3.6,0) {\ldots{} \texttt{+0x40}: chunk ptr};
+    \node[font=\scriptsize,above] at (3.6,0.7) {MethodTable};
+    \node[cell,fill=warn!15] (slot) at (7.2,0) {\texttt{+0x20}: slot};
+    \node[font=\scriptsize,above] at (7.2,0.25) {vtable chunk};
+    \node[cell,fill=ok!15] (code) at (10.6,0) {\texttt{CircleB.Area}};
+    \draw[arr] (obj.east) -- (2.45,0.45);
+    \draw[arr] (chunkp.east) -- (slot.west);
     \draw[arr] (slot.east) -- (code.west);
   \end{tikzpicture}
+
+\begin{lstlisting}[language=asmx]
+; K03:SumBase(ShapeBase[]):double (Tier1), PGO off, loop body excerpt
+       mov      rcx, gword ptr [rsi]            ; load element
+       mov      rax, qword ptr [rcx]            ; 1. MethodTable
+       mov      rax, qword ptr [rax+0x40]       ; 2. vtable chunk
+       call     [rax+0x20]ShapeBase:Area():double:this   ; 3. slot, indirect call
+\end{lstlisting}
+  \obs
+  \small Three \emph{dependent} loads, then an \emph{indirect} branch the predictor must guess (Class 05), and \textbf{no inlining}.
+  (Offsets are this type's; the shape is general: object $\to$ MethodTable $\to$ chunk $\to$ slot.)
+\end{frame}
+
+\begin{frame}[fragile]{Interface dispatch: through a dispatch cell}
+\begin{lstlisting}[language=asmx]
+; K03:SumAreas(IShape[]):double (Tier1), PGO off, 72 bytes, loop
+G_M000_IG04:
+       mov      rcx, gword ptr [rsi]
+       mov      r11, 0x7FF7A39C00A0
+       call     [r11]IShape:Area():double:this
+       vaddsd   xmm6, xmm0, xmm6
+       add      rsi, 8
+       dec      ebx
+       jne      SHORT G_M000_IG04
+\end{lstlisting}
+  \obs
   \begin{itemize}\small
-    \item \textbf{Virtual call}: load MT pointer from the object, load the slot, \texttt{call} through it --- two dependent loads and an \emph{indirect} branch.
-    \item \textbf{Interface call}: goes through a runtime dispatch stub/cell that maps (type, interface method) to code.
-    \item Costs: the loads, an indirect branch the predictor must guess (Class 05), and above all \textbf{no inlining}.
+    \item An interface method has no fixed slot across all implementing types, so the JIT calls through a per-call-site \emph{cell} (address in \texttt{r11}) that the runtime points at a dispatch stub; the stub maps (receiver type, interface method) to code.
+    \item Cost: an indirect call per element, plus the stub's own type check, plus everything a call blocks.
+    \item Note \texttt{xmm6}: the running sum must survive the call, so it lives in a callee-saved register, saved in the prologue.
   \end{itemize}
 \end{frame}
 
-\begin{frame}[fragile]{Devirtualisation: static and guarded}
+\begin{frame}{Devirtualisation: when the target is known statically}
+  \textbf{Definition.} A call is \emph{devirtualised} when the JIT replaces the indirect dispatch by a direct call (which can then be inlined).
+
+  \medskip
+  \textbf{Sufficient conditions} (\texttt{rules/03\_machine-code-jit.md}, ``Devirtualization''):
+  \begin{enumerate}
+    \item the receiver's static type is \texttt{sealed}, or the method is a \texttt{sealed override};
+    \item the exact type is known from a \texttt{new} in the same (inlined) code;
+    \item the call is in code specialised for a \textbf{value type} (generic over a \texttt{struct}, or a struct receiver).
+  \end{enumerate}
+  \textbf{Not sufficient}: the object \emph{happens} to be sealed but the call site only sees \texttt{IShape}.
+  The JIT reasons about the static type at the call site, not about what is in the array.
+\end{frame}
+
+\begin{frame}[fragile]{Static devirtualisation in the listing: \texttt{SealedCircle[]}}
   \begin{columns}[T]
-    \begin{column}{0.48\textwidth}
-      \textbf{Static} (JIT proves the exact type)
-      \begin{itemize}\small
-        \item \texttt{sealed} class or \texttt{sealed override}.
-        \item Exact type known: \texttt{var c = new Circle(); c.Area();}
-        \item Struct receivers and generic \texttt{T : struct} instantiations.
-      \end{itemize}
-      \textbf{Guarded} (Dynamic PGO)
-      \begin{itemize}\small
-        \item Profile says ``almost always \texttt{Circle}'': emit a type test, inline the likely target, keep the indirect call as fallback.
-      \end{itemize}
-    \end{column}
-    \begin{column}{0.5\textwidth}
+    \begin{column}{0.42\textwidth}
 \begin{lstlisting}
-// what guarded devirtualisation conceptually emits
-foreach (IShape s in shapes)
-{
-    if (s.GetType() == typeof(Circle))      // cmp [obj], MT(Circle)
-        total += /* inlined Circle.Area body */;
-    else
-        total += s.Area();                  // interface call
-}
+public sealed class SealedCircle : IShape
+{ public double R;
+  public double Area() => Math.PI * R * R; }
+
+static double SumAreasSealed(SealedCircle[] a)
+{ double s = 0;
+  foreach (var sh in a) s += sh.Area();
+  return s; }
 \end{lstlisting}
-      \small In the listing look for a compare of the MT pointer against a constant, followed by the inlined body.
+    \end{column}
+    \begin{column}{0.56\textwidth}
+\begin{lstlisting}[language=asmx]
+; K03:SumAreasSealed (Tier1), 61 bytes, excerpt
+       vmovsd   xmm1, qword ptr [reloc @RWD00] ; pi
+       add      rcx, 16
+G_M000_IG04:
+       mov      rdx, gword ptr [rcx]          ; sh
+       vmovsd   xmm2, qword ptr [rdx+0x08]    ; sh.R
+       vmulsd   xmm3, xmm2, xmm1              ; R*pi
+       vmulsd   xmm2, xmm3, xmm2              ; *R
+       vaddsd   xmm0, xmm2, xmm0              ; s +=
+       add      rcx, 8
+       dec      eax
+       jne      SHORT G_M000_IG04
+       ret
+\end{lstlisting}
+      \obs
+    \end{column}
+  \end{columns}
+  \small No call, no frame, no saved registers: $\pi$ is hoisted into \texttt{xmm1} once. The field \texttt{R} sits at \texttt{+0x08}, right after the MethodTable pointer.
+  The order $(\pi\cdot R)\cdot R$ is C\#'s left-to-right evaluation of \texttt{Math.PI * R * R}: the JIT does not reorder FP math (Class 04).
+\end{frame}
+
+\begin{frame}{Guarded devirtualisation (GDV): the idea}
+  \begin{columns}[T]
+    \begin{column}{0.5\textwidth}
+      \textbf{Mechanism.} Instrumented Tier0 records which receiver types reach each virtual/interface call site. If one type dominates, Tier1 emits
+      \begin{enumerate}\small
+        \item a compare of the object's MethodTable pointer with that type's;
+        \item on match: the inlined body of that type's method;
+        \item otherwise: the original indirect call (correctness is never lost).
+      \end{enumerate}
+      Default on since .NET 8 (Dynamic PGO).
+    \end{column}
+    \begin{column}{0.48\textwidth}
+      \centering
+      \begin{tikzpicture}[b/.style={draw,rounded corners,font=\scriptsize,align=center,minimum width=2.8cm,minimum height=0.6cm},arr/.style={-{Stealth},thick}]
+        \node[b,fill=accent!10] (ld) at (0,0) {load element \texttt{sh}};
+        \node[b,fill=warn!12] (cmp) at (0,-1.1) {\texttt{[sh] == MT(Circle)?}};
+        \node[b,fill=ok!15] (inl) at (-1.7,-2.4) {inlined \texttt{Circle.Area}};
+        \node[b,fill=gray!15] (call) at (1.7,-2.4) {\texttt{call [r11]} (cold)};
+        \node[b,fill=accent!10] (add) at (0,-3.6) {\texttt{s += result}};
+        \draw[arr] (ld) -- (cmp);
+        \draw[arr] (cmp) -- node[left,font=\tiny]{yes} (inl);
+        \draw[arr] (cmp) -- node[right,font=\tiny]{no} (call);
+        \draw[arr] (inl) -- (add); \draw[arr] (call) -- (add);
+      \end{tikzpicture}
     \end{column}
   \end{columns}
 \end{frame}
 
-\begin{frame}[fragile]{Lab sketch: interface call in a hot loop}
-\begin{lstlisting}
-public interface IShape { double Area(); }
-public class Circle : IShape { public double R; public double Area() => Math.PI*R*R; }
-public sealed class SCircle : IShape { public double R; public double Area() => Math.PI*R*R; }
-
-[DisassemblyDiagnoser(maxDepth: 2)]
-public class DispatchBench
-{
-    private IShape[] _open = default!, _sealed = default!; // [GlobalSetup] fills
-    [Benchmark(Baseline = true)]
-    public double Open() { double t = 0; foreach (var s in _open) t += s.Area(); return t; }
-    [Benchmark]
-    public double Sealed() { double t = 0; foreach (var s in _sealed) t += s.Area();return t;}
-}   // jobs: default vs. DOTNET_TieredPGO=0 (Class 01 config pattern)
+\begin{frame}[fragile]{GDV in the listing: \texttt{IShape[]} of \texttt{Circle}, PGO on}
+  \begin{columns}[T]
+    \begin{column}{0.58\textwidth}
+\begin{lstlisting}[language=asmx]
+; K03:SumAreas(IShape[]) (Tier1 with Dynamic PGO), excerpt
+       mov      rsi, 0x7FF7A3D2AB38       ; MT(Circle)
+       lea      rdi, bword ptr [rcx+0x10]
+G_M000_IG04:
+       mov      rcx, gword ptr [rdi]
+       cmp      qword ptr [rcx], rsi      ; guard
+       jne      SHORT G_M000_IG08
+       vmovsd   xmm0, qword ptr [rcx+0x08]
+       vmulsd   xmm1, xmm0, qword ptr [reloc @RWD00]
+       vmulsd   xmm7, xmm1, xmm0          ; inlined
+G_M000_IG05:
+       vaddsd   xmm6, xmm6, xmm7
+       add      rdi, 8
+       dec      ebx
+       jne      SHORT G_M000_IG04
+       ...                                ; epilogue
+G_M000_IG08:                              ; cold
+       mov      r11, 0x7FF7A39E00D0
+       call     [r11]IShape:Area():double:this
 \end{lstlisting}
-  \begin{itemize}\small
-    \item Note: the array's static type is \texttt{IShape}, so \texttt{sealed} alone does not tell the JIT which class is there: PGO's type profile does.
-    \item Vary the mix (one type vs.\ several types) and watch the guard become less useful.
-  \end{itemize}
+    \end{column}
+    \begin{column}{0.4\textwidth}
+      \obs
+      \begin{itemize}\scriptsize
+        \item Guard: one load and a compare against a constant MethodTable address.
+        \item Hot path: the same three FP instructions as the sealed version.
+        \item The fallback block \texttt{IG08} is placed \emph{after} the epilogue: block layout from the profile keeps the loop compact.
+        \item Cost of keeping the fallback: \texttt{xmm6}/\texttt{xmm7} must survive a possible call, so they are callee-saved and saved in the prologue (124 bytes vs.\ 61).
+      \end{itemize}
+    \end{column}
+  \end{columns}
 \end{frame}
 
-\begin{frame}[fragile]{Generics: shared vs.\ specialised code}
+\begin{frame}[fragile]{GDV with a mixed profile}
+  \begin{columns}[T]
+    \begin{column}{0.55\textwidth}
+\begin{lstlisting}[language=asmx,basicstyle=\ttfamily\fontsize{6.6}{7.6}\selectfont]
+; K03:SumAreasMixed (Tier1), 3 types, loop excerpt
+G_M000_IG04:                          ; Circle path
+       vmovsd   xmm0, qword ptr [rcx+0x08]
+       vmulsd   xmm1, xmm0, qword ptr [reloc @RWD00]
+       vmulsd   xmm0, xmm1, xmm0
+G_M000_IG05:
+       vaddsd   xmm6, xmm6, xmm0
+       add      rdi, 8
+       dec      ebx
+       je       SHORT G_M000_IG08     ; exit
+G_M000_IG06:
+       mov      rcx, gword ptr [rdi]
+       cmp      qword ptr [rcx], rsi      ; MT(Circle)?
+       je       SHORT G_M000_IG04
+G_M000_IG07:                          ; now in the loop
+       mov      r11, 0x7FF7A39E00D8
+       call     [r11]IShape:Area():double:this
+       jmp      SHORT G_M000_IG05
+\end{lstlisting}
+    \end{column}
+    \begin{column}{0.43\textwidth}
+      \obs\ \scriptsize Array: \texttt{Circle}, \texttt{Square}, \texttt{Tri} in random order.
+      \begin{itemize}\scriptsize
+        \item The JIT still guessed \texttt{Circle} (about one third of the elements here), but laid the fallback call \emph{inside} the loop: the profile says it is not cold.
+        \item Two thirds of the elements still pay guard + indirect call; with many types in equal shares (megamorphic) the guard buys little (L03 Q8(e)--(f)).
+      \end{itemize}
+    \end{column}
+  \end{columns}
+\end{frame}
+
+\begin{frame}[fragile]{Generics: one copy per value type}
+  \begin{columns}[T]
+    \begin{column}{0.44\textwidth}
 \begin{lstlisting}
-static double TotalArea<T>(T[] shapes) where T : IShape
+public struct SCircle : IShape
+{ public double R;
+  public double Area() => Math.PI * R * R; }
+
+static double SumAreasStruct<T>(T[] a)
+    where T : struct, IShape
 {
-    double t = 0;
-    foreach (var s in shapes) t += s.Area();   // T = struct: direct call, inlinable
-    return t;                                   // T = class:  shared code, interface call
+    double s = 0;
+    for (int i = 0; i < a.Length; i++)
+        s += a[i].Area();   // constrained call
+    return s;
 }
 \end{lstlisting}
-  \begin{itemize}\small
-    \item For each \textbf{value-type} \texttt{T} the JIT compiles a separate, specialised copy: the call target is known, so it can inline.
-    \item All \textbf{reference-type} instantiations share one copy (canonical form), so the call stays an interface call unless PGO guards it.
-    \item This is why \texttt{where T : struct, IFoo} patterns and \texttt{static abstract} interface members (generic maths) can be as fast as hand-written code.
-    \item Trade-off: one copy per value type = more machine code (I-cache, startup; Class 14).
+    \end{column}
+    \begin{column}{0.54\textwidth}
+\begin{lstlisting}[language=asmx]
+; K03:SumAreasStruct[SCircle](SCircle[]) (Tier1)
+G_M000_IG04:
+       vmovsd   xmm2, qword ptr [rcx]      ; a[i].R
+       vmulsd   xmm3, xmm2, xmm1
+       vmulsd   xmm2, xmm3, xmm2
+       vaddsd   xmm0, xmm2, xmm0
+       add      rcx, 8
+       dec      eax
+       jne      SHORT G_M000_IG04
+\end{lstlisting}
+      \obs
+      \begin{itemize}\scriptsize
+        \item The method name is \texttt{[SCircle]}, not \texttt{[\_\_Canon]}: a specialised copy.
+        \item The struct is stored inline in the array: no object pointer to chase, no guard, no boxing.
+        \item Contrast the \texttt{\_\_Canon} listing earlier: interface call (PGO off) or guard (PGO on).
+      \end{itemize}
+    \end{column}
+  \end{columns}
+\end{frame}
+
+\begin{frame}{Generics: the trade-off}
+  \begin{itemize}
+    \item \textbf{Value-type instantiations} get their own code: the call target is known, so it can be inlined. This is how
+          \texttt{where T : struct, IFoo} and \texttt{static abstract} interface members (generic maths) reach hand-written speed.
+    \item \textbf{Reference-type instantiations} share one \texttt{\_\_Canon} body: smaller code, but calls through \texttt{T} stay indirect unless PGO guards them, and some type-specific operations need a runtime lookup through the generic context.
+    \item \textbf{Cost of specialisation}: one copy per value type means more machine code (instruction cache, startup, Class 14).
   \end{itemize}
+  \keyidea{Devirtualisation routes: \texttt{sealed} or exact type at the call site; \texttt{struct} generics; Dynamic PGO guards. Each one is visible in the listing --- check it.}
 \end{frame}
 
 \begin{frame}{What the JIT keeps improving (.NET 10 / .NET 11)}
@@ -348,69 +1159,579 @@ static double TotalArea<T>(T[] shapes) where T : IShape
     \item Stephen Toub's yearly posts (\emph{Performance Improvements in .NET 10}, \ldots{} \emph{in .NET 11})
           have long JIT sections: deabstraction (devirtualisation, escape analysis / stack allocation),
           bounds-check removal, inlining, loop optimisations.
+    \item Example in this deck: the rule of thumb ``\texttt{a[i + 1]} keeps a bounds check'' is false on .NET 10 for
+          \texttt{i < a.Length - 1} (L03 Q9, observed: no check).
     \item Treat every such claim as a hypothesis for \emph{your} code: reproduce it with
-          \texttt{[DisassemblyDiagnoser]} and a ratio benchmark.
-    \item Prefer writing code the JIT can understand (sealed types, concrete types on hot paths, small methods,
-          simple loops) to fighting it with tricks that the next release may make unnecessary.
+          \texttt{[DisassemblyDiagnoser]} and a ratio benchmark, and state the runtime version.
+    \item Prefer code the JIT can understand (sealed types, concrete types on hot paths, small methods,
+          simple loops) to tricks that the next release may make unnecessary.
   \end{itemize}
-  \keyidea{The question is never ``is C\# fast?'' but ``what did the JIT emit for \emph{this} loop, and why?''}
 \end{frame}
 
-\begin{frame}{Pitfalls}
-  \begin{itemize}
-    \item Reading Tier-0 code (unoptimised) and concluding the JIT is bad.
-    \item Assuming \texttt{AggressiveInlining} always inlines; not checking the listing.
-    \item Expecting \texttt{sealed} to help when the call site only sees an interface type.
-    \item Turning off tiering in production because it ``helped the benchmark''.
-    \item Benchmarks with a single receiver type: PGO makes them look better than a real, polymorphic workload.
-    \item Copying asm from a blog: different CPU, runtime and tier give different code.
+% =====================================================================
+\section{Worked examples}
+
+\begin{frame}{Worked example 1 (CS:APP PP 3.1): operand forms --- problem}
+  {\footnotesize Source: Bryant \& O'Hallaron, CS:APP 3e, \S3.4.1, Practice Problem 3.1, p.~218; solution at the chapter end (p.~361). List L03, Q1.}
+
+  \medskip
+  Assume the following values are stored at the indicated memory addresses and registers:
+
+  \smallskip
+  \centering\small
+  \begin{tabular}{ll@{\qquad}ll}
+    \toprule
+    Address & Value & Register & Value\\
+    \midrule
+    0x100 & 0xFF & \texttt{\%rax} & 0x100\\
+    0x104 & 0xAB & \texttt{\%rcx} & 0x1\\
+    0x108 & 0x13 & \texttt{\%rdx} & 0x3\\
+    0x10C & 0x11 & & \\
+    \bottomrule
+  \end{tabular}
+
+  \medskip\raggedright
+  Fill in the values for the operands: \texttt{\%rax}, \texttt{0x104}, \texttt{\$0x108}, \texttt{(\%rax)}, \texttt{4(\%rax)},
+  \texttt{9(\%rax,\%rdx)}, \texttt{260(\%rcx,\%rdx)}, \texttt{0xFC(,\%rcx,4)}, \texttt{(\%rax,\%rdx,4)}.
+
+  \medskip\small
+  \textbf{Method}: classify each operand (immediate / register / memory), compute the effective address with
+  $\mathit{Imm}+R[r_b]+R[r_i]\cdot s$, then read memory.
+\end{frame}
+
+\begin{frame}{Worked example 1: steps, answer, interpretation}
+  \centering\small
+  \begin{tabular}{llll}
+    \toprule
+    Operand & Kind & Address computation & Value \\
+    \midrule
+    \texttt{\%rax} & register & --- & 0x100 \\
+    \texttt{0x104} & absolute memory & 0x104 & 0xAB \\
+    \texttt{\$0x108} & immediate & --- & 0x108 \\
+    \texttt{(\%rax)} & memory & 0x100 & 0xFF \\
+    \texttt{4(\%rax)} & memory & $4+0x100=0x104$ & 0xAB \\
+    \texttt{9(\%rax,\%rdx)} & memory & $9+0x100+3=0x10C$ & 0x11 \\
+    \texttt{260(\%rcx,\%rdx)} & memory & $260+1+3=264=0x108$ & 0x13 \\
+    \texttt{0xFC(,\%rcx,4)} & memory & $0xFC+4\cdot1=0x100$ & 0xFF \\
+    \texttt{(\%rax,\%rdx,4)} & memory & $0x100+4\cdot3=0x10C$ & 0x11 \\
+    \bottomrule
+  \end{tabular}
+
+  \medskip\raggedright\small
+  \textbf{Answer} as in the book (checked by \texttt{Listas/check/L03-check.py}).
+  \textbf{Interpretation}: the last form is \texttt{a[i]} of an \texttt{int[]}; the JIT adds the 16-byte header as the displacement:
+  \texttt{(\%rax,\%rdx,4)} $\to$ \texttt{[rcx+4*rdx+0x10]}.
+\end{frame}
+
+\begin{frame}[fragile]{Worked example 2 (CS:APP PP 3.5): from assembly back to C --- problem}
+  {\footnotesize Source: CS:APP 3e, \S3.4.3, Practice Problem 3.5, p.~225; solution at the chapter end (p.~363). List L03, Q2.}
+
+  \medskip
+  A function with prototype \texttt{void decode1(long *xp, long *yp, long *zp);} is compiled into assembly code, yielding the following:
+  \begin{columns}[T]
+    \begin{column}{0.45\textwidth}
+\begin{lstlisting}[language=asmx]
+   void decode1(long *xp, long *yp, long *zp)
+   xp in %rdi, yp in %rsi, zp in %rdx
+decode1:
+   movq (%rdi), %r8
+   movq (%rsi), %rcx
+   movq (%rdx), %rax
+   movq %r8, (%rsi)
+   movq %rcx, (%rdx)
+   movq %rax, (%rdi)
+   ret
+\end{lstlisting}
+    \end{column}
+    \begin{column}{0.52\textwidth}
+      \small
+      Parameters \texttt{xp}, \texttt{yp}, and \texttt{zp} are stored in registers \texttt{\%rdi}, \texttt{\%rsi}, and \texttt{\%rdx}, respectively.
+      Write C code for \texttt{decode1} that will have an effect equivalent to the assembly code shown.
+
+      \medskip
+      \textbf{Method}: name each loaded value, then read the stores (AT\&T: source first).
+    \end{column}
+  \end{columns}
+\end{frame}
+
+\begin{frame}[fragile]{Worked example 2: steps, answer, interpretation}
+  \begin{columns}[T]
+    \begin{column}{0.48\textwidth}
+      \begin{enumerate}\small
+        \item Lines 1--3 load $x=$\texttt{*xp} into \texttt{r8}, $y=$\texttt{*yp} into \texttt{rcx}, $z=$\texttt{*zp} into \texttt{rax}.
+        \item Lines 4--6 store $x\to$\texttt{*yp}, $y\to$\texttt{*zp}, $z\to$\texttt{*xp}: a rotation.
+      \end{enumerate}
+\begin{lstlisting}[language=C]
+void decode1(long *xp, long *yp, long *zp) {
+    long x = *xp, y = *yp, z = *zp;
+    *yp = x;
+    *zp = y;
+    *xp = z;
+}
+\end{lstlisting}
+    \end{column}
+    \begin{column}{0.5\textwidth}
+      \textbf{Answer}: as in the book. gcc 15.2 \texttt{-O2} on Windows emits the same three loads and three stores with \texttt{rcx}, \texttt{rdx}, \texttt{r8} (list L03, check program \texttt{csapp\_ch3.c}).
+
+      \medskip
+      \textbf{Interpretation}: all loads come first because the pointers may \emph{alias}. If \texttt{yp == zp}, storing \texttt{*yp} before reading \texttt{*zp} would change the result.
+      The compiler must assume the worst unless it can prove otherwise --- the same reason the JIT keeps a \texttt{ref} accumulator in memory (Class 04, \texttt{combine3}).
+    \end{column}
+  \end{columns}
+\end{frame}
+
+\begin{frame}{Worked example 3 (CS:APP PP 3.6 and 3.37): \texttt{lea} and scaled indexing --- problem}
+  {\footnotesize Sources: CS:APP 3e \S3.5.1, PP 3.6, pp.~228--229 (solution pp.~363--364); \S3.8.2, PP 3.37, p.~294 (solution p.~377). List L03, Q3 and Q5.}
+
+  \medskip
+  \textbf{PP 3.6.} Suppose \texttt{\%rbx} holds value $p$ and \texttt{\%rdx} holds value $q$. Fill in formulas for the value stored in \texttt{\%rax}:
+  \texttt{leaq 9(\%rdx), \%rax}; \texttt{leaq (\%rdx,\%rbx), \%rax}; \texttt{leaq (\%rdx,\%rbx,3), \%rax};
+  \texttt{leaq 2(\%rbx,\%rbx,7), \%rax}; \texttt{leaq 0xE(,\%rdx,3), \%rax}; \texttt{leaq 6(\%rbx,\%rdx,7), \%rax}.
+
+  \medskip
+  \textbf{PP 3.37} (one row). $x_P$, the address of short integer array \texttt{P}, and long integer index \texttt{i} are in \texttt{\%rdx} and \texttt{\%rcx}.
+  Give the type, a formula for the value, and an assembly-code implementation of \texttt{P[i * 6 - 5]} (result in \texttt{\%ax}).
+
+  \medskip\small
+  \textbf{Method}: apply $\mathit{Imm}+R[r_b]+R[r_i]\cdot s$; then check every scale against the encoding rule $s\in\{1,2,4,8\}$.
+\end{frame}
+
+\begin{frame}{Worked example 3: steps and the two book corrections}
+  \begin{enumerate}\small
+    \item PP 3.6 formulas: $9+q$; $q+p$; $q+3p$; $2+8p$; $14+3q$; $6+p+7q$ (as in the book).
+    \item \textbf{Correction 1.} Rows 3, 5, 6 use scales 3 and 7, which no x86-64 encoding has. GNU \texttt{as} rejects them
+          (observed: ``\texttt{Error: expecting scale factor of 1, 2, 4, or 8: got `3'}''). Read them as formula practice.
+          A compiler gets $q+3p$ legally: \texttt{lea rax, [rcx+2*rcx]; add rax, rdx} --- exactly the JIT's \texttt{K03:Lea} listing.
+    \item PP 3.37: \texttt{P[i*6-5]} is a \texttt{short} at $x_P + 2(6i-5) = x_P + 12i - 10$.
+    \item \textbf{Correction 2.} The book's solution writes \texttt{movw -10(\%rdx,\%rcx,12),\%ax}: scale 12 does not exist.
+          Rewrite $12i-10 = -10 + 4\cdot(3i)$:
+          \texttt{leaq (\%rcx,\%rcx,2),\%rax} then \texttt{movw -10(\%rdx,\%rax,4),\%ax}. gcc emits this two-instruction form (observed).
+  \end{enumerate}
+  \small\textbf{Interpretation}: the address unit does a lot (\texttt{lea} is the JIT's multiply-by-3/5/9), but only with legal scales;
+  everything else costs an extra instruction. Corrections from list L03 (Q3, Q5).
+\end{frame}
+
+\begin{frame}[fragile]{Worked example 4 (CS:APP PP 3.33): types from the calling convention --- problem}
+  {\footnotesize Source: CS:APP 3e, \S3.7.3, Practice Problem 3.33, pp.~282, 284; solution at the chapter end (pp.~375--376). List L03, Q4.}
+
+  \begin{columns}[T]
+    \begin{column}{0.52\textwidth}
+      \small
+      A C function \texttt{procprob} has four arguments \texttt{u}, \texttt{a}, \texttt{v}, and \texttt{b}. Each is either a signed number or a pointer to a signed number, where the numbers have different sizes. The function has the following body:
+\begin{lstlisting}[language=C]
+*u += a;
+*v += b;
+return sizeof(a) + sizeof(b);
+\end{lstlisting}
+    \end{column}
+    \begin{column}{0.45\textwidth}
+      \small It compiles to the following x86-64 code:
+\begin{lstlisting}[language=asmx]
+1 procprob:
+2   movslq  %edi, %rdi
+3   addq    %rdi, (%rdx)
+4   addb    %sil, (%rcx)
+5   movl    $6, %eax
+6   ret
+\end{lstlisting}
+    \end{column}
+  \end{columns}
+  \small Determine a valid ordering and types of the four parameters. There are two correct answers.
+  (System V: arguments in \texttt{\%rdi}, \texttt{\%rsi}, \texttt{\%rdx}, \texttt{\%rcx}, \ldots; \texttt{movslq} sign-extends 4 bytes to 8.)
+\end{frame}
+
+\begin{frame}{Worked example 4: steps, answer, interpretation}
+  \begin{enumerate}\small
+    \item Line 3: argument 1 (\texttt{\%edi}, 4-byte signed, sign-extended) is added to the 8 bytes at argument 3 (\texttt{\%rdx}): an \texttt{int} added through a \texttt{long *}.
+    \item Line 4: the low byte of argument 2 (\texttt{\%sil}) is added to the byte at argument 4 (\texttt{\%rcx}): the target is a \texttt{char *}.
+    \item Line 5: $6 = 4 + \texttt{sizeof(second number)}$, so the second number is 2 bytes: a \texttt{short}.
+    \item The two statements are independent, so either may be line 3.
+  \end{enumerate}
+  \textbf{Answer}: \texttt{int procprob(int a, short b, long *u, char *v)} or \texttt{int procprob(int b, short a, long *v, char *u)} (as in the book).
+
+  \medskip\small
+  \textbf{Interpretation}: registers carry position, sub-register names carry size, and \texttt{movs}/\texttt{movz} carry signedness.
+  Under Windows x64 the same four arguments would arrive in \texttt{rcx}, \texttt{rdx}, \texttt{r8}, \texttt{r9}.
+\end{frame}
+
+\begin{frame}{Worked example 5 (L03 Q8): which calls are devirtualised? --- problem}
+  {\footnotesize Source: list L03, Question 8 (original exercise on devirtualisation).}
+
+  \medskip
+  With \texttt{IShape}, \texttt{Circle : IShape} (not sealed), \texttt{SealedCircle : IShape} (sealed) and \texttt{struct SCircle : IShape},
+  classify each call site as \emph{direct (inlinable)}, \emph{guarded} or \emph{indirect}, assuming Tier1 with Dynamic PGO:
+  \begin{enumerate}[(a)]\small
+    \item \texttt{IShape s = new Circle \{ R = 1 \}; return s.Area();} (in one method).
+    \item \texttt{double M(SealedCircle c) => c.Area();}
+    \item \texttt{double M(Circle c) => c.Area();} where \texttt{Circle.Area} is \texttt{virtual} and the program also has \texttt{class BigCircle : Circle}.
+    \item \texttt{SumAreas<SCircle>(SCircle[] a)} with \texttt{where T : struct, IShape}.
+    \item \texttt{SumAreas(IShape[] shapes)} where the profile shows 90\% \texttt{Circle}, 10\% \texttt{Square}.
+    \item The same with 20 shape types in equal shares.
+  \end{enumerate}
+  \small\textbf{Method}: for each site ask (1) is the exact type provable from the static type or a \texttt{new}? (2) if not, does one type dominate the profile?
+\end{frame}
+
+\begin{frame}{Worked example 5: answer and interpretation}
+  \centering\footnotesize
+  \begin{tabular}{clll}
+    \toprule
+    & Static proof? & Profile & Result \\
+    \midrule
+    (a) & yes: \texttt{new Circle} here & --- & direct \\
+    (b) & yes: \texttt{sealed} & --- & direct \\
+    (c) & no: may be a \texttt{BigCircle} & dominant type? & guarded, else indirect \\
+    (d) & yes: value-type instantiation & --- & direct (listing: no call) \\
+    (e) & no & 90\% \texttt{Circle} & guarded (\texttt{cmp [rcx], MT}) \\
+    (f) & no & flat & mostly indirect \\
+    \bottomrule
+  \end{tabular}
+
+  \medskip\raggedright\small
+  \textbf{Interpretation}: devirtualisation pays because it enables inlining. Once inlined, \texttt{Math.PI * R * R} joins the caller's loop:
+  $\pi$ is hoisted, \texttt{R} is one load, the sum stays in a register, and no registers need saving around a call.
+  The measured value of that is on the BenchmarkDotNet frame below.
+\end{frame}
+
+\begin{frame}[fragile]{Worked example 6 (L03 Q9): where does the bounds check survive? --- problem}
+  {\footnotesize Source: list L03, Question 9 (original exercise on bounds-check elimination).}
+
+  Predict, for each method, whether the Tier1 loop body contains a bounds check (\texttt{cmp} + \texttt{jae} to \texttt{CORINFO\_HELP\_RNGCHKFAIL}).
+\begin{lstlisting}
+static int SumLen(int[] a)   { int s = 0; for (int i = 0; i < a.Length; i++) s += a[i]; return s; }
+static int SumN(int[] a, int n) { int s = 0; for (int i = 0; i < n; i++) s += a[i]; return s; }
+static int SumPairs(int[] a) { int s = 0; for (int i = 0; i < a.Length - 1; i++) s += a[i] + a[i + 1]; return s; }
+static int SumSlice(int[] a, int n)
+{ ReadOnlySpan<int> s = a.AsSpan(0, n); int t = 0; for (int i = 0; i < s.Length; i++) t += s[i]; return t; }
+\end{lstlisting}
+  \small\textbf{Method}: a check can go when the JIT proves $0\le i<\mathit{len}$ from facts about the \emph{same} array or span; otherwise look for a one-time guard (loop cloning).
+\end{frame}
+
+\begin{frame}[fragile]{Worked example 6: \texttt{SumN} --- the JIT clones the loop}
+  \begin{columns}[T]
+    \begin{column}{0.55\textwidth}
+\begin{lstlisting}[language=asmx]
+; K03:SumN(int[],int):int (FullOpts), excerpt
+       test     rcx, rcx              ; a != null
+       je       SHORT G_M000_IG06
+       cmp      dword ptr [rcx+0x08], edx ; Length >= n
+       jl       SHORT G_M000_IG06
+       add      rcx, 16
+G_M000_IG04:                          ; fast copy
+       add      eax, dword ptr [rcx]
+       add      rcx, 4
+       dec      edx
+       jne      SHORT G_M000_IG04
+       ...
+G_M000_IG06:                          ; slow copy
+       cmp      r8d, dword ptr [rcx+0x08]
+       jae      SHORT G_M000_IG07     ; check
+       mov      r10d, r8d
+       add      eax, dword ptr [rcx+4*r10+0x10]
+\end{lstlisting}
+      {\scriptsize\color{gray}Observed: .NET 10.0.1, \texttt{DOTNET\_TieredCompilation=0}.}
+    \end{column}
+    \begin{column}{0.43\textwidth}
+      \textbf{Answer} (all observed on .NET 10):
+      \begin{itemize}\small
+        \item \texttt{SumLen}: no check (4-instruction loop, earlier frame).
+        \item \texttt{SumN}: \emph{loop cloning}: one guard (\texttt{a != null \&\& Length >= n}) selects a check-free copy; the slow copy keeps the check so the exception is thrown at the right iteration.
+        \item \texttt{SumPairs}: no check: $i<\mathit{len}-1 \Rightarrow i+1<\mathit{len}$.
+        \item \texttt{SumSlice}: one check at \texttt{AsSpan}, none in the loop.
+      \end{itemize}
+      \small\textbf{Interpretation}: predict, then read the listing of your runtime; .NET 10 proves more than older rules of thumb say.
+    \end{column}
+  \end{columns}
+\end{frame}
+
+% =====================================================================
+\section{Empirical side}
+
+\begin{frame}[fragile]{Getting the JIT's output}
+\begin{lstlisting}[language=bash]
+# any Release build, .NET 7+ (no special runtime needed); PowerShell: $env:NAME="value"
+DOTNET_JitDisasm="K03:*"      dotnet run -c Release   # every method of class K03, every tier
+DOTNET_JitDisasmSummary=1     dotnet run -c Release   # list of methods jitted, with tier and size
+DOTNET_JitStdOutFile=jit.txt                          # write to a file instead of stdout
+DOTNET_TieredPGO=0                                    # same, without Dynamic PGO
+\end{lstlisting}
+\begin{lstlisting}
+[DisassemblyDiagnoser(maxDepth: 2, printSource: true)]
+public class DispatchBench { /* ... */ }   // listing of the measured code, in BenchmarkDotNet.Artifacts
+\end{lstlisting}
+  \begin{itemize}\small
+    \item With tiering on, \texttt{JitDisasm} prints \emph{every} tier; read the \emph{last} listing whose header says \texttt{Tier1} (or \texttt{FullOpts}).
+    \item Background tier-up compiles on another thread: lines of two listings can interleave in the output. Re-run if a listing looks scrambled.
+    \item Run the method enough times (and with pauses) to reach Tier1: the course's dump program loops 8 rounds with 200 ms sleeps.
   \end{itemize}
 \end{frame}
+
+\begin{frame}{BenchmarkDotNet methodology: what it does for you}
+  \centering
+  \begin{tikzpicture}[node distance=0.25cm and 0.3cm,
+      ph/.style={draw,rounded corners,fill=accent!10,font=\scriptsize,align=center,minimum height=0.9cm,minimum width=1.8cm},
+      arr/.style={-{Stealth},thick}]
+    \node[ph] (gen) {generate +\\build a project};
+    \node[ph,right=of gen] (proc) {new process\\per job};
+    \node[ph,right=of proc] (pilot) {pilot: choose\\invocations/iter};
+    \node[ph,right=of pilot] (warm) {warm-up\\iterations};
+    \node[ph,right=of warm,fill=ok!15] (act) {measured\\iterations};
+    \node[ph,right=of act,fill=gray!10] (stat) {outliers,\\statistics};
+    \foreach \a/\b in {gen/proc,proc/pilot,pilot/warm,warm/act,act/stat} \draw[arr] (\a) -- (\b);
+  \end{tikzpicture}
+  \begin{itemize}\small
+    \item \textbf{Job} = runtime + JIT settings + environment variables. A ``PGO off'' job is just \texttt{DOTNET\_TieredPGO=0} in that process.
+    \item Warm-up runs long enough for tier-up: the measured iterations run Tier1 code (with PGO, if on).
+    \item Returning the result from the benchmark method makes BDN consume it: the JIT cannot delete the work.
+    \item \textbf{Design rule}: one JIT decision per comparison. Same data, same loop, one difference (PGO on/off; sealed or not; struct or class).
+  \end{itemize}
+\end{frame}
+
+\begin{frame}[fragile]{The experiment: one call site, two jobs}
+\begin{lstlisting}
+[Config(typeof(PgoConfig))]
+public class DispatchBench
+{
+    private class PgoConfig : ManualConfig
+    {
+        public PgoConfig()
+        {
+            AddJob(Job.Default.WithId("PGO-on"));
+            AddJob(Job.Default.WithId("PGO-off").AsBaseline()
+                .WithEnvironmentVariables(new EnvironmentVariable("DOTNET_TieredPGO", "0")));
+        }
+    }
+    [Benchmark] public double InterfaceMono()  => K03.SumAreas(_mono);       // IShape[] of Circle
+    [Benchmark] public double InterfaceMixed() => K03.SumAreasMixed(_mixed); // 3 types, random
+    [Benchmark] public double SealedDirect()   => K03.SumAreasSealed(_sealed);
+    [Benchmark] public double StructGeneric()  => K03.SumAreasStruct(_struct);
+}   // N = 10,000 elements; with a baseline JOB, Ratio = PGO-on / PGO-off for each method
+\end{lstlisting}
+  \small Code: scratch project of this deck (same pattern as the lab, \texttt{Labs/Bench/Lab03/}).
+\end{frame}
+
+\begin{frame}{Measured: dispatch variants, PGO on vs.\ off}
+  \centering\footnotesize
+  \begin{tabular}{lrrrrc}
+    \toprule
+    Method & PGO off & PGO on & ns/elem (on) & Ratio & RatioSD \\
+    \midrule
+    \texttt{InterfaceMono}  & 71.77 $\mu$s & 29.26 $\mu$s & 2.9 & \textbf{0.41} & 0.06 \\
+    \texttt{InterfaceMixed} & 212.45 $\mu$s & 141.33 $\mu$s & 14.1 & 0.67 & 0.05 \\
+    \texttt{SealedDirect}   & 25.29 $\mu$s & 22.82 $\mu$s & 2.3 & 0.91 & 0.12 \\
+    \texttt{StructGeneric}  & 18.16 $\mu$s & 16.22 $\mu$s & 1.6 & 0.90 & 0.06 \\
+    \bottomrule
+  \end{tabular}
+
+  \smallskip
+  {\scriptsize\color{gray}Measured: BenchmarkDotNet 0.15.8, DefaultJob, .NET 10.0.1 (RyuJIT x86-64-v3), Windows 11, Intel Core i7-9750H; $N=10{,}000$; Error columns in the scratch report.}
+  \begin{itemize}\small\raggedright
+    \item PGO buys $2.4\times$ on the monomorphic interface site (lab target: Ratio $\le 0.5$): the guard plus inlined body of the GDV listing.
+    \item The mixed site gains less (0.67) and stays $5\times$ slower per element than mono: two thirds of the elements still take guard + indirect call, and a random receiver type is hard to predict (hypothesis for Class 05 / PMU counters).
+    \item Sealed and struct are already direct without PGO: their ratios stay near 1 (within about one RatioSD).
+  \end{itemize}
+\end{frame}
+
+\begin{frame}{Reading the statistics}
+  \begin{itemize}
+    \item \textbf{Mean} and \textbf{Median}: centre of the per-operation times; prefer the median if the distribution is skewed.
+    \item \textbf{Error}: half-width of the 99.9\% confidence interval of the mean. Two means whose intervals overlap are not shown to differ.
+    \item \textbf{StdDev}, and $\mathrm{CV}=\sigma/\mu$: run-to-run noise. If CV is of the order of the effect you claim, the machine is too noisy for it.
+    \item \textbf{Ratio} / \textbf{RatioSD}: the method's time over the baseline's, computed per run. Report the ratio, with CPU and runtime; absolute ns do not transfer between machines.
+    \item Statistical tests between two configurations exist in BDN (\texttt{StatisticalTestColumn}); use them when the effect is small.
+  \end{itemize}
+  \small Reference: \texttt{rules/01\_measurement.md} (``Statistics to read''); BenchmarkDotNet documentation.
+\end{frame}
+
+\begin{frame}{PMU counters: why the fast version is fast}
+  \begin{itemize}
+    \item The CPU's performance-monitoring unit counts events: cycles, instructions retired, branch mispredictions, cache misses.
+    \item In BDN: \texttt{[HardwareCounters(HardwareCounter.InstructionRetired, HardwareCounter.BranchMispredictions, \ldots)]}.
+          On Windows it uses ETW and needs an elevated (administrator) process; on Linux, \texttt{perf stat} gives the same counters.
+    \item What to expect for this experiment (hypotheses to test, not measured here):
+      \begin{itemize}\small
+        \item fewer \emph{instructions per element} with GDV/sealed (no call, no stub, no prologue);
+        \item for \texttt{InterfaceMixed}, mispredicted \emph{indirect} branches when the receiver type is random (Class 05).
+      \end{itemize}
+    \item Instructions per element and IPC turn ``it is faster'' into ``it executes $k$ fewer instructions per element at the same IPC''.
+  \end{itemize}
+  \small Not run for this deck (the course machine was not elevated); the lab asks you to try.
+\end{frame}
+
+\begin{frame}{Profiling: finding the call site that matters}
+  \begin{itemize}
+    \item A microbenchmark answers ``how fast is this loop''; a \textbf{profiler} answers ``which loop matters'' (Amdahl, Class 01).
+    \item CPU sampling: PerfView or \texttt{dotnet-trace} on Windows, \texttt{perf} on Linux; look for time in runtime dispatch helpers and stubs, or in Tier0 code.
+    \item JIT events in the trace (method jitting started/finished, with tier) show what was compiled and when: a hot method still at Tier0 after start-up is a finding.
+    \item Then go back to the listing of that one method.
+  \end{itemize}
+  \pitfall{Profiling a short run: most samples land in Tier0 code and in the JIT itself. Profile the steady state.}
+\end{frame}
+
+\begin{frame}{Threats to validity for JIT experiments}
+  \begin{enumerate}\small
+    \item \textbf{Wrong tier}: \texttt{Stopwatch} around the first calls measures Tier0/instrumented code and OSR transitions.
+    \item \textbf{Monomorphic benchmark, polymorphic production}: a one-type array flatters GDV; build the type mix your application has.
+    \item \textbf{Inlining into the harness}: mark the method under test \texttt{NoInlining} if the question is about its own code.
+    \item \textbf{Dead-code elimination}: return the result; never discard it.
+    \item \textbf{Runtime version}: .NET 8, 10 and 11 emit visibly different code; state it.
+    \item \textbf{Frequency and noise}: laptops boost and throttle; compare methods within one run, as ratios.
+    \item \textbf{Code alignment}: the listings show \texttt{align} padding before loops; a loop crossing a fetch boundary can shift timings by a few percent between builds.
+  \end{enumerate}
+\end{frame}
+
+% =====================================================================
+\section{Pitfalls}
+
+\begin{frame}{Pitfalls (1/3): reading the wrong code}
+  \begin{itemize}
+    \item Reading Tier0 or instrumented code and concluding the JIT is bad. Check the header: \texttt{(Tier1)}, \texttt{(Tier1 with Dynamic PGO)} or \texttt{(FullOpts)}.
+    \item Reading the callee's listing to decide whether it was inlined. Inlining is visible only in the \emph{caller}.
+    \item Copying asm from a blog: different CPU, runtime and tier give different code.
+    \item Forgetting \texttt{this} or a hidden argument when matching registers to parameters (\texttt{MakeBig}: \texttt{a} in \texttt{rdx}).
+  \end{itemize}
+\end{frame}
+
+\begin{frame}{Pitfalls (2/3): devirtualisation myths}
+  \begin{itemize}
+    \item ``\texttt{sealed} makes interface calls fast.'' Only where the call site's \emph{static} type is the sealed class.
+    \item Benchmarks with a single receiver type: PGO makes them look better than a real, polymorphic workload.
+    \item Expecting struct-like specialisation from generics over classes: \texttt{\_\_Canon} code is shared.
+    \item \texttt{AggressiveInlining} everywhere: code growth, I-cache pressure, and it is still only a hint.
+  \end{itemize}
+  \pitfall{A ``sealed vs.\ open'' benchmark through \texttt{IShape[]} measures nothing about \texttt{sealed}: both sites see only the interface.}
+\end{frame}
+
+\begin{frame}{Pitfalls (3/3): changing the runtime to win a benchmark}
+  \begin{itemize}
+    \item Turning off tiering in production because it ``helped the benchmark'': start-up gets slower and PGO is lost.
+    \item Turning off PGO to ``stabilise'' measurements, then shipping with it on: you measured a different program.
+    \item Measuring PGO effects with too few calls: the method never leaves Tier0.
+    \item Comparing two runs taken at different times instead of two methods in one run.
+  \end{itemize}
+\end{frame}
+
+% =====================================================================
+\section{In-class exercises}
+
+\begin{frame}{Exercise 1}
+  A static method \texttt{long G(long a, long b, long c, long d, long e, long f)} is called on Windows x64.
+  \begin{enumerate}[(a)]
+    \item Where are \texttt{e} and \texttt{f} at the first instruction of \texttt{G}?
+    \item Where would they be under System V?
+  \end{enumerate}
+  \pause
+  \begin{block}{Answer}
+    (a) Return address at \texttt{[rsp]}, 32 bytes of shadow space, then the stack arguments in order:
+    \texttt{e} at \texttt{[rsp+0x28]} ($8+32=40$), \texttt{f} at \texttt{[rsp+0x30]} ($40+8$).
+    (b) In registers: \texttt{r8} and \texttt{r9} (System V passes six integer arguments in \texttt{rdi rsi rdx rcx r8 r9}).
+  \end{block}
+\end{frame}
+
+\begin{frame}{Exercise 2}
+  \texttt{long[] a} is in \texttt{rcx} and \texttt{int i} (already sign-extended) in \texttt{rdx}. Write the single memory operand for \texttt{a[i]} and for \texttt{a.Length}.
+  What changes for a \texttt{short[]}?
+  \pause
+  \begin{block}{Answer}
+    $\mathrm{addr}(a[i]) = a + 16 + 8i$: \texttt{qword ptr [rcx+8*rdx+0x10]}; length: \texttt{dword ptr [rcx+0x08]}.
+    For \texttt{short[]}: \texttt{word ptr [rcx+2*rdx+0x10]} (usually loaded with \texttt{movsx} to a 32-bit register); the length is still at \texttt{+0x08}.
+  \end{block}
+\end{frame}
+
+\begin{frame}[fragile]{Exercise 3}
+  Which code do you expect for \texttt{static int Div4(int x) => x / 4;}? And for \texttt{static uint Div4u(uint x) => x / 4;}?
+  \pause
+  \begin{block}{Answer}
+    Signed: the bias trick with $k=2$, $b=3$ for negatives: \texttt{mov eax,ecx; sar eax,31; and eax,3; add eax,ecx; sar eax,2} --- by analogy with the observed \texttt{Div8} (prediction; check it with \texttt{JitDisasm}).
+    Unsigned: no bias is needed, one logical shift: \texttt{shr eax, 2}.
+    Lesson: if the value is never negative, saying so in the type saves instructions.
+  \end{block}
+\end{frame}
+
+\begin{frame}[fragile]{Exercise 4}
+  You find these two listing headers for the same method. Which one do you analyse, and what does each tell you?
+\begin{lstlisting}[language={}]
+; Assembly listing for method K03:SumAreas(IShape[]):double (Tier1-OSR)
+; Assembly listing for method K03:SumAreas(IShape[]):double (Tier1)
+; with Dynamic PGO: fgCalledCount is 18
+\end{lstlisting}
+  \pause
+  \begin{block}{Answer}
+    The \texttt{(Tier1)} one with Dynamic PGO: it is what later calls run, and what a benchmark measures in steady state.
+    The OSR version is only entered mid-loop by a call that started in Tier0 (it continues that call's frame); in this run it also had the guard, but it is not the code later calls execute.
+    \texttt{fgCalledCount} is the method-entry count recorded by the instrumented tier.
+  \end{block}
+\end{frame}
+
+\begin{frame}{Exercise 5}
+  A hot loop calls \texttt{shape.Area()} where \texttt{shape} is a \texttt{ShapeBase} (abstract class). Production data has 12 subclasses in roughly equal shares.
+  Name two code changes that would give a direct, inlinable call, and the price of each.
+  \pause
+  \begin{block}{Answer}
+    (1) Group by type first (one array per concrete type, then a loop per array with the concrete or sealed static type): direct calls, but a data-layout change (Class 07).
+    (2) Make the loop generic over a \texttt{struct} implementing an interface, one instantiation per shape kind: specialised code, but one copy per type (code size).
+    GDV alone will not help much: the profile is flat (megamorphic).
+  \end{block}
+\end{frame}
+
+% =====================================================================
+\section{Wrap-up}
 
 \begin{frame}{Lab brief}
   \labbox{\textbf{Labs/lab-03-machine-code-jit/}\\[2pt]
-  A hot loop calls \texttt{Area()} through an interface. Compare three configurations: not sealed with PGO off
-  (\texttt{DOTNET\_TieredPGO=0}), sealed, and PGO on --- as BenchmarkDotNet jobs, with \texttt{[DisassemblyDiagnoser]}.
+  A hot loop calls \texttt{Area()} through an interface. Two BenchmarkDotNet jobs (PGO on; PGO off as baseline) over
+  \texttt{InterfaceMono}, \texttt{SealedDirect} and \texttt{InterfaceMixed}, with \texttt{[DisassemblyDiagnoser]}.
   \begin{itemize}\small
-    \item \textbf{Target}: show guarded devirtualisation plus inlining in the disassembly, and $\geq 2\times$ speedup over the PGO-off baseline.
-    \item Annotate the listing: where is the type check, where is the inlined body, where is the fallback call?
-    \item Extension: 1, 2 and 4 concrete types in the array.
+    \item \textbf{Target}: guarded devirtualisation plus inlining visible for \texttt{InterfaceMono} with PGO on, and Ratio $\le 0.5$ against PGO off.
+    \item Annotate the listing: type check, inlined body, fallback call. Explain why \texttt{InterfaceMixed} gains less.
+    \item Dump Tier0 vs.\ Tier1 with \texttt{DOTNET\_JitDisasm}; mark \texttt{Area} \texttt{NoInlining} and explain the change.
+    \item Describe your OS's calling convention from the prologues and epilogues you see.
   \end{itemize}}
   \small Measure on your machine; record CPU model and .NET version.
 \end{frame}
 
 \begin{frame}{Readings}
   \begin{itemize}\small
-    \reading{CS:APP 3e, 3.1--3.8 (machine-level representation: data movement, control, procedures, arrays)}{core}
-    \reading{Kusswurm, \emph{Modern X86 Assembly Language Programming} 2e, ch.~1--3}{x86-64}
-    \reading{Fog, \emph{optimizing\_assembly}: calling conventions; function calls}{reference}
-    \reading{Richter, \emph{CLR via C\#} 4e, ch.~1 \emph{The CLR's Execution Model}}{.NET}
+    \reading{CS:APP 3e, 3.1--3.8 (machine-level representation: encodings, data movement, arithmetic, control, procedures, arrays)}{core}
     \reading{Watson, \emph{Writing High-Performance .NET Code} 2e, ch.~3 \emph{JIT Compilation}}{.NET}
+    \reading{Kusswurm, \emph{Modern X86 Assembly Language Programming} 2e, ch.~1--3}{x86-64}
+    \reading{Fog, \emph{optimizing\_assembly} \S4 (ABI standards); \emph{optimizing\_cpp} \S9 (optimizations in the compiler)}{reference}
+    \reading{Richter, \emph{CLR via C\#} 4e, ch.~1 \emph{The CLR's Execution Model}}{.NET}
     \reading{Book of the Runtime: \texttt{clr-abi.md} (github.com/dotnet/runtime, docs/design/coreclr/botr)}{runtime}
-    \reading{Toub, \emph{Performance Improvements in .NET 10} / \emph{in .NET 11}: JIT sections (devblogs.microsoft.com)}{current}
+    \reading{Toub, \emph{Performance Improvements in .NET 10} (JIT) / \emph{in .NET 11} (Deabstraction)}{current}
   \end{itemize}
 \end{frame}
 
 \begin{frame}{Self-check questions}
-  \begin{enumerate}
-    \item In which registers do the first two integer arguments of a static method arrive on Windows x64? On Linux x64?
-    \item In the \texttt{Sum} listing, what does \texttt{[rcx+4*rdx+0x10]} address, and why \texttt{0x10}?
-    \item Why can an interface call not be inlined, and what does guarded devirtualisation do about it?
-    \item When does \texttt{sealed} help devirtualisation and when does it not?
-    \item Why does a generic method over a struct \texttt{T} often run faster than the same method over a class?
-    \item How would you check that the listing you are reading is Tier-1 code?
-    \item What is OSR for?
+  \begin{enumerate}\small
+    \item Under Windows x64, where are the first four integer arguments of \texttt{F(long a, \ldots, long e)}, and where is \texttt{e}?
+    \item Which instructions make up an array bounds check, and name two loop shapes that let the JIT remove it.
+    \item Describe what Tier0, the instrumented tier, Tier1 and OSR each do; which variable disables Dynamic PGO?
+    \item Why does \texttt{sealed} help even when the call site already sees only one type at run time --- and when does it not help at all?
+    \item What does guarded devirtualisation emit when the profile shows 90\% \texttt{Circle} and 10\% \texttt{Square}?
+    \item Why does \texttt{SumAreas<T>} over a struct produce a direct call, while the same generic over a class may not?
+    \item Why can inlining a small method speed up its caller by much more than the saved \texttt{call}/\texttt{ret}?
+    \item You read a \texttt{JitDisasm} listing with many \texttt{[rbp-\ldots]} loads and stores in the loop. What should you check first?
   \end{enumerate}
 \end{frame}
 
 \begin{frame}{Summary}
   \begin{itemize}
-    \item C\# becomes IL at build time and machine code at run time; the JIT is where optimisation happens.
-    \item Read listings with \texttt{DOTNET\_JitDisasm} or \texttt{[DisassemblyDiagnoser]}, and always know which tier you are reading.
-    \item Calls follow the platform ABI; their cost is mostly the optimisations they block.
-    \item Inlining is the key enabling optimisation; virtual/interface calls block it until devirtualised.
-    \item \texttt{sealed}, exact types, struct generics and Dynamic PGO are the routes to devirtualisation.
+    \item C\# becomes IL at build time and machine code at run time; the JIT is where optimisation happens, tier by tier.
+    \item Operands are $\mathit{Imm}+R[r_b]+R[r_i]\cdot s$ with $s\in\{1,2,4,8\}$: array access is one operand, \texttt{lea} is cheap arithmetic.
+    \item Calls follow the platform ABI plus CLR additions (\texttt{this}, return buffer, generic context); their cost is mostly the optimisations they block.
+    \item Inlining is the enabling optimisation; virtual and interface calls block it until devirtualised by \texttt{sealed}/exact types, struct generics or PGO guards.
+    \item Evidence, not belief: \texttt{DOTNET\_JitDisasm} for the code, BenchmarkDotNet ratios for the effect, PMU counters and profilers for the why and the where.
   \end{itemize}
+\end{frame}
+
+\begin{frame}{Next class}
+  \textbf{Class 04 --- Pipelines, ILP and the code-optimisation playbook}
+  \begin{itemize}
+    \item You can now read the loop the JIT emits. Next: how a pipelined, superscalar, out-of-order core executes it.
+    \item Why \texttt{SumLen}'s 4-instruction loop is limited by one dependency chain, and how two accumulators can nearly double its speed.
+    \item The CS:APP \texttt{combine1}$\to$\texttt{combine7} sequence in C\#, with real listings and measured CPE.
+  \end{itemize}
+  \small Before class: CS:APP 4.4 and 5.1--5.7.
 \end{frame}
 
 \end{document}

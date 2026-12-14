@@ -1,0 +1,308 @@
+Class 14, Whole-program performance: linking, startup, A O T and profiling, part 5 of 5: pitfalls, exercises, and review. A narrated script for listening, one track of the full class narration.
+
+A word on vocabulary before we start. JIT is the just-in-time compiler, said as the word "jit". A O T is ahead-of-time compilation; Native A O T is the dot net deployment mode that compiles the whole program to one native executable. ReadyToRun is the dot net format that stores precompiled code inside an ordinary assembly; the slides abbreviate it R 2 R. P G O is profile-guided optimization; Dynamic P G O is the JIT's version, which gathers the profile while the program runs. O S R is on-stack replacement. I L is the intermediate language that the C sharp compiler emits. C L R is the common language runtime. I L C is the I L compiler that Native A O T uses. P L T is the procedure linkage table and G O T is the global offset table, two structures of dynamic linking. P C is the program counter. P M U is the performance monitoring unit, the hardware counters. I P C is instructions per cycle, and M P K I is misses per thousand instructions. G C is the garbage collector. T L B is the translation lookaside buffer. M S V C is the Microsoft Visual C plus plus toolchain. S D K is the dot net software development kit. A P I is an application programming interface, and H T T P is the web protocol. E T W is Event Tracing for Windows. The book Computer Systems, A Programmer's Perspective, by Bryant and O'Hallaron, third edition, is CS APP. The Book of the Runtime, the design notes of the dot net runtime, is B O T R. MS Learn is Microsoft's documentation site. Watson is Writing High-Performance dot net Code, second edition; Richter is CLR via C sharp, fourth edition. "pp" on a slide means percentage points, and it is said that way here.
+
+Pitfalls.
+
+Each is the error, then the correction. They come in three groups, method, profiling, and A O T and deployment, followed by six misconceptions.
+
+Method.
+
+The error is optimizing from a micro-benchmark without a whole-program profile: the hot spot moved, or was never hot. The correction is to profile the whole program first, then micro-benchmark the hot spot, then confirm end to end.
+
+The error is changing several things at once, so no change can be credited or blamed. The correction is one hypothesis per change, with a written prediction.
+
+The error is keeping a "clever" change that does not move the end-to-end number. The correction is to revert it.
+
+The error is not keeping the baseline runnable, so later comparisons drift. The correction is a baseline that runs for the whole project, measured in the same session.
+
+The error is reporting absolute times without the C P U model, the input size and the cache state. The correction is to report them with every number.
+
+The deck's warning for this group: the capstone grade is the method, not the speedup. A measured, explained 2 times beats an unexplained 5 times.
+
+Profiling.
+
+The error is profiling a Debug build, or a run so short that tier-zero code and JIT time dominate the samples. The correction is a Release build, run long enough, after warm-up.
+
+The error is reading a flame graph's x-axis as time. The correction: the order is alphabetical; only width counts.
+
+The error is confusing exclusive and inclusive time, and optimizing the widest leaf when its caller's own work is larger. The correction is to read both, and to rank by predicted end-to-end speedup.
+
+The error is missing symbols: perf without DOTNET PerfMapEnabled, or PerfView without symbol resolution, which shows question mark, exclamation mark, question mark frames. The correction is to turn on the perf map and resolve symbols.
+
+The error is using a C P U profile for a program that mostly waits. The correction is a thread-time view.
+
+The error is treating a 0.1 percentage-point change between two profiles as real, as worked example 6 showed. The correction is to compute the interval, and settle small differences with a benchmark.
+
+A O T and deployment.
+
+The error is turning on Native A O T and expecting higher steady-state throughput. The correction: startup and memory improve; peak throughput may not, because there is no Dynamic P G O.
+
+The error is suppressing trim and A O T warnings instead of fixing them, so reflection-based serialization loses members after trimming. The correction is source generators and annotations, to zero warnings.
+
+The error is comparing JIT and A O T on a 50-millisecond run and generalizing to a 10-hour service, or the reverse. The correction is to compute W star.
+
+The error is forgetting that A O T needs the native toolchain, M S V C on Windows, on the build machine, and one build per operating system and C P U. The correction is to plan the build machines for it.
+
+The error is measuring startup once, with cold or warm unstated. The correction is many runs, the median and the spread, and the cache state said out loud.
+
+Misconceptions. Six, each the misconception and then the correction.
+
+"A O T code is always faster." It starts faster; its steady state lacks P G O and can be slower.
+
+"JIT code is slow because it is compiled at run time." Hot code is recompiled with profile data and can beat static code.
+
+"A 10 times faster function makes the program much faster." Only in proportion to its share: Amdahl.
+
+"The profiler measures exactly." It estimates, with variance, shrinking like the square root of n, and with bias, from skid and inlining.
+
+"Trimming only saves disk space." It also cuts startup, since there is less to map, and it can break reflection.
+
+"Linking is a C thing." Dot net does it too: late, under the JIT, or at publish, under A O T.
+
+In-class exercises.
+
+Four exercises, each followed by a pause cue. All four are original exercises written for the deck.
+
+Exercise 1: is the G C worth it? An original exercise on Amdahl's law, built on the Amdahl frames.
+
+A profile shows 30 per cent of the time in garbage collection. Part 1: what is the overall speedup if pooling halves the G C time? Part 2: what is the most any G C change can give? Part 3: why might the real gain from pooling be larger than this calculation?
+
+Pause here and answer before going on.
+
+The answer. Part 1: S equals 1 over 0.7 plus 0.3 over 2, which is 1 over 0.85, which is 1.176. Part 2: S infinity equals 1 over 0.7, which is 1.43. Part 3: allocation also costs outside the G C frames. Touching fresh memory, with cache misses and page faults as in class 08, is charged to the allocating code, not to "G C". Removing allocations can therefore speed up frames that the G C share does not include.
+
+The key idea: Amdahl's alpha is only as good as the attribution of time in the profile.
+
+Exercise 2: undefined reference. An original exercise on library order, built on worked example 3 and CS APP section 7.6.3.
+
+p dot o calls a function defined in libx dot a, and nothing else depends on anything. Part 1: what happens with gcc, libx dot a, p dot o, in that order? Part 2: why does gcc, p dot o, libx dot a work? Part 3: does the order of PackageReference entries in a project file matter in the same way? Why?
+
+Pause here and answer before going on.
+
+The answer. Part 1: a link error, "undefined reference". When libx dot a is scanned, U is empty, so no member is extracted and the archive is discarded; p dot o then adds the reference to U, and nothing later resolves it. Part 2: p dot o first puts the symbol into U; scanning libx dot a then extracts the member that defines it. Part 3: no. Dot net references bind by assembly name and metadata token, not by a left-to-right scan; the order of references does not decide resolution. Native A O T's final native link is ordered, but the S D K builds that command line for you.
+
+Exercise 3: how sure is that 10 per cent? An original exercise on sampling statistics, built on the binomial proposition.
+
+A single-threaded program is profiled for 4 seconds at 1 kilohertz. Function g shows 10 per cent of the samples. Part 1: how many samples, and what is the 95 per cent interval for g's share? Part 2: after a change, a second 4-second profile shows g at 9 per cent. What do you conclude? Part 3: how would you settle the question?
+
+Pause here and answer before going on.
+
+The answer. Part 1: n is 4,000. The standard error is the square root of 0.1 times 0.9 over 4,000, which is 0.00474, and the interval is 10 per cent plus or minus 0.93 percentage points. Part 2: 9 per cent lies inside 10 plus or minus 0.93, and the second profile has its own plus or minus 0.9 percentage points: no evidence of a change. Part 3: benchmark g in isolation, with BenchmarkDotNet and its confidence intervals, then confirm end to end with repeated runs; or profile much longer, but n must grow fourfold to halve the interval.
+
+Exercise 4: is A O T worth it here? An original exercise on deployment choice, built on worked example 7.
+
+An internal tool runs 200 times a day. Each run saves about 200 milliseconds with Native A O T, the startup difference observed in worked example 8. It uses a plug-in system that loads assemblies at run time. Part 1: how much time per day does A O T save? Part 2: what does it cost? Part 3: what would you do?
+
+Pause here and answer before going on.
+
+The answer. Part 1: 200 times 0.2 seconds is 40 seconds per day. Part 2: run-time assembly loading is not available under Native A O T, so the plug-in system must be redesigned: compile the plug-ins in, or source-generate the registry. Add a native toolchain in the build, and one build per operating system and C P U. Part 3: probably keep the JIT, or try ReadyToRun, which keeps the plug-ins and cuts JIT time, and measure. 40 seconds a day rarely pays for a redesign, unless the startup latency blocks a human or a pipeline on every run.
+
+The key idea: a deployment choice is a cost-benefit calculation with measured numbers on both sides.
+
+Spoken formula sheet.
+
+Pause after each name, say the formula, then listen.
+
+Formula one, the startup decomposition. T start equals T os, plus T rt, plus the sum over assemblies of T load, plus the sum over methods touched of T type plus T jit, plus T app.
+
+Formula two, the PC32 relocation. The stored value equals the address of the symbol, plus the addend, minus the reference address; the reference address is the section's run-time address plus the entry's offset, and the addend is minus 4.
+
+Formula three, the run-time target of a P C-relative call. The target equals the address of the next instruction plus the stored value.
+
+Formula four, the two run times. T J equals s J plus W; T A equals s A plus 1 plus delta, times W.
+
+Formula five, the break-even. A O T wins if and only if s J minus s A exceeds delta W; for positive delta, exactly when W is below W star, which is s J minus s A, over delta.
+
+Formula six, Amdahl's law. S equals 1 over the sum of 1 minus alpha and alpha over k.
+
+Formula seven, the Amdahl ceiling. S infinity equals 1 over 1 minus alpha.
+
+Formula eight, the required local speedup. k equals alpha divided by the quantity 1 over S minus 1 minus alpha, defined only when S is below S infinity.
+
+Formula nine, several disjoint changes. T new equals T old minus the sum over i of alpha i, T old, times 1 minus 1 over k i.
+
+Formula ten, the sample share. p hat equals X over n, with X binomial with parameters n and p.
+
+Formula eleven, its standard error. The square root of p times 1 minus p, over n; the 95 per cent interval is p hat plus or minus 1.96 standard errors.
+
+Formula twelve, how long to profile. n is at least 1.96 squared times 1 minus p, over epsilon squared times p.
+
+Formula thirteen, samples per second. The sampling rate times the number of busy threads.
+
+Formula fourteen, instructions per cycle. I P C equals instructions divided by cycles.
+
+Implementation routines.
+
+Routine one, the optimization loop. Profile the whole program; form one hypothesis with a written prediction of which frame or counter changes and by how much; make one change and micro-benchmark it; re-measure end to end; keep or revert; record it in the change log. The trap: several changes at once, or keeping a change that does not move the end-to-end number.
+
+Routine two, the profile itself. A Release build, run long enough to pass tier-up, after warm-up, with symbols: the perf map on Linux, symbol resolution in PerfView. Choose the C P U view for busy programs and the thread-time view for waiting ones. The trap: a short or Debug run that samples tier-zero code and the JIT.
+
+Routine three, ranking candidates. For each candidate, read its inclusive share alpha and its predicted local speedup k, compute the end-to-end S by Amdahl, add saved samples for combined changes, and start with the largest predicted S. The trap: ranking by local k, or by exclusive width alone, which hides the G C share.
+
+Routine four, judging a change between two profiles. Compute the standard error and the interval for the share in each profile; if the intervals overlap, there is no evidence; settle it with a benchmark. The trap: reading a fraction-of-a-percentage-point move in a small function as real.
+
+Routine five, making a program A O T-compatible. Set IsAotCompatible in libraries and PublishAot in the app; build; for every I L 2026 and I L 3050 warning, replace the construct: a JsonSerializerContext for JSON, GeneratedRegex for regular expressions, LibraryImport for native calls, the configuration binding generator, and source generators instead of Reflection Emit; check with dotnet run, which already disables reflection-based JSON. The trap: suppressing the warnings.
+
+Routine six, choosing a deployment mode. Measure s J and s A on the target machine; measure delta with the same benchmark under both builds; compute W star; compare with how long the process lives; then check compatibility against the table of what breaks. The trap: deciding by slogan, or by a delta you assumed.
+
+Routine seven, publishing the variants. Publish JIT, ReadyToRun and Native A O T for the same runtime identifier, record each output's size and the warnings each build printed, and measure each as its own configuration with the same input, machine and number of runs. The trap: comparing builds measured under different conditions.
+
+Routine eight, measuring startup. Fix the end point at the first useful output; run 20 or more times with an external runner, discard or separate the first run, and report the median and the spread; add the in-process timestamp and the working set; state warm or cold. The trap: one run, or a Defender scan of a freshly copied binary counted as startup.
+
+Routine nine, the capstone parser and aggregate. Stream the file in large pooled reads; split lines with a vectorized search for the newline byte; parse each line with a Utf8JsonReader, comparing names as UTF-8 literals; map service names to small integer ids; update struct statistics in place through GetValueRefOrAddDefault, with a fixed-bucket histogram for p99; count and skip malformed lines; check totals against the naive version. The trap: adding to the dictionary while holding the reference.
+
+The lab brief.
+
+The folder is Labs, lab-14-aot-profiling-capstone, with a new project, Lab14 dot LogAgg.
+
+The task: a JSON Lines log aggregator over a seeded input of about 1 gigabyte. Measure the naive version three times; profile; iterate one hypothesis at a time with techniques from classes 04 to 13. Publish JIT, ReadyToRun and Native A O T; measure startup on a tiny input and the peak working set, 10 runs each; fix every warning in the I L 2000 and I L 3000 series.
+
+The targets: at least 3 times the end-to-end throughput of the naive version; and Native A O T startup at most one third of the JIT startup, with a lower peak working set.
+
+The deliverable: a REPORT file in markdown with a change log, giving for each step the hypothesis, the change, the measured effect, and whether it was kept or reverted; flame graphs before and after; and the table of JIT, ReadyToRun and A O T, with the C P U, the operating system, the input size and the cache state.
+
+The reading route.
+
+Bryant and O'Hallaron, CS APP third edition, chapter 7, Linking. Main reading.
+
+Bryant and O'Hallaron, CS APP third edition, section 5.14, Identifying and Eliminating Performance Bottlenecks; and section 1.9.1, Amdahl's Law. Main reading. Practice problems 1.1 and 1.2 are on printed pages 58 and 59, answers on page 64. Practice problem 7.1 is on printed pages 714 and 715, answer on page 754. Practice problem 7.5 is on printed page 731, answer on page 755. Homework problem 7.10 is on printed pages 752 and 753.
+
+Watson, Writing High-Performance dot net Code, second edition, chapter 3, JIT Compilation, and chapter 8, ETW Events. Main reading.
+
+Richter, CLR via C sharp, fourth edition, chapter 1, The CLR's Execution Model, and chapter 2, Building, Packaging, Deploying, and Administering Applications and Types.
+
+Online: MS Learn, Native AOT deployment; MS Learn, dotnet-trace; and PerfView on GitHub.
+
+Online: the Book of the Runtime, readytorun-overview.
+
+Online: Toub, Performance Improvements in dot net 10, and Performance Improvements in dot net 11.
+
+Bakhvalov, Performance Analysis and Tuning on Modern CPUs, second edition, the profiling chapters: 4 to 7, with section 6.1 on Top-down analysis, and 11.
+
+Practice: list L14, questions 1 to 11, and the course's final exam list.
+
+Self-test.
+
+Eight questions, from the deck. After each, pause and answer aloud.
+
+Question one. Map static linking, dynamic linking with lazy binding, and relocation onto Native A O T, the JIT's method stubs, and ReadyToRun fix-ups.
+
+Pause.
+
+Question two. Which terms of the startup decomposition does each deployment mode remove?
+
+Pause.
+
+Question three. Why can a Native A O T build start faster but run its hot loop slower than the JIT build?
+
+Pause.
+
+Question four. What does Dynamic P G O record at tier zero, and which tier-one optimizations depend on it?
+
+Pause.
+
+Question five. 40 per cent of samples are in JSON parsing. What is the best end-to-end speedup from infinitely fast parsing?
+
+Pause.
+
+Question six. Inclusive against exclusive time: how does each appear in a flame graph?
+
+Pause.
+
+Question seven. List three things that break under trimming or A O T, and the fix for each.
+
+Pause.
+
+Question eight. A change gave 3 times in a micro-benchmark but 5 per cent end to end. Give two explanations, and the measurement that separates them.
+
+Pause.
+
+A bonus question from the rules file, whose list drops question two, about the startup terms, and adds this one instead. Why must a profile come from a Release build that has run long enough, and how do you check that tier-one code was sampled?
+
+Pause.
+
+Glossary.
+
+Relocatable object file: code and data that can be combined with others at link time.
+
+Executable object file: code and data that can be copied into memory and run directly.
+
+Shared object file: a relocatable file that can be loaded and linked dynamically.
+
+Symbol resolution: tying each reference to exactly one definition.
+
+Relocation: assigning run-time addresses and patching every reference to them.
+
+Relocation entry: the offset, symbol, type and addend that tell the linker how to patch one reference.
+
+Strong and weak symbols: functions and initialized globals, against uninitialized globals.
+
+Static linking: copying the referenced library code into the executable.
+
+Dynamic linking: recording the needed shared libraries and binding them at load or run time.
+
+Lazy binding: resolving a symbol on its first call, then jumping directly.
+
+P L T and G O T: the stubs and the table of addresses through which position-independent code reaches shared functions.
+
+Assembly: a dot net file holding I L and metadata.
+
+Precode stub: a method's initial entry point, which triggers the JIT and is back-patched.
+
+Tier zero and tier one: fast, minimally optimized code, against fully optimized code for hot methods.
+
+On-stack replacement: moving a running loop from tier-zero to optimized code.
+
+Dynamic P G O: instrumenting hot tier-zero code and using the profile at tier one.
+
+Guarded devirtualization: a type test guarding an inlined call to the type the profile saw most.
+
+ReadyToRun: precompiled native code inside an I L assembly, reached through indirection cells.
+
+Version resilience: precompiled code staying valid when a dependency is serviced.
+
+Native A O T: the whole program and runtime compiled ahead of time and statically linked into one executable.
+
+Trimming: removing code that whole-program reachability cannot reach.
+
+I L 2026 and I L 3050: the warnings for members that require unreferenced code and dynamic code.
+
+Source generator: a compile-time code generator that replaces run-time reflection or code generation.
+
+Startup decomposition: operating system, runtime, assembly loading, type loading and JIT, and your own initialization.
+
+Break-even work W star: the work below which A O T finishes first, s J minus s A over delta.
+
+Amdahl's law: the overall speedup from speeding up one share of the time.
+
+Sample: a snapshot of one thread's instruction pointer and call stack.
+
+Exclusive and inclusive samples: with the function on top of the stack, against anywhere on it.
+
+Flame graph: boxes per frame, width the share, height the depth, order alphabetical.
+
+Thread-time view: a profile that also records where threads were blocked.
+
+Skid: a sample attributed a few instructions after its triggering event.
+
+I P C: instructions per cycle.
+
+M P K I: misses per thousand instructions.
+
+The whole topic in five lines.
+
+One. Linking resolves symbols and relocates code; dot net does it late, through JIT stubs, partly early, through ReadyToRun, or entirely at publish, through Native A O T.
+
+Two. Startup is the operating system, plus the runtime, plus loading, plus the JIT, plus your initialization; choose the mode by the break-even, W star equal to s J minus s A over delta, measured; on the i7-9750H under Windows 11 and dot net 10.0.1, the observed warm starts were about 260 milliseconds for the JIT and 60 for Native A O T.
+
+Three. Amdahl bounds every optimization by its share; sampling profilers estimate shares with square-root-of-n precision and some bias.
+
+Four. The method: profile, hypothesis, one change, re-measure; keep only what moves the end-to-end number.
+
+Five. Every technique in this course follows from the hardware: pipelines, caches, pages, lanes, cores, devices. Report ratios against a baseline, with the machine.
+
+After this class. There is no next class: the capstone lab is the final step. Start with the naive version and its profile, before any optimization. Revisit the class whose row of the course table matches each hotspot you find. Practise on list L14, questions 1 to 11, and the course's final exam list.
+
+The deck's last key idea: the capstone report is your proof that you can do this on code you did not write.
+

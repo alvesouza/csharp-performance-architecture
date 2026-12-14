@@ -1,0 +1,153 @@
+Class 11, Multicore, coherence, and the dot net memory model, part 3 of 5: memory consistency, the dot net memory model, locks, and parallel speedup. A narrated script for listening, one track of the full class narration.
+
+A word on vocabulary before we start. MESI names four cache-line states: Modified, Exclusive, Shared and Invalid, said by their full names. Sequential consistency is S C. Total store order is T S O. A read for ownership is an R F O. Simultaneous multithreading, which Intel calls hyper-threading, is S M T. The litmus test where each thread stores one variable and loads the other is the store-buffering test, S B. The test where one thread publishes data and then a flag is the message-passing test, M P. Interlocked, Volatile and Lock are dot net class names, said as words. The book Computer Architecture by Hennessy and Patterson, sixth edition, is H and P; Computer Systems, A Programmer's Perspective, is CS APP.
+
+Part six. Memory consistency.
+
+Proposition five. Sequential consistency forbids the store-buffer outcome.
+
+The statement. For the litmus test where thread 1 sets x to 1 then reads y into r1, and thread 2 sets y to 1 then reads x into r2, with x and y starting at 0, no sequentially consistent execution gives r1 and r2 both 0.
+
+The proof. Step one: under sequential consistency there is one total order of the four accesses that respects each thread's program order, so the write of x comes before the read of y, and the write of y comes before the read of x. Step two: suppose r1 is 0. Then the read of y returned the initial value, so it came before the write of y. Step three: chain them: write of x, then read of y, then write of y, then read of x. So the write of x comes before the read of x, and the read of x returns 1: r2 is 1. Step four: that contradicts r2 equal to 0. The outcomes allowed under sequential consistency are 0 and 1, 1 and 0, and 1 and 1.
+
+The proof uses only the write-then-read program order. Drop that one order and both zero becomes possible: that is total store order.
+
+The mechanism: the store buffer, x86 total store order.
+
+The picture: core 0 and core 1, each with a store buffer holding its pending store, x equal to 1 and y equal to 1, above coherent caches that still hold x equal to 0 and y equal to 0. Loads bypass the buffers.
+
+Each core's stores enter a private first-in first-out buffer and drain to the cache later. A later load to a different address reads the cache at once, and also its own buffer, for its own stores. So both cores can read 0 while both 1s still sit in the buffers: both zero.
+
+First-in first-out draining keeps write-then-write order, and in-order loads keep read-then-read and read-then-write.
+
+The key idea: coherence is intact, the caches never disagree. The order of visibility of two different locations is what total store order relaxes.
+
+Hardware orderings: x86 total store order against Arm64.
+
+Four questions: may the hardware reorder a load with a later load? x86 no, Arm64 yes. A load with a later store? x86 no, Arm64 yes. A store with a later store? x86 no, Arm64 yes. A store with a later load to a different address? x86 yes, and Arm64 yes.
+
+Arm64 orders only what you ask for: acquire loads, the L D A R instruction; release stores, S T L R; barriers, D M B; or dependencies.
+
+So code that "works" on an x86 laptop can fail on an Arm64 server or on Apple silicon. And the JIT may also reorder, merge or hoist ordinary accesses, on every CPU, as motivation two showed.
+
+The pitfall: testing on x86 proves little about a racy algorithm. Write to the dot net memory model, not to your current CPU.
+
+Litmus test two: message passing.
+
+Data and flag start at 0. Thread 1, the producer, sets data to 42 and then flag to 1. Thread 2, the consumer, reads flag into r1 and then data into r2. Can r1 be 1 and r2 be 0, the flag seen but not the data?
+
+Under sequential consistency, no: the write of data, the write of flag, the read of flag and the read of data are in that order. Under x86 total store order, no: stores drain in order and loads stay in order. On Arm64, yes: either pair may be reordered. In dot net with plain fields, yes: the JIT may reorder plain accesses on any CPU.
+
+The fix: Volatile Write of the flag, which is a release, and Volatile Read of the flag, which is an acquire.
+
+The key idea: message passing is the pattern behind every publication: configuration objects, lazy initialisation, queues in class 12. Release and acquire are exactly sufficient for it.
+
+Proposition six. Release and acquire make publication safe.
+
+The statement. If thread 1 writes data and then does a Volatile Write of flag equal to 1, and thread 2's Volatile Read of flag returns 1, then thread 2's subsequent read of data returns the value thread 1 wrote, or a later one.
+
+The proof. Step one, release: the write of data cannot be performed after the write of flag. Step two, acquire: the read of data cannot be performed before the read of flag. Step three: the acquire read saw the release write, so the release synchronises with the acquire. Step four: chain them: write data, write flag, read flag, read data; so the read of data sees the write of data.
+
+Both halves are needed. A plain write breaks step one, on Arm64 or through the JIT. A plain read breaks step two, on Arm64 or through JIT hoisting.
+
+Proposition seven. Release and acquire do not fix store buffering.
+
+The statement. With a Volatile Write of x equal to 1 followed by a Volatile Read of y into r1 in thread 1, and the mirror image in thread 2, both zero is still allowed.
+
+The proof. Step one: release constrains accesses before the write, and acquire constrains accesses after the read. Step two: neither forbids the read from completing before the preceding write; write-then-read is exactly the pair they leave free, as definition six's diagram showed. Step three: on x86 both compile to plain moves, and the store buffer behaves as before. Step four: a full fence between them restores write-then-read order: Interlocked MemoryBarrier, or performing the store with Interlocked Exchange.
+
+Dekker's and Peterson's mutual exclusion algorithms rely on store buffering being forbidden, so they need a full fence; that is question 3 of list L12.
+
+What a fence is on x64.
+
+The routine Fence takes a reference to a long, does a Volatile Write of 1 into it, and then calls Interlocked MemoryBarrier.
+
+The JIT output: a plain move of 1 into memory, then a lock-prefixed OR of zero into the word at the top of the stack, then return.
+
+So Volatile Write on x64 is a plain move: total store order already gives release order for free, and the JIT only has to keep its own hands off. The full fence is a locked no-op read-modify-write on the stack, which drains the store buffer before later loads. On Arm64, Volatile Write becomes S T L R, Volatile Read becomes L D A R, and a full fence a D M B; that is the typical shape, not generated on this machine.
+
+Checklist for part six. You should be able to prove that sequential consistency forbids both zero, and name the single relaxation that allows it. You should be able to explain the store buffer. You should be able to recite the x86 and Arm64 reordering table. You should be able to analyse message passing under each model. You should be able to prove that release and acquire make publication safe and that they do not fix store buffering. You should be able to say what Volatile Write and a full fence compile to on x64.
+
+Part seven. The dot net memory model, and locks.
+
+The dot net memory model in one frame.
+
+Six rules.
+
+One. Aligned reads and writes of primitives and references up to pointer size are atomic, but they are not ordered with respect to other locations.
+
+Two. The JIT may reorder, combine, eliminate or hoist ordinary accesses, as long as single-threaded behaviour is preserved.
+
+Three. Volatile Read is an acquire and Volatile Write is a release. The volatile field modifier makes every access to that field so.
+
+Four. Every Interlocked operation is atomic and a full fence; Thread MemoryBarrier and Interlocked MemoryBarrier are full fences.
+
+Five. Lock entry, whether through Monitor or the Lock type, is an acquire, and exit is a release. Thread Start and Join, and task completion, also order.
+
+Six. Object publication: references to newly constructed objects are published with release semantics by the runtime, so a reader that sees the reference sees the initialised fields. But your own flags and indices need Volatile.
+
+The sources: the rules file's section on the dot net memory model; the dotnet runtime's memory model specification document, whose URL the rules file marks as not verified; and the Book of the Runtime's threading document.
+
+Safe publication in code.
+
+A sealed class Mailbox has a private integer array field and a private boolean ready field. Publish, the producer, stores the array into the field and then does a Volatile Write of true into ready, a release. TryTake, the consumer, does a Volatile Read of ready, an acquire; if it is false, it returns null; otherwise it returns the array field, and it sees the published array.
+
+This is proposition six applied: the data is written before the release and read after the acquire. It works on x86, on Arm64, and under any legal JIT transformation. Neither Volatile call makes an increment atomic; for counters use Interlocked. Verify it with the stress test of class 12 and, if available, an Arm64 run.
+
+The stop flag, fixed, and the code it becomes.
+
+SpinVolatile sets a counter to zero, increments it while a Volatile Read of Stop returns false, and then stores the counter into Spins.
+
+The JIT output: zero the counter register; compare the Stop byte with zero and skip the loop if it is already set; then the loop: increment the counter, compare the Stop byte with zero again, and loop while it is still zero; after the loop store the counter into Spins and return.
+
+The flag is reloaded on every iteration, with a compare against memory inside the loop. Compare motivation two, where the plain read was hoisted and the loop became a jump to itself. Debug and tier-zero code reload the field too, so the bug hides until tier one or on-stack replacement.
+
+Double-checked locking and lazy initialisation.
+
+The routine Get returns a configuration object, created once. Its order of operations: do a Volatile Read of the config field, an acquire; if it is not null, return it. Otherwise, take the lock on a dedicated Lock object. Inside, read the field again; if it is still null, load the configuration and publish it with a Volatile Write, a release. Return it.
+
+The fast path is one acquire read and no lock. The release on publish makes the loader's writes visible before the reference. Simpler and equally correct: Lazy of T, whose default mode runs the factory once, or LazyInitializer. The rules file lists double-checked locking without Volatile or Lazy of T as a pitfall.
+
+Locks: lock, System Threading Lock, SpinLock.
+
+The example: since dot net 9, a dedicated Lock type. A class holds a read-only Lock object and a dictionary from strings to counts. Its Add method takes the lock, and inside it sets the key's count to its current value, or zero, plus one. In C sharp 13, a lock statement on a Lock object compiles to its EnterScope method.
+
+Four facts. An uncontended acquire is one atomic read-modify-write on the lock word. Under contention it spins briefly, then blocks in the kernel, with a context switch, which is class 13. A lock on any other object uses its Monitor: a thin lock in the object header, inflated to a sync block under contention. SpinLock is a mutable struct: never copy it, never make it read-only, and hold it for a few instructions only. The sources are the rules file's section on locks and Richter, fourth edition, chapters 29 and 30.
+
+Locks and cache lines.
+
+A lock is itself a contended line: every acquire is a read-modify-write that needs the line in Modified.
+
+Waiters that spin by reading keep copies in Shared, and miss only when the holder releases. H and P section 5.5, and question 7 of list L12.
+
+If the protected data or another hot field shares the lock's line, every write in the critical section invalidates the spinners. The slide draws four cores all pointing at one line holding the lock word and the data: one owner at a time.
+
+The remedies: shrink critical sections; split locks, by striping, as ConcurrentDictionary does; pad the lock word; remove the sharing.
+
+The key idea: measure lock contention before redesigning, with BenchmarkDotNet's threading diagnoser and the runtime's contention events, which the empirical side covers.
+
+Checklist for part seven. You should be able to recite the six rules of the dot net model. You should be able to describe safe publication, the fixed stop flag, and correct double-checked locking. You should be able to compare lock, the Lock type and SpinLock. You should be able to explain why a lock is a contended line, and list the remedies.
+
+Part eight. Parallel speedup.
+
+Proposition eight. Amdahl's law.
+
+The statement. If a fraction f of the one-thread time T 1 is perfectly parallelisable and the rest is serial, then on n cores the speedup S of n is at most 1 divided by, 1 minus f, plus f over n. As n tends to infinity, the bound tends to 1 over 1 minus f.
+
+The proof. Step one: the serial part takes 1 minus f times T 1, unchanged by n. Step two: the parallel part, f times T 1, split over n cores, takes at least f times T 1 over n. Step three: so T n is at least 1 minus f times T 1, plus f T 1 over n; divide T 1 by it. Step four, an example: f equal to 0.95 gives 4.80 at n equal to 6, and at most 20 for any n; that is question 10 of list L11. The sources are H and P sections 1.9 and 5.1, and the rules file's section on parallel performance.
+
+Work, span, and what bends real curves.
+
+Work and span, from MIT 6.172 lectures 7 and 8: T n is at least the maximum of T 1 over n and T infinity, where T 1 is the total work and T infinity is the span, the critical path. The parallelism, T 1 over T infinity, bounds the useful n.
+
+Six effects bend the measured curve below the bound: coherence traffic, from true and false sharing; shared level-three and memory bandwidth; the turbo frequency falling as more cores wake; S M T siblings sharing execution units; NUMA distance on multi-socket machines; and scheduling and merge overhead.
+
+The pitfall: Environment ProcessorCount counts logical processors, 12 here, not cores, 6. Plot against physical cores and mark the S M T region.
+
+Partitioning: coarse ranges and local state.
+
+The routine ParallelSum takes an integer array. Its order of operations: start a total at zero. Call Parallel ForEach over a partitioner that cuts the index range into contiguous ranges of two to the 16 elements. Give each task a local initial value of zero. For each range the task receives, loop over its indices and add the elements to the local, then return the local, which stays in that task. When a task finishes, add its local into the total with one Interlocked Add. Return the total.
+
+Contiguous ranges give sequential access and no delegate call per element: for ten million elements, the ceiling of ten to the seven over two to the 16 is 153 ranges; that is question 8e of list L11. The local-init and local-finally delegates give one atomic per task instead of per element; ThreadLocal of T serves state that outlives one loop. Verify by asserting equality with the serial sum, as the list L11 program does.
+
+Checklist for part eight. You should be able to derive Amdahl's law and compute its bound. You should be able to state the work and span bound and the six effects that bend real curves. You should be able to describe range partitioning with local state and say why it wins.

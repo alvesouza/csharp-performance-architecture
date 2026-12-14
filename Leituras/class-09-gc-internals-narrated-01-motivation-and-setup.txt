@@ -1,0 +1,159 @@
+Class 09, Garbage collector internals and tuning, part 1 of 5: motivation and the formal setup. A narrated script for listening, one track of the full class narration.
+
+How to listen.
+
+This is the listening version of class 09 of the course High-Performance C sharp through Computer Architecture. It follows the rebuilt slide deck frame by frame, together with the unit rules file for unit 09. Every definition, proposition, proof sketch, worked example and measured number on the slides is here.
+
+Formulas are spoken in words. Tables are read as enumerations: the dimension first, then each row. Code and assembly are never read aloud; you hear the order of operations, what each routine takes, what it does step by step, and the trap that breaks it.
+
+Every measured number in this class comes from the course machine, an Intel Core i7-9750H laptop processor with 6 cores and 12 threads, running Windows 11 and dot net 10, release 10.0.1, unless the narration names another source. When you hear a number you also hear where it came from.
+
+The class has five teaching parts. Part one, motivation: two garbage collector problems you can measure. Part two, the formal setup: objects, roots, reachability, generations, budgets and heaps. Part three, the mechanism layer by layer: the two propositions, suspension, marking, card tables and the write barrier, the plan phase, sweep and compact, finalization, background collection, flavours and latency modes. Part four, six worked examples. Part five, code and the empirical side: the allocation and latency APIs, what the JIT emits, and how to measure with counters, traces, GCStats and BenchmarkDotNet.
+
+Then come the support parts: pitfalls and misconceptions, the in-class exercises with pauses, a spoken formula sheet, the implementation routines, the lab brief, the reading route, a self-test, a glossary, and the whole topic in five lines.
+
+One course rule applies throughout: every claim about speed is proved with a measurement on your machine, as a ratio against a baseline, and repeated runs are reported with their spread.
+
+A word on vocabulary before we start. The garbage collector is called the G C, and one run of it is a collection, or simply a G C. Generation 0, 1 and 2 are said as gen zero, gen one and gen two. The small object heap is the S O H, the large object heap is the L O H, and the pinned object heap is the P O H. The method table pointer at the start of every object is the M T pointer. DATAS stands for Dynamic Adaptation To Application Sizes. The book Pro dot NET Memory Management, second edition, by Kokosa and co-authors, is simply called Kokosa.
+
+Part one. Where this sits, and the motivation.
+
+The previous class, class 08, was virtual memory, allocators and allocation-free C sharp: how to avoid the bytes. This class is about the bytes you do allocate: how the dot net G C finds garbage, what a collection costs, and the knobs that change it. The next class, class 10, is SIMD, hardware intrinsics and unsafe code, which also pins memory, so today's pinning story matters there.
+
+The model-course mapping. No university lecture covers the dot net G C itself. The closest are Carnegie Mellon 15-213 lecture 14, Dynamic Memory Allocation, Advanced, which covers CS APP section 9.10, Garbage Collection, and MIT 6.172 lecture 11, Storage Allocation. The runtime-level model comes from Kokosa, chapters 5 and 7 to 12 and 15, from Maoni Stephens' mem-doc, and from the Book of the Runtime's garbage collection document.
+
+The learning goals. By the end of this class you can do seven things. One: define roots, reachability and the condemned generation, and explain why tracing frees cycles. Two: walk one collection: suspend, mark, plan, sweep or compact with relocation, resume. Three: explain card tables and the write barrier, and read the barrier call in JIT output. Four: place an allocation on the right heap: the small object heap's gen zero, one or two, the large object heap for 85,000 bytes or more, or the pinned object heap. Five: predict G C rates and copy volumes from allocation rate, budgets and survival. Six: choose between Workstation, Server and DATAS, and bound the heap in a container. Seven: diagnose with dotnet-counters, dotnet-trace, PerfView GCStats and BenchmarkDotNet, and fix problems with lifetime and layout changes rather than with G C dot Collect.
+
+Motivation one. A service that spends 18 per cent of its time in G C.
+
+This is question 9 of list L09: one minute of dotnet-counters on a service that caches per-session objects with a 90-second sliding expiry. The counters read as follows. Allocation rate: 250 megabytes per second. Gen zero, gen one and gen two collection counts: 480, 120 and 12 per minute. Bytes promoted into gen two per gen one collection, from GCStats: 9 megabytes. G C heap size, minimum to maximum over the minute: 1.20 to 1.29 gigabytes. Per cent time in G C: 18 per cent.
+
+Three questions. Which numbers are the symptom, and which the cause? Is the heap too big? Would Server G C fix it, and would calling G C dot Collect between requests? By the end of the class you will compute the answer from this table; it is worked example 6.
+
+Motivation two. Same data, two layouts, two orders of magnitude.
+
+Two node types. The first is a sealed class with a reference to the next node and a float weight: a linked list. The second is a struct with an integer index of the next node and a float weight: index links.
+
+The first program builds a linked list of one million class nodes, each pointing to the previous head. The second allocates one array of one million struct nodes and fills each element with the index of the previous element and a weight.
+
+The comparison. Bytes allocated: 32,000,000 for the list, 8,000,024 for the array. The time of one full blocking compacting collection while the structure is live, over seven runs: 115 to 199 milliseconds for the list, 0.61 to 0.84 milliseconds for the array.
+
+These were measured by the GcFacts check program of list L09, in a release build, with Workstation G C, on dot net 10.0.1 on the i7-9750H; four runs in L09 and three for this deck.
+
+Four times fewer bytes, but more than 130 times less G C time. Why the gap is not four times is today's core idea.
+
+Motivation three. Seven questions this class answers.
+
+One: what exactly is reachable, and who tells the G C where the references are? Two: what does a gen zero collection cost, and why does it not depend on how much garbage there is? Three: how can a gen zero collection ignore gen two and still be correct when gen two objects point to gen zero objects? Four: why does a 100,000-byte buffer behave differently from a 60,000-byte one? Five: why does a forgotten Dispose make memory live longer? Six: which knob trades memory for throughput, and which trades CPU for pause time? Seven: which tool answers "is the G C a problem?" and which answers "why?"
+
+The key idea: the G C's work is driven by what survives and by the references it must follow, not by the bytes of garbage.
+
+Checklist for part one. You should be able to read the counters of motivation one and say which of them are causes. You should be able to state the motivation two numbers with their machine. You should be able to say, in one sentence, what drives G C work.
+
+Part two. The formal setup.
+
+Definitions: heap, objects, references.
+
+The managed heap, H, is the memory the G C owns. An object o in H is a contiguous block with a header, a method table pointer that gives its type, and fields.
+
+A reference is a field or variable whose value is the address of an object, or null. Type metadata says which fields of each type are references.
+
+The object graph G is the pair H and E, where there is an edge from o to p if and only if some reference field of o holds the address of p.
+
+The mutator is your threads: they allocate and store references. The collector is the G C.
+
+The model makes three assumptions. The runtime knows every reference precisely, with no guessing; objects may be moved; and the mutator only touches the heap through references.
+
+The key idea: precision is what makes moving possible. A conservative collector, which is described in CS APP section 9.10.3 and question 1 of list L09, treats anything that looks like a pointer as one, and can never update it, so it cannot compact.
+
+Object layout on 64-bit dot net.
+
+The class node of motivation two is laid out like this: an 8-byte header, an 8-byte method table pointer, the 8-byte Next reference, the 4-byte Weight, and 4 bytes of padding. Total: 32 bytes.
+
+An array is laid out as an 8-byte header, an 8-byte method table pointer, an 8-byte length, and then the elements, n times the element size. Total: 24 plus n times s bytes.
+
+Three facts. Sizes are rounded up to 8 bytes, and the smallest object is 24 bytes; Kokosa chapter 9 explains why: there must be room for the plug information the plan phase writes into gaps. Observed with GcFacts: one class node is 32 bytes, and a new struct node array of one million elements is exactly 8,000,024 bytes. And the G C reads the method table to learn the size and where the references are; an array of reference-free structs has none to follow.
+
+Roots.
+
+The root set R is the set of references held outside the heap that the G C must treat as live. Kokosa chapter 8 lists five kinds.
+
+First, the stack and register roots of every managed thread. The JIT emits G C info saying which stack slots and registers hold live references at each safe point.
+
+Second, statics, which are held through the runtime's handle tables.
+
+Third, G C handles: strong, pinned, weak and dependent, as used by GCHandle and ConditionalWeakTable.
+
+Fourth, the finalization roots: the f-reachable queue, which comes later in this class.
+
+Fifth, for a young-generation collection only, references from older generations, found through the card table.
+
+In release code at tier one, the JIT uses eager root collection: a local stops being a root after its last use, not at the end of its lexical scope. Kokosa chapter 8 covers this under "Live Stack Roots with Eager Root Collection".
+
+The pitfall: setting a local to null "to help the G C" does nothing in release. Debug builds and the debugger extend lifetimes to the end of the scope, so never measure G C behaviour there.
+
+Reachability, the definition.
+
+The slide's picture has three root boxes, the stack, statics and G C handles, and six objects. The roots reach A, B, C and D through paths. Two more objects, E and F, reference each other, but no path from a root reaches them: an unreachable cycle.
+
+The definition. The live set is the smallest subset L of H such that, first, every root is in L, and second, if o is in L and there is an edge from o to p, then p is in L. Garbage is H minus L.
+
+Here L is A, B, C and D. E and F reference each other, but no path from a root reaches them, so they are garbage.
+
+There are no reference counts, so cycles are not special.
+
+Generations and the condemned generation.
+
+Three boxes. Gen zero holds new objects and is collected most often. Gen one holds objects that survived one collection. Gen two holds long-lived objects; it is collected rarely and costs the most.
+
+Each collection has a condemned generation k. Collecting generation k collects all younger ones too. So there are three kinds: gen zero only; gen zero plus gen one; or gen zero, one and two, plus the large and pinned object heaps, which is a full G C. That is Kokosa chapter 7.
+
+Survivors of a gen zero collection are promoted to gen one, and survivors of a gen one collection are promoted to gen two. Observed with GcFacts: G C dot GetGeneration of a survivor goes from 0 to 1 to 2.
+
+Gen zero and gen one are the ephemeral generations.
+
+The generational hypothesis: most objects die young, and those that survive tend to live long.
+
+Allocation budget: when a collection happens.
+
+The allocation budget of generation g is how many bytes may be allocated into it, for gen zero, the large object heap and the pinned object heap, or promoted into it, for gen one and gen two, before it must be collected. That is Kokosa chapter 7.
+
+The most common trigger is the gen zero budget running out during an allocation; GCStats calls that reason AllocSmall. Running out of large object heap budget is AllocLarge.
+
+After each collection the budget is recomputed from the survival rate. High survival gives a larger budget, which means waiting longer to collect more garbage, clamped between a minimum and a maximum. The slide sketches this shape after Kokosa figure 7-15: the budget rises with survival between a floor and a ceiling.
+
+Other triggers are Induced, meaning someone called G C dot Collect, and LowMemory.
+
+The key idea: G C frequency equals the allocation rate divided by the budget; G C cost is what survives.
+
+The dot net heaps: S O H, L O H, P O H.
+
+The small object heap is gen zero, gen one and gen two side by side. Next to it, the large object heap, for objects of 85,000 bytes or more, and the pinned object heap, for pinned arrays.
+
+The large object heap holds objects of 85,000 bytes or more. It is collected only by gen two collections and is swept, not compacted, by default. GcFacts showed that a byte array of 100,000 reports generation 2, survives G C dot Collect of generation 0 and of generation 1, and dies at G C dot Collect of generation 2.
+
+The pinned object heap, since dot net 5, is used through G C dot AllocateArray with pinned set to true. Its objects never move and are only swept; GetGeneration reports 2.
+
+User code allocates only into gen zero, the large object heap and the pinned object heap. Gen one and gen two grow by promotion only.
+
+Kokosa calls the large and pinned object heaps together the U O H, the user old heap.
+
+Segments and regions.
+
+Before dot net 7, the heap was a few large segments, with one ephemeral segment holding gen zero and gen one. Since dot net 7, each generation is a list of fixed-size regions. The slide shows a row of regions with generations in mixed order: 2, 0, 2, 1, free, 0, 2, free. This is Kokosa chapter 5, "Region Implementation".
+
+A region can change generation as a unit, so a whole mostly-live region can be promoted without copying it, and empty regions are returned to a free list or decommitted.
+
+The mechanism below, mark, plan, sweep or compact, is the same; what changes is the bookkeeping of where generations live.
+
+Allocation: bump pointer and free list.
+
+The picture: a strip of live and free spans, with a per-thread allocation context at its end, and below it a free list of gaps left by a sweep.
+
+The bump pointer, Kokosa chapter 6: new checks that the pointer plus the size is at most the limit, advances the pointer, and writes the method table. A few instructions in the JIT helper called new S fast, which appears later.
+
+When the context runs out, the slow path gets a new chunk and may trigger a collection.
+
+The free list: after a sweep, gaps become free items. Allocating there, which is what promotions into gen two and every large object heap allocation do, needs a fitting search: first fit, best fit and so on. That is question 3 of list L09, and MOS fourth edition problem 3.4.
+
+Checklist for part two. You should be able to define the object graph, the mutator and the collector, and say why precision allows moving. You should be able to compute the size of the class node and of the struct array. You should be able to list the five kinds of root and explain eager root collection. You should be able to state the reachability definition and say why cycles are freed. You should be able to say what each generation holds and what condemning generation k collects. You should be able to state the frequency and cost rule. You should be able to place an object on the small, large or pinned heap, and say what regions changed.

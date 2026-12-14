@@ -18,7 +18,7 @@ Run `python -m http.server` in the project root, open `http://localhost:8000/qui
 | [quiz-class-06-memory-hierarchy-foundations.md](quiz-class-06-memory-hierarchy-foundations.md) | Class 06 — The Memory Hierarchy and Cache-Friendly Code: foundations |
 | [quiz-class-06-memory-hierarchy.md](quiz-class-06-memory-hierarchy.md) | Class 06 — The Memory Hierarchy and Cache-Friendly Code: concepts |
 | [quiz-class-07-data-oriented-layout-foundations.md](quiz-class-07-data-oriented-layout-foundations.md) | Class 07 — Data-Oriented Layout and Value Types: foundations |
-| [quiz-class-07-data-oriented-layout.md](quiz-class-07-data-oriented-layout.md) | Class 07 — Data-Oriented Layout and Value Types: concepts |
+| [quiz-class-07-data-oriented-layout.md](quiz-class-07-data-oriented-layout.md) | Class 07 — Data-Oriented Layout, Structs and Boxing: concepts |
 | [quiz-class-08-virtual-memory-allocation-foundations.md](quiz-class-08-virtual-memory-allocation-foundations.md) | Class 08 — Virtual Memory, Allocators and Allocation-free C#: foundations |
 | [quiz-class-08-virtual-memory-allocation.md](quiz-class-08-virtual-memory-allocation.md) | Class 08 — Virtual Memory, Allocators and Allocation-free C#: concepts |
 | [quiz-class-09-gc-internals-foundations.md](quiz-class-09-gc-internals-foundations.md) | Class 09 — Garbage Collector Internals and Tuning: foundations |

@@ -1,5 +1,5 @@
 // L05 checks. Run: dotnet run -c Release
-// Disassembly (Q10): $env:DOTNET_TieredCompilation=0; $env:DOTNET_JitDisasm="*Branchy* *BranchFree* *Ternary* *MaxOf*"; dotnet run -c Release
+// Disassembly (Q8, Q10): $env:DOTNET_TieredCompilation=0; $env:DOTNET_JitDisasm="*Branchy* *BranchFree* *Ternary* *MaxOf* *MapToBucket*"; dotnet run -c Release
 using System.Diagnostics.CodeAnalysis;
 using System.Runtime.CompilerServices;
 
@@ -34,6 +34,12 @@ Check(errTry == 3 && errParse == 3 && sumTry == 54 && sumParse == 54, "Q9 TryPar
 Check(Doubled(21) == 42, "Q9 Doubled(21) == 42");
 try { Doubled(-1); Check(false, "Q9 throw"); } catch (ArgumentOutOfRangeException) { Console.WriteLine("ok  Q9 Doubled(-1) throws ArgumentOutOfRangeException"); }
 Check(MaxOf(3, 9) == 9 && MaxOf(9, 3) == 9, "Q10 MaxOf");
+
+// Q8 (Bakhvalov 2e, Ch. 10, Q1): the clamped lookup equals the guarded one for every tested input
+bool sameMap = true;
+for (uint v = 0; v < 100_000; v++) sameMap &= Q8.MapToBucketClamp(v) == Q8.MapToBucketGuard(v);
+foreach (uint v in new uint[] { 50, 51, 1000, 1u << 31, uint.MaxValue }) sameMap &= Q8.MapToBucketClamp(v) == -1;
+Check(sameMap, "Q8 MapToBucketClamp == MapToBucketGuard on 0..99,999 and -1 out of range");
 Console.WriteLine("L05: all checks passed");
 
 [MethodImpl(MethodImplOptions.NoInlining)]
@@ -51,3 +57,14 @@ static int Doubled(int x)
     return x * 2;
 }
 [DoesNotReturn] static void ThrowNegative(int x) => throw new ArgumentOutOfRangeException(nameof(x), x, null);
+
+// Q8: Listing 10.1 (right side) in C#, and the branch-free clamp into a 51-entry table.
+static class Q8
+{
+    static ReadOnlySpan<sbyte> Buckets51 => [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
+        2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, -1];
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    public static sbyte MapToBucketGuard(uint v) => v < 50 ? Buckets51[(int)v] : (sbyte)-1;
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    public static sbyte MapToBucketClamp(uint v) => Buckets51[(int)Math.Min(v, 50u)];
+}

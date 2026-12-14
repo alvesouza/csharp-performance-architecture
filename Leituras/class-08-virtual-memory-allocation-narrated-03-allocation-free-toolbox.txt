@@ -1,0 +1,107 @@
+Class 08, Virtual memory, allocators, and allocation-free C sharp, part 3 of 5: the allocation-free toolbox in C sharp. A narrated script for listening, one track of the full class narration.
+
+A word on vocabulary before we start. The translation lookaside buffer is abbreviated T L B; after this paragraph the narration says "the T L B". The virtual page number is V P N, the virtual page offset is V P O, the physical page number is P P N, the physical page offset is P P O, and a page table entry is a P T E. The large object heap is the L O H, the small object heap is the S O H, and the garbage collector is the G C. The book Computer Systems, A Programmer's Perspective, by Bryant and O'Hallaron, is called CS APP. Modern Operating Systems, by Tanenbaum and Bos, is called MOS.
+
+Part six. The allocation-free toolbox in C sharp.
+
+The toolbox table has three columns: the need, the tool, and where the memory lives. Eight rows.
+
+To view a slice without copying, use Span of T or ReadOnlySpan of T; the memory lives wherever the source is.
+
+For a small temporary buffer, stackalloc into a Span of T; the memory lives in the current stack frame.
+
+For a large temporary buffer, ArrayPool of T dot Shared; the memory is pooled managed arrays.
+
+For a buffer that crosses an await, Memory of T and MemoryPool of T; the memory is on the heap, pooled.
+
+For reusable heavy objects, ObjectPool of T; on the heap, pooled.
+
+To build a string exactly once, string dot Create and TryFormat; only the final string is allocated.
+
+For constant byte sequences, UTF-8 literals, a quoted string followed by the suffix u8, for example the word GET with u8; this is static data, with no allocation.
+
+To find any of a set of values, SearchValues of T; built once, static.
+
+The rule of thumb: stack for small and short, pool for large or long, heap only for what outlives the call.
+
+Span of T: a reference and a length.
+
+The slide's example does three things. First, it takes an integer array and makes a span over 100 elements starting at index 10, with no copy, then fills that span with zeros, which writes into the original array. Second, it takes a read-only span of characters over the text "id equals 42 semicolon name equals ada", finds the index of the equals sign and of the semicolon, and parses the digits between them as an integer, in place, with no substring. Third, it stackallocs 64 bytes into a span of bytes.
+
+Four facts. One type covers arrays, strings, stackalloc memory and native memory: a managed pointer, a ref of T, plus a length. Slicing creates a new pair; nothing is copied or allocated. Indexing is bounds-checked, and the JIT removes the check in canonical loops, as classes 04 and 07 showed. And most base class library APIs since dot net Core 2.1 have span overloads: integer Parse, TryFormat, Stream Read, Encoding GetBytes.
+
+Why Span of T must stay on the stack: the ref struct rule.
+
+The picture: a stack frame contains a stackalloc buffer and a span that points into it. A heap object with a field that pointed to the same buffer would dangle as soon as the frame returns.
+
+So a span may point into the current stack frame, and if it could be stored in a heap object, it would outlive the frame. Hence span is a ref struct. It cannot be boxed, cannot be a field of a class, cannot be captured by a lambda, and cannot be used across an await or a yield.
+
+The garbage collector still updates the span's reference when it moves the array the span points into, because a managed pointer is reported to the garbage collector.
+
+The heap-storable counterpart is Memory of T, which is an object plus an index plus a length, converted to a span for synchronous work.
+
+The rules file adds one nuance: since C sharp 13, ref struct locals may appear in async methods, but only where they do not cross an await.
+
+Stackalloc with a pooled fallback.
+
+The routine on this slide is called FormatKey. It takes an integer id and a read-only span of characters called name, and returns the string "id colon name". The order of operations is this.
+
+Compute the needed length: 11 characters for the largest integer, plus 1 for the colon, plus the length of the name. If that length is at most 256, use a stackalloc buffer of 256 characters. Otherwise rent a character array of that length from the shared ArrayPool and remember it. Inside a try block: format the id into the buffer and note how many characters were written; write the colon after them; copy the name after the colon; and create the result string from exactly the used part of the buffer. In the finally block, if an array was rented, return it to the pool.
+
+Four notes. The only allocation is the result. Measured: FormatKey with 42 and "ada" allocates 40 bytes, which is the 6-character string: r8 of 22 plus 12. The stackalloc size is a constant small bound, because a stack overflow kills the process and cannot be caught. Never stackalloc inside a loop: the frame grows every iteration. And the rented array may be longer than asked, so always slice.
+
+Stackalloc in the machine code: zeroing and the stack guard.
+
+The method stackallocs 16 integers into a span, with default settings. The JIT output, again dot net 10.0.1, x64, full optimisation, does this in order. Load a random 64-bit constant and store it in the frame as a guard cookie, often called the G S cookie. Probe the stack by touching the current stack pointer, so a guard page is hit before the frame grows past it. Subtract 64 from the stack pointer, for 16 integers. Compute the buffer's address. Clear a 256-bit vector register, and store it twice, 32 bytes each time, to zero the buffer. Then the method's loops run. Before returning, compare the cookie in the frame with the expected value. If equal, return normally; if not, call the fail-fast helper, which terminates the process because the buffer was overrun.
+
+Four observations. C sharp guarantees that stackalloc memory starts zeroed, and here that is two 32-byte AVX stores. With the SkipLocalsInit attribute on the method, the clear and the two stores disappear, and in this probe the code size goes from 138 to 108 bytes; that is only safe if you write before you read. The cookie check catches a buffer overrun before the return, and the process is terminated by fail fast, not by an exception. And the allocation itself is a single subtraction from the stack pointer: the cheapest allocator there is.
+
+ArrayPool of T: rent, slice, return.
+
+The routine: take the shared byte pool. Rent a buffer of 64 kibibytes, which may come back longer. In a try block, read from a stream into the buffer, receiving the count of bytes actually read, and process only the span from 0 to that count, the valid part. In the finally block, return the buffer to the pool without clearing it, and from that point the buffer must not be used again.
+
+The facts. The pool keeps buckets by power-of-two length, which is a segregated free list. Measured: renting 1 gives an array of length 16; renting 1000 gives 1024; renting 65,536 gives 65,536; renting 100,000 gives 131,072. The array is not zeroed: it may hold a previous renter's data. Pass clear array true when returning it if it held secrets. And forgetting to return is not a leak, because the garbage collector collects the array, but you lose the benefit.
+
+The pitfall: use after return. Another renter now owns that array. This bug corrupts data silently and only under load. Keep rent and return in one method, with try and finally.
+
+Across await: Memory of T and MemoryPool of T.
+
+The routine is called CountLinesAsync. It takes a stream and returns the number of newline bytes. The order of operations: rent a 64-kibibyte memory owner from the shared MemoryPool of bytes, inside a using declaration so it is disposed at the end. Take its Memory, which is a heap-safe handle. Then loop: await a read from the stream into that memory, getting a count; while the count is above zero, take the Span of the memory, slice it to the count, count the newline bytes in it, and add them to the total. Return the total.
+
+The span is used only between awaits; the memory is what crosses each await. Memory of T can be stored in fields and survives await; you get its Span for the synchronous work in between. The memory owner interface makes ownership explicit: whoever disposes it returns the buffer. For heavy reusable objects such as a StringBuilder, use Microsoft dot Extensions dot ObjectPool: call Get to take one and Return to give it back.
+
+Strings and bytes without garbage.
+
+Three patterns on this slide.
+
+First, build a string in place: one allocation, exact length. Call string dot Create with the final length, twice the data length, and with the data as state, and a static lambda that, for each input byte, formats the byte as two lowercase hex digits directly into the matching two-character slice of the destination. The four bytes de, ad, be, ef become the string "deadbeef".
+
+Second, a UTF-8 literal is a read-only span of bytes over static data. The example checks whether a request starts with the bytes of "GET" and a space, and if so handles the rest of the request from position 4.
+
+Third, set search, vectorised by the runtime and built once. A static SearchValues of characters is created from comma, semicolon, vertical bar and tab, and the index of the first of any of them in a line is found with IndexOfAny.
+
+Two notes. The base class library already has Convert dot ToHexString; example one only shows the pattern for your own formats. And prefer static lambdas: a capturing lambda allocates a closure.
+
+Hidden allocations: a catalogue.
+
+The slide's table lists eight constructs and what each allocates.
+
+A lambda capturing a local or this allocates a closure object plus a delegate.
+
+A value type converted to object or to a non-generic interface allocates a box, as in class 07.
+
+A call to a params array method allocates the array; C sharp 13 overloads that take params ReadOnlySpan avoid it.
+
+LINQ over a collection allocates an enumerator, delegates, and result buffers.
+
+ToArray, ToList, Substring and Split allocate the copies.
+
+String concatenation in a loop allocates a new string per iteration.
+
+An async method that awaits an incomplete task allocates a state machine box, and the Task.
+
+A foreach over an interface, such as an IEnumerable of T, allocates a boxed struct enumerator.
+
+None of them contains the word new. Detect them with the allocation counter, never by eye.
+
+Checklist for part six. You should be able to pick the tool for each of the eight needs. You should be able to say what a span is, and list the four things a ref struct cannot do and why. You should be able to describe the stackalloc-with-pool-fallback routine and its three rules: constant bound, never in a loop, always slice. You should be able to say what the JIT emits for stackalloc and what SkipLocalsInit removes. You should be able to list the pool bugs. You should be able to name the eight hidden allocations.

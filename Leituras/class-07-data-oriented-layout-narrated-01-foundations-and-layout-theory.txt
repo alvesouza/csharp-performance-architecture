@@ -1,0 +1,275 @@
+Class 07, Data-Oriented Layout and Value Types. Part 1 of 5: the opening, motivation, formal setup and layout theory.
+
+Class 07. Data-Oriented Layout and Value Types. A narrated listening version.
+
+High-Performance C sharp through Computer Architecture. A self-study course.
+
+How to listen.
+
+This is the spoken version of class 07, built from the rebuilt class 07 slide deck, every one of its seventy-four frames, and from the unit rules file for data-oriented layout and value types. It carries the same content as those two sources, re-voiced for the ear. Where the deck and the rules file disagree, the narration follows the deck, which is newer, and mentions the rules-file variant once.
+
+There are fourteen teaching parts, in the order of the deck. Part one places the class in the course. Part two is the motivation: bytes loaded against bytes used. Part three is the formal setup: alignment, objects, values, arrays, boxing, and the traffic of a loop. Part four is layout theory: offsets, padding, and the sorting theorem with its proof. Part five is what dot NET actually does: measured offsets, measured sizes, and the machine code the JIT emits. Part six is a traffic model for streaming loops, and where it breaks. Part seven is value-type semantics: copies, defensive copies, boxing and equality. Part eight is array of structs against struct of arrays, hot and cold splitting, existential processing, components, and indices. Part nine is padding on purpose, the PaddedLong type. Part ten is five worked examples. Part eleven is the empirical side. Part twelve is pitfalls. Part thirteen is five in-class exercises. Part fourteen is the wrap-up: the lab, the readings, the self-check questions, the summary and the next class.
+
+Then come seven support parts, which are where listening beats reading: a pitfall review, a spoken formula sheet, the implementation routines, the reading route and exercises, a self-test, a glossary, and the whole topic in five lines.
+
+The file is long, so it is also available as five separate tracks. Track one holds parts one to four, the foundations and the layout theory. Track two holds parts five and six, what the runtime does and the traffic model. Track three holds parts seven to nine, value semantics, the data-oriented layouts and padding on purpose. Track four holds parts ten to fourteen, the worked examples, the measurement, the pitfalls, the exercises and the wrap-up. Track five holds the support parts.
+
+Three conventions. First, every formula is spoken in words, the way you would dictate it to someone writing on a board, and then its meaning is said. Second, no code is ever read aloud. C sharp, C, assembly listings and benchmark attributes are described as the order of operations they perform: what goes in, which group of instructions does what, in sequence, and the one trap. Third, every table and every memory-layout diagram is walked as a spoken enumeration, field by field, with the offset and the size of each field said in words.
+
+One scope rule governs the whole course: every performance claim is a ratio against a baseline, measured in the same run, on a CPU you name. Absolute nanoseconds from someone else's machine are not evidence.
+
+When this narration quotes a measured number, it names the machine and the runtime with it. The course's reference machine is the Intel Core i7-9750H, a Coffee Lake laptop part with six cores and twelve threads, running dot NET 10 on Windows 11. The sizes, offsets and listings in this deck were measured on that machine, in 64-bit mode, which the deck calls x64. Numbers that come from a textbook or from an exercise are said to come from there.
+
+Some book names recur. The book by Bryant and O'Hallaron, Computer Systems: A Programmer's Perspective, third edition, is called CS APP here. Richard Fabian's Data-Oriented Design is called Fabian. Konrad Kokosa and co-authors, Pro dot NET Memory Management, second edition, is called Kokosa. Bill Wagner's More Effective C sharp, second edition, is called Wagner.
+
+Part one. Where this class sits.
+
+This part covers the title frame, the agenda, the frame called where this sits, and the learning goals.
+
+The class title is Data-Oriented Layout and Value Types. The course is High-Performance C sharp through Computer Architecture.
+
+The agenda has ten items. One, motivation: bytes loaded versus bytes used. Two, formal setup: alignment, objects, values, arrays, boxing. Three, layout theory: offsets, padding, the sorting theorem. Four, what dot NET actually does: measured offsets and JIT listings. Five, value-type semantics: copies, defensive copies, boxing. Six, array of structs, struct of arrays, hot and cold splitting, existential processing, and the entity component system. Seven, padding on purpose: PaddedLong. Eight, worked examples, from CS APP practice problems 3.44, 3.45, 6.18 and 6.20, and from the course exercise list L07. Nine, the empirical side: BenchmarkDotNet, statistics, the hardware performance counters, and profilers. Ten, pitfalls, in-class exercises, the lab and the readings.
+
+Two abbreviations will be used throughout. A o S, array of structs, stores each entity's fields together, one entity after another. S o A, struct of arrays, stores each field in its own array. They will be said as "array of structs" and "struct of arrays" most of the time.
+
+Where this sits. The previous class, class 06, was caches, lines, strides and pointer chasing.
+
+This class: choose the shape of your data so that every loaded cache line is mostly useful. Objects against structs, padding, boxing, array of structs against struct of arrays.
+
+The next class, class 08, is virtual memory, allocators and allocation-free C sharp.
+
+The model-course anchors. No backbone course has a dedicated lecture on this topic. The closest is the machine-level series of CMU 15-213, lectures three to six, which cover CS APP section 3.9: structures and alignment. The main text is Fabian, Data-Oriented Design. On the dot NET side, Kokosa, chapters four and thirteen.
+
+The learning goals. By the end of this class you can do seven things.
+
+One. Draw the memory layout of a dot NET object, a boxed value, an array of classes and an array of structs, on x64.
+
+Two. Compute the field offsets, the padding and the size of a struct; prove when a field order is optimal; and use the StructLayout attribute deliberately.
+
+Three. Decide between a class, a struct, a readonly struct and a record struct from the access pattern.
+
+Four. Find and remove boxing and defensive copies on hot paths, and confirm it in the JIT output.
+
+Five. Compute the useful-bytes ratio of a loop for array of structs and for struct of arrays, predict the ranking, and convert between the two.
+
+Six. Apply hot and cold splitting, existential processing and component arrays, from Fabian chapters one, three and four.
+
+Seven. Measure all of it: Unsafe dot SizeOf, allocated bytes, BenchmarkDotNet, and hardware counters.
+
+The unit rules file words its goals a little differently. It has six goals, it adds ref struct to the list of value kinds you choose between, it adds a goal to explain data-oriented design as designing around the data's access pattern rather than around object identity, and it has no separate measurement goal. The deck keeps all of that, and makes measurement a goal of its own. Both are covered here.
+
+Checklist for part one. You should be able to say what this class adds to class 06, name the class that follows it, name the main book and the dot NET chapters behind it, and say the two abbreviations, array of structs and struct of arrays, in full.
+
+Part two. Motivation.
+
+This part covers three frames: how much of each cache line you use; the same data with two loop shapes, from CS APP practice problems 6.18 and 6.20; and the same update with three layouts.
+
+Motivation one. How much of each line do you use?
+
+A cache miss brings in 64 bytes. If the loop uses 8 of them, seven eighths of the memory traffic is waste.
+
+Object-oriented modelling groups data by entity: a particle, an order. Loops process data by operation: update all positions. Those two groupings do not match.
+
+Data-oriented design, as Fabian puts it in chapter one, says: lay data out for the transforms that run most, not for the nouns of the domain.
+
+The frame defines one number for the whole class. The useful-bytes ratio equals the bytes the loop reads or writes per element, divided by the bytes brought into cache per element.
+
+The key idea of the frame. When a loop is memory-bound, as in class 06, its speed is roughly the bandwidth times the useful-bytes ratio. Layout is the lever. The arithmetic does not change.
+
+Motivation two. The same data, two loop shapes. This comes from CS APP practice problems 6.18 and 6.20.
+
+The data is a 32 by 32 grid of a C struct with two int fields, x and y. The cache is a 2-kilobyte direct-mapped cache, that is 2,048 bytes, with 32-byte blocks, starting cold.
+
+Three ways to read the data, three results.
+
+Two passes, first over all the x fields, then over all the y fields: 512 misses out of 2,048 reads, which is 25 per cent.
+
+One pass that reads both fields of each element: 256 misses, which is 12.5 per cent.
+
+Two separate arrays, an int array x of 1,024 elements and an int array y of 1,024 elements, read in two passes: 256 misses.
+
+These numbers were simulated with the course's checker script for list L07, a Python file called L07-check.py in the Listas check folder. The full solution comes later in this class, in worked example three.
+
+The frame draws one 32-byte block in each layout. In the array-of-structs layout the block holds four structs, so the sequence is x, y, x, y, x, y, x, y, each 4 bytes. A pass over the x fields uses 16 of the 32 bytes. In the struct-of-arrays layout the block of the x array holds eight x values, and an x pass uses all 32 bytes.
+
+Same reads, same arithmetic: the miss count halves when the layout matches the loop.
+
+Motivation three. The same update, three layouts.
+
+The frame declares three types. First, a class called ParticleC with four float fields: X, Y, Vx and Vy. Each one is an object on the heap. Second, a struct called ParticleS with the same four float fields: 16 bytes, stored inline. Third, a sealed class called ParticlesSoA that holds four float arrays, one array per field.
+
+The hot loop is the same in all three: for each of one million particles, add Vx times the time step dt to X, and add Vy times dt to Y.
+
+Same algorithm, same number of floating-point operations.
+
+Different bytes per particle. The class version also streams an 8-byte reference, and a 16-byte block made of the object header and the method-table pointer, and it needs a dependent load per element: it must load the reference before it can load any field.
+
+By the end of this class you will predict the ranking from a byte count, read it in the JIT output, and check it with BenchmarkDotNet on the course machine.
+
+Checklist for part two. You should be able to define the useful-bytes ratio, quote the three miss counts of the grid example, 512, 256 and 256, and say why the class version of the particle moves more bytes than the struct version.
+
+Part three. Formal setup.
+
+This part covers six definitions: alignment, offset and size; a reference-type object on x64; value types stored inline; arrays on x64; boxing and unboxing; and array of structs, struct of arrays, and the traffic of a loop.
+
+Definition one. Alignment, offset, size. This is CS APP section 3.9.3.
+
+The alignment rule on x86-64: a primitive object of K bytes must have an address that is a multiple of K. K equals 1 for a byte, and for a char in C. K equals 2 for a short. K equals 4 for an int and a float. K equals 8 for a long, a double, and for pointers and references.
+
+Now a record with fields f 1 to f k, in storage order. Field i has size s i and alignment a i, and every alignment is a power of two. Four formulas follow.
+
+The offset of the first field, o 1, equals zero.
+
+For every later field, i at least two, the offset o i equals the ceiling of the end of the previous field divided by the alignment of this field, times the alignment of this field. The end of the previous field is its offset plus its size, o of i minus one plus s of i minus one. In words: take where the previous field ends, and round it up to the next multiple of this field's alignment.
+
+The alignment of the whole record, capital A, equals the maximum of the field alignments.
+
+The size of the record equals the ceiling of the end of the last field, o k plus s k, divided by capital A, times capital A. In words: round the end of the last field up to a multiple of the record's alignment.
+
+The gaps between fields are called internal padding. The bytes after the last field are called trailing padding, and they exist so that every element of an array of these records is aligned too.
+
+Capital A is the alignment of the record itself.
+
+Definition two. A reference-type object on x64.
+
+The frame draws an object as three boxes side by side, and a reference pointing into it.
+
+The first box is the object header: 8 bytes, at offset minus 8.
+
+The second box is the method-table pointer, M T pointer for short: 8 bytes, at offset 0. The reference points here, at the method-table pointer, not at the header.
+
+The third box is the fields, in automatic layout, starting at offset 8.
+
+The header holds the hash code, the thin-lock bits and the sync-block index. It sits just before the method-table pointer. This is from Kokosa chapter four.
+
+The size of an object equals the maximum of 24 and 8 times the ceiling of 16 plus F, over 8, in bytes, where F is the number of bytes of the laid-out fields. In words: add the 16 bytes of header and method-table pointer to the fields, round up to a multiple of 8, and never go below 24. The minimum is 24: a new object, with no fields at all, measures 24 bytes.
+
+Every object is a separate allocation that the garbage collector tracks. That is classes 08 and 09.
+
+Classes use automatic layout, auto layout for short: the runtime orders the fields itself, references first, then by size.
+
+Definition three. Value types are stored inline.
+
+The frame draws two arrays. The first is a ParticleC array, an array of references. It starts with a small block holding the method-table pointer and the length, followed by four reference slots. Each reference slot has an arrow to an object somewhere else on the heap, and the objects sit in no particular order. Each object is itself a header, a method-table pointer and the fields.
+
+The second is a ParticleS array. It starts with the same small block, method-table pointer and length, and is followed by the values themselves, back to back: X, Y, Vx, Vy, then X, Y, Vx, Vy again, six of them in the drawing.
+
+A struct lives where it is declared: in a local variable, which means a register or the stack; in a field of its container; or as an array element. No header, no method-table pointer, no separate garbage-collected object.
+
+A struct array is one allocation, contiguous, and friendly to the hardware prefetcher. A class array is n plus 1 allocations, the array and n objects, and a dependent load per element.
+
+The price: assignment and passing by value copy the whole value.
+
+Definition four. Arrays on x64.
+
+The frame draws an array as a row of boxes. First the header. Then the method-table pointer, at offset 0. Then the length, at offset 8: a 4-byte length plus 4 bytes of padding. Then element 0, at offset 16. Then element 1, at offset 16 plus S, where S is the element size. Then the rest.
+
+The bytes allocated by new T array of n elements equal the maximum of 24 and 8 times the ceiling of 24 plus n times S, over 8. Here S is the element size, which is 8 for a reference. In words: 24 bytes of header, method-table pointer and length, plus the elements, rounded up to a multiple of 8.
+
+Measured on dot NET 10, on the course machine, with the L07 check program: a ParticleS array of 1,000 elements is 16,024 bytes. A ParticleC array of 1,000 elements is 8,024 bytes. That second number is references only, all null. The 1,000 objects, at 32 bytes each, are separate allocations.
+
+The JIT reads the length at offset 8 from the array reference, and the first element at offset 16, which is hex 10. You will see both in the listings later.
+
+Definition five. Boxing and unboxing.
+
+The frame's code does four things in order. It declares an int n equal to 42. It assigns n to a variable of type object: that is a box. The runtime allocates an object with a header, a method-table pointer and room for the 4-byte value, and copies n into it. Then it casts the object back to int: that is an unbox, a type check, then a copy of the value out. Finally it assigns n to a variable of the generic interface type IComparable of int: that is also a box, because a struct seen through an interface must be an object.
+
+The frame draws the value 42 in a register or on the stack, and an arrow labelled copy plus allocate leading to a heap object: a header, the method-table pointer of Int32, the 42, and padding.
+
+A boxed int is a full object: 24 bytes, measured on dot NET 10 on the course machine, both for assigning 5 to an object and for assigning 5 to the non-generic IComparable. A boxed 24-byte struct is 40 bytes.
+
+Each box costs an allocation, later garbage-collection work, and a pointer to chase. On a hot path this is exactly the cost you came to avoid.
+
+Definition six. Array of structs, struct of arrays, and the traffic of a loop.
+
+Take entities i from 1 to n, and fields j with sizes s j. A loop uses a set of fields, called U.
+
+Three traffic formulas.
+
+For the array of structs, meaning a struct array: B of A o S equals n times S, where S is the padded struct size.
+
+For a class array: B of class equals n times the sum of 8 and O, where O is the object size. The 8 is the reference slot in the array.
+
+For the struct of arrays, one array per field: B of S o A equals n times the sum, over the fields j in U, of s j. Only the arrays the loop uses are streamed.
+
+The useful-bytes ratio of a layout with traffic B is called rho. Rho equals n times the sum over the used fields of s j, divided by B.
+
+The hypotheses behind these traffic numbers: the arrays are much larger than the caches, the pass streams once, the objects are contiguous, and S is at most 64.
+
+Two consequences. Rho for the struct of arrays is always 1. The array of structs and the class array pay for the fields the loop does not touch.
+
+Checklist for part three. You should be able to state the alignment rule and the four layout formulas: first offset zero, each later offset rounded up to its alignment, record alignment the maximum, size rounded up to it. You should be able to draw an object, an array, a boxed int and a struct array on x64, with the offsets minus 8, 0, 8 and 16. You should be able to give the object-size and array-size formulas, and the three traffic formulas with the useful-bytes ratio rho.
+
+Part four. Layout theory.
+
+This part covers four frames: a layout worked step by step, the sorting theorem, its proof, and a corollary on what padding can and cannot save.
+
+Layout step by step: a struct with a byte A, a long B, and a byte C, in that order.
+
+Apply Definition one in sequential order.
+
+Step one. The offset of A is 0. It ends at 1.
+
+Step two. The offset of B is the ceiling of 1 over 8, times 8, which is 8. That leaves a 7-byte gap. B ends at 16.
+
+Step three. The offset of C is 16. It ends at 17.
+
+Step four. The record alignment capital A is 8, so the size is the ceiling of 17 over 8, times 8, which is 24.
+
+Now reorder the fields: the long B first, then the byte A, then the byte C. The offsets are 0, 8 and 9. The end is 10, and the size is 16.
+
+Measured: Unsafe dot SizeOf gives 24 and 16, in the L07 check program, on dot NET 10 on the course machine.
+
+The frame draws both layouts on a ruler marked 0, 8, 16 and 24. Walk the bad one first. Offset 0: the byte A, 1 byte. Offsets 1 to 7: padding, 7 bytes. Offsets 8 to 15: the long B, 8 bytes. Offset 16: the byte C, 1 byte. Offsets 17 to 23: trailing padding, 7 bytes. Total 24.
+
+Now the good one. Offsets 0 to 7: the long B. Offset 8: the byte A. Offset 9: the byte C. Offsets 10 to 15: trailing padding, 6 bytes. Total 16.
+
+The bad layout wastes 14 of its 24 bytes. An array of one million of them is 8 megabytes larger, and a scan moves 50 per cent more bytes.
+
+Proposition one. The sorting theorem.
+
+The statement. Let every field size s i be a multiple of its alignment a i, with all the a i powers of two, and store the fields in order of non-increasing alignment: a 1 at least a 2, at least a 3, and so on to a k. Then two things hold.
+
+One. There is no internal padding: the offset o i equals the sum of the sizes s j for all j before i.
+
+Two. The size equals the ceiling of the sum of all field sizes divided by capital A, times capital A, and this is the minimum over all field orders.
+
+The hypothesis check. Primitives satisfy it, because their size equals their alignment. Arrays of primitives satisfy it, because their size is a multiple of their alignment. Nested structs satisfy it, because by Definition one their size is a multiple of their alignment.
+
+Proof of Proposition one.
+
+Part one: no gaps, by induction on i.
+
+The base case, i equals 1: o 1 equals 0.
+
+The induction step. Suppose the offset of field i minus one equals the sum of the sizes before it, and that this offset is a multiple of a of i minus one. Since a of i minus one divides s of i minus one, the end e, which is o of i minus one plus s of i minus one, is a multiple of a of i minus one.
+
+Now the alignments are powers of two, and a of i minus one is at least a i. For powers of two, that means a i divides a of i minus one. Hence a i divides e, and the offset of field i, which is the ceiling of e over a i, times a i, is exactly e. No gap. The new offset is also a multiple of a i, so the induction continues.
+
+Part two: minimality.
+
+Any order stores all the data bytes, so the size is at least the sum of the s j.
+
+Any size is a multiple of capital A, by Definition one. So the size is at least the ceiling of the sum of the s j over capital A, times capital A.
+
+By part one, the sorted order ends exactly at the sum of the s j, and rounding that up gives exactly the bound. So the sorted order reaches the minimum. End of proof.
+
+The pitfall attached to the proof. The theorem minimizes size, not access cost. A hot loop may still prefer the fields it uses together to sit together.
+
+Corollary. What padding can and cannot save.
+
+The waste of a layout equals its size minus the sum of the field sizes. After sorting, only the trailing padding remains, and it is less than capital A.
+
+The example: a struct with a byte a, a long b, a byte c and an int d. The sum of the sizes is 14, and capital A is 8.
+
+In the declared order, walk it field by field. The byte a at offset 0, size 1. The long b rounds up to offset 8, size 8, ending at 16. The byte c at offset 16, size 1, ending at 17. The int d rounds up to offset 20, size 4, ending at 24. Size 24, so 10 bytes are wasted.
+
+Sorted: the long b, then the int d, then the byte a, then the byte c. Offsets 0, 8, 12 and 13. The end is 14, and the size is the ceiling of 14 over 8, times 8, which is 16. Two bytes wasted, and that is the minimum.
+
+For one million elements, 24 megabytes against 16 megabytes: a third less traffic for every scan.
+
+Measured with Unsafe dot SizeOf on dot NET 10 on the course machine: 24 and 16. That is list L07, question 7.
+
+The key idea of the frame. In C sharp you get the sorted order for free in classes, through auto layout. In structs you get it by writing the fields largest first, or by applying the StructLayout attribute with LayoutKind dot Auto.
+
+Checklist for part four. You should be able to lay out the byte, long, byte struct field by field and get 24, then reorder it to 16. You should be able to state the sorting theorem with its hypotheses, prove the no-gap part by induction and the minimality part with the two lower bounds, and say what the theorem does not promise about access cost.

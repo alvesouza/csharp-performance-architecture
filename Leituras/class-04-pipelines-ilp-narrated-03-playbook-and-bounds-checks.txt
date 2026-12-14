@@ -1,0 +1,289 @@
+Class 04, Pipelines and Instruction-Level Parallelism. Part 3 of 5: the C sharp playbook and bounds-check elimination.
+
+Part seven. The playbook in C sharp.
+
+This part covers twelve frames. It walks the CS APP sequence in C sharp, listing by listing: combine1 with accessors and a field accumulator, its listing, the same loop with inlinable accessors, combine2 with code motion, combine3 with a ref accumulator, combine4 the latency-bound baseline, combine5 unrolled two by one, combine6 two by two, combine7 two by one a with reassociation, four by four, the register limits at sixteen and twenty accumulators, and the numerical side of reassociation.
+
+Every listing in this part was observed on dot NET 10.0.1, Windows x64, Intel Core i7-9750H, using the JIT disassembly switch, in Tier1 code. That is said once here and holds for every listing that follows.
+
+combine1 in C sharp: accessors and a field accumulator.
+
+The code is a sealed class called Combiner, built around a double array. It keeps two fields: the data array, and a double field named acc, the accumulator. The method Combine1 does four things in order. It sets the field acc to 1.0. It loops with i from zero while i is less than the value returned by a method called Length. In each iteration it multiplies the field acc by the value returned by a method called Get, with i as the argument. And it returns the field.
+
+Length returns the array's length. Get returns the element at index i. Both are marked with the attribute that forbids inlining.
+
+The no-inlining attribute reproduces CS APP's situation at optimisation level one, where the calls are real calls. Without it, the JIT inlines both accessors, and the next frames show both cases.
+
+The code pattern is in the rules file for this unit, and the check program is in the course's Listas check folder, under L04.
+
+combine1: the listing.
+
+The loop has twelve instructions. Describe them as groups, in order.
+
+First group, load and spill. The loop loads the field acc from the object into register xmm0, then immediately stores it to a slot on the stack, because a call follows.
+
+Second group, the call to Get. It moves the object reference and the index into the argument registers and calls Get.
+
+Third group, multiply and store. Get returns the element in xmm0. The loop multiplies it by the saved accumulator from the stack slot, and stores the product back into the field acc in the object.
+
+Fourth group, the loop test. It increments i, moves the object reference into the argument register again, calls Length, compares the returned length with i, and jumps back to the top while the length is greater.
+
+Three observations.
+
+The reference to this is kept in register rbx, which is callee-saved: it must survive the calls. The field acc lives in memory at a fixed offset from this.
+
+There are two calls per element. Register xmm0 is caller-saved, so the accumulator is spilled to the stack around the call to Get.
+
+And the chain runs through memory: load acc, multiply, store acc, and the next iteration loads it again.
+
+The same loop with inlinable accessors. This is question 8 of list L04.
+
+Remove the no-inlining attribute, and the Tier1 loop becomes nine instructions. In order.
+
+It loads the field acc into xmm0.
+
+It copies the array reference, compares i with the array's length read from memory, and jumps out to a failure path if i is not below it, unsigned. That pair is the bounds check.
+
+It multiplies xmm0 by the element loaded from the array at index i.
+
+It stores xmm0 back into the field acc.
+
+It increments i, compares the array's length, read from memory again, with i, and jumps back while the length is greater.
+
+Four observations.
+
+The calls are gone, inlined. But acc still goes to memory every iteration: the JIT does not keep a heap field in a register across this loop.
+
+The bounds check stays: the bound reaches the loop through an inlined accessor on a field.
+
+Length is re-read every iteration.
+
+So the chain per element is a multiply plus store-to-load forwarding: the store of acc in one iteration is forwarded to the load of acc in the next, and both are on the chain.
+
+This answers list L04, question 8, parts a and b. Unlike C at optimisation level one, inlining makes much of the step from combine1 to combine2 vanish. The memory chain does not vanish.
+
+combine2: code motion, CS APP section 5.4.
+
+The C sharp change: before the loop, call Length once and keep the result in a local n, marked as hoisted. Then loop while i is less than n, still multiplying the field acc by Get of i.
+
+Code motion means moving a computation whose value does not change in the loop out of the loop. The JIT can hoist only what it can prove invariant. A non-inlined call is opaque, so here it is your job.
+
+The listing, as groups. Load the field acc, spill it to the stack. Set up the arguments and call Get. Multiply the result by the spilled accumulator, store it back to the field. Increment i, compare it with n, which now sits in a register, and jump back while i is less.
+
+One call per element instead of two.
+
+combine3: why a ref accumulator is slow.
+
+The C sharp is a static method that takes a double array d and a ref double called dest. It sets dest to 1.0, then for each i from zero to the array length, multiplies dest by d of i.
+
+And here is a legal call the JIT must respect: pass the array, and as dest, a reference to the array's own last element. Now dest aliases an element of d.
+
+That is aliasing, CS APP sections 5.1 and 5.6. Every write to dest may change a later d of i, so the JIT must store and reload dest every iteration.
+
+The listing has six instructions. Load the value dest refers to into xmm0. Multiply xmm0 by the element through the array pointer. Store xmm0 back where dest refers. Add 8 to the array pointer. Decrement the counter. Jump back while it is not zero.
+
+The loop-carried chain goes through memory: store-to-load forwarding adds its latency to every element.
+
+The fix: accumulate in a local and write once at the end, which is combine4. The same holds for fields: copy the field sum into a local first.
+
+combine4: the latency-bound baseline.
+
+The C sharp is a static method on a double array: set a local acc to 1.0, loop with i from zero while i is less than the array's length, multiply acc by d of i, and return acc.
+
+The Tier1 code is 32 bytes. The loop is the four instructions you met in part six: multiply xmm0 by the element through the pointer, add 8 to the pointer, decrement the counter, jump back while it is not zero.
+
+Four observations.
+
+The steps applied are code motion, no calls, and no memory reference for the accumulator: CS APP sections 5.4 to 5.6.
+
+The loop is one load-and-multiply, one pointer bump and one counted branch. There is no bounds check.
+
+The prediction: the latency bound, C P E equal to the multiply latency. The throughput bound, 1 over C, which is 0.5, is far away.
+
+So the measured C P E of this loop is, in effect, a measurement of the multiply latency on your core. That is used in part ten.
+
+combine5: two by one unrolling.
+
+The C sharp: a local acc set to 1.0, and i set to zero. The main loop runs while i is less than the array length minus 1, stepping i by 2, and computes acc equals the quantity acc times d of i, times d of i plus 1. Then a tail loop handles a leftover element, if the length is odd, by multiplying acc by d of i.
+
+Two points. It halves the loop overhead per element. And it does not break the chain: there are still n dependent multiplies. That is CS APP figure 5.20.
+
+The listing of the main loop has seven instructions. Copy i to a scratch register. Multiply xmm0 by element i. Compute i plus 1 with a load-effective-address instruction, lea. Multiply xmm0 by element i plus 1. Add 2 to i. Compare with the bound. Jump back while the bound is greater.
+
+Both multiplies write xmm0. One chain, two links per iteration.
+
+And there are no bounds checks: the condition, i less than the length minus 1, proves that i plus 1 is in range.
+
+combine6: two by two, two accumulators.
+
+The C sharp: two locals, a0 and a1, both 1.0. The main loop runs while i is less than the length minus 1, stepping by 2. Inside, a0 is multiplied by d of i, chain 0, the even elements. And a1 is multiplied by d of i plus 1, chain 1, the odd elements. A tail loop multiplies a0 by any leftover element. The result is a0 times a1.
+
+The listing of the main loop has seven instructions, the same shape as combine5. Copy i. Multiply xmm1 by element i. Compute i plus 1 with lea. Multiply xmm0 by element i plus 1. Add 2. Compare. Jump back.
+
+The only difference from combine5 is the destination of the first multiply: xmm1 instead of xmm0. Same instruction count. But now there are two independent chains, and the bound is L over 2.
+
+This is the one register name the motivation promised, the change that halves the time.
+
+It changes the order of the floating-point multiplications, so the result may differ in the last bits. Question 10 of the list, below, shows how.
+
+combine7: two by one a, reassociation.
+
+The C sharp main loop runs while i is less than the length minus 1, stepping by 2, and computes acc equals acc times the quantity d of i times d of i plus 1. The only change from combine5 is where the parentheses sit.
+
+Two points. The product d of i times d of i plus 1 does not depend on acc, so it is computed off the chain. That leaves one multiply per two elements on the critical path: the bound is L over 2, like two accumulators. That is CS APP figure 5.29.
+
+The listing has eight instructions. Copy i. Load element i into xmm1. Compute i plus 1 with lea. Multiply xmm1 by element i plus 1: this is the pair product, off the chain. Then multiply xmm0 by xmm1: this is the chain. Add 2. Compare. Jump back.
+
+The key idea of the frame. For double, the quantity a times b, times c, is not equal in general to a times the quantity b times c. RyuJIT preserves the order you wrote. There is no fast-math mode. So every reordering of a floating-point reduction is a numerical decision that you make.
+
+Four by four: four accumulators.
+
+The C sharp takes the array as a read-only span of double. Four locals, a0 to a3, all 1. The main loop runs while i is less than or equal to the span's length minus 4, stepping by 4. Inside, a0 multiplies d of i, a1 multiplies d of i plus 1, a2 multiplies d of i plus 2, a3 multiplies d of i plus 3. A tail loop multiplies a0 by leftover elements. The result is the quantity a0 times a1, times the quantity a2 times a3.
+
+The listing of the main loop has eleven instructions. Copy i, multiply xmm1 by element i. Compute i plus 1 with lea, multiply xmm2 by that element. Compute i plus 2, multiply xmm3. Compute i plus 3, multiply xmm0. Add 4 to i. Compare with the bound. Jump back while i is less than or equal to it.
+
+Four chains, one per register, and no bounds checks: the span's own length bounds i plus 3. The lea index arithmetic is off the critical path.
+
+The bound is the maximum of L over 4 and 1 over C.
+
+Register limits: sixteen accumulators fit, twenty spill.
+
+The frame shows an excerpt of the loop with twenty accumulators. Describe it by what happens. The loop multiplies accumulators held in registers, through xmm14 and xmm15, by elements loaded straight from memory, with lea computing the index between them. Then the pattern changes: after a multiply into xmm15, the loop stores xmm15 to a stack slot, a spill; it reloads another accumulator from a second stack slot into xmm15; it multiplies that by the next element; and it stores it back to its stack slot, another spill. The excerpt continues the same way.
+
+Three observations.
+
+With 16 accumulators, the deck observed no spill. The loads fold into the multiply's memory operand, so the sixteen registers xmm0 to xmm15 hold exactly the 16 accumulators. The price is in the prologue: Windows treats xmm6 to xmm15 as callee-saved, so the method saves ten registers with v movaps instructions on entry and restores them on exit.
+
+With 20 accumulators, some accumulators live in stack slots, and each of those adds a store and a reload to its chain. That is CS APP section 5.11.1.
+
+And this is the behaviour list L04, question 7, part c, describes: no spills at 16, spills at 20, on this JIT and instruction set.
+
+A note on the rules file. Its pitfall list says, more generally, that too many accumulators cause spills, and its self-check asks only what happens with 16. The deck makes the observation precise: 16 fit on dot NET 10, 20 spill.
+
+The numerical side of reassociation. This is question 10 of list L04.
+
+Part a. Sum the four values ten to the sixteenth, 1, minus ten to the sixteenth, and 1, in double.
+
+Left to right: ten to the sixteenth plus 1 rounds back to ten to the sixteenth, because the spacing between adjacent doubles at ten to the sixteenth is 2. Adding minus ten to the sixteenth gives 0. Adding 1 gives 1.
+
+With two accumulators, one for the even positions and one for the odd: the even one gets ten to the sixteenth minus ten to the sixteenth, which is 0. The odd one gets 1 plus 1, which is 2. Combined: 2.
+
+Observed by the check program in the Listas check folder under L04: the sequential sum printed 1, and the two-accumulator sum printed 2.
+
+Part b. The product of 10,001 values near 1. combine4 equals combine1 bitwise. The four by four version gives 0.9767633918032651. The two by one a version gives 0.9767633918032701. Against a reference of 0.976763391803264.
+
+The test rule. Compare reassociated floating-point results with a relative tolerance: the absolute value of r minus the reference is at most epsilon times the absolute value of the reference. The check uses epsilon equal to ten to the minus twelfth.
+
+Wrapping integer arithmetic, on the other hand, is associative, so the int versions are compared for exact equality.
+
+Checklist for part seven. You should be able to describe, for each of combine1 to combine7 and four by four, what the C sharp changes and what the loop's instruction groups do. You should be able to explain why combine1 spills the accumulator around the call, and why even with inlined accessors the field acc goes to memory every iteration. You should be able to explain aliasing with the call that passes the array's own last element as the ref accumulator. You should be able to say why combine5 does not move the bound while combine6, which differs by one register name, halves it, and why combine7 halves it with parentheses alone. You should be able to state the register limit: 16 accumulators fit on dot NET 10 with ten callee-saved registers saved in the prologue, 20 spill. And you should be able to work the ten-to-the-sixteenth example, giving 1 sequentially and 2 with two accumulators, and state the relative-tolerance test.
+
+Part eight. Bounds checks.
+
+This part covers six frames: the rule for bounds-check elimination, worked example 4 with its problem and its answer, an observed pitfall where an array range copies, what to do when the check stays, and the general playbook of Bentley rules in C sharp.
+
+Bounds-check elimination, B C E: the rule.
+
+The JIT removes the check on a of i when it can prove that i is at least zero and less than a's length, from facts about the same array or span. Three shapes qualify.
+
+First: a for loop with i from zero while i is less than a's length, indexing a of i; and a foreach over an array or span.
+
+Second: a loop while i is less than a's length minus 1 proves that a of i plus 1 is in range. That was observed on dot NET 10.
+
+Third: after an explicit guard that compares i, cast to unsigned, with a's length, cast to unsigned, and leaves if i is not below it; or after slicing a span to the length you loop over.
+
+When the proof needs a fact about another value, such as a parameter n, a second array, or a reversed bound, dot NET 10 often clones the loop: one up-front test selects a copy of the loop that has no checks.
+
+The frame also shows what a remaining check looks like in a listing: two instructions. A compare of i with the length read from the array, treated as unsigned, followed by a jump-if-above-or-equal that leads to a call of the runtime's range-check-failure helper, the one that throws the index-out-of-range exception.
+
+Here the rules file differs. It lists a of i plus 1, and two arrays sharing one bound, as shapes that do not fit and need the disassembly checked. The deck, newer and observed on dot NET 10, shows the first eliminated and the second cloned.
+
+Worked example 4. Which loops keep their check? The problem.
+
+The source is list L04, question 9, an original exercise on bounds-check elimination, not a textbook problem. There are six methods, each summing ints.
+
+BceLength takes an int array, loops with i from zero while i is less than the array's length, and adds a of i.
+
+BceParam takes an int array and an int n, loops while i is less than n, and adds a of i.
+
+BceNext starts the sum at a of 0, then loops while i is less than the length minus 1, adding a of i plus 1.
+
+BceTwo takes two int arrays, a and b, loops while i is less than a's length, and adds a of i plus b of i.
+
+BceSlice takes a read-only span s and an int n. It first replaces s by its slice of the first n elements, then loops while i is less than the slice's length, adding s of i.
+
+BceReverse loops downward, from the array length minus 1 while i is at least zero, adding a of i.
+
+For each method, predict whether the loop body contains a bounds check, the compare and jump pair leading to the range-check-failure helper, and explain.
+
+The method: a same-array proof means no check. A fact about another value means look for cloning. A data-dependent index means the check stays.
+
+Pause here and predict all six before you go on.
+
+Worked example 4: the answer and interpretation. Observed on dot NET 10, with full optimisation. Walk the six methods.
+
+BceLength: no check. The bound is the array's own length.
+
+BceSlice: one check, at the slicing of s to n elements, and none in the loop. The loop bound is the slice's length.
+
+BceNext: one check, for a of 0, and none in the loop. i less than the length minus 1 implies i plus 1 is less than the length.
+
+BceParam: cloned, with the guard n less than or equal to a's length. It needs a fact about n.
+
+BceTwo: cloned, with the guard b's length greater than or equal to a's length. It needs a fact about b.
+
+BceReverse: cloned. The bound is reversed.
+
+The answer: no per-element check on the hot path in any of the six. That is the answer to list L04, question 9.
+
+The interpretation: a check stays on the hot path only when no loop-invariant fact can prove the index, for example a of idx of i, an index read from another array.
+
+Older runtimes and Tier0 code differ. Read the Tier1 or full-optimisation listing of your runtime.
+
+The rules file's self-check asks for a shape where the check is not removed. The deck's version asks instead for a shape where the loop is cloned, since on dot NET 10 none of its six keeps a check in the hot loop.
+
+Pitfall observed: an array range copies.
+
+The intention was to view the first n elements of an array v, where n is the length of another array u. The code wrote a range on the array itself, v from the start to u's length, and stored it in a double array. What was meant was a read-only span over v, starting at 0, of u's length.
+
+A range on an array creates a new array, through the runtime helper GetSubArray. A range on a span is a free slice.
+
+The listing of the kernel that did this, InnerArr, contains three calls that give it away: a call to the helper that allocates a new array, a call to the span helper Memmove that copies memory, and a call to Array's CreateInstanceFromArrayType.
+
+The first draft of this deck's inner-product kernel did exactly this: an allocation and an 8 kilobyte copy per call. It was found by reading the listing, not by timing.
+
+When the check stays: options in order of preference.
+
+One. Restructure so that the loop condition uses the indexed span's own length: slice first.
+
+Two. For two arrays, slice both to the same length and loop over one; confirm in the listing.
+
+Three. Hoist a guard that implies the bound: if n, as unsigned, is greater than a's length, as unsigned, throw. Then check that the JIT used it.
+
+Four. The last resort, measured and reviewed: no checks at all.
+
+The frame shows that last resort, and its comment says it plainly: no bounds checks; you guarantee that i is at least zero and less than a's length; a bug here is memory corruption. The order of operations: get a reference to the array's first element with MemoryMarshal's GetArrayDataReference; set a local acc to 1.0; loop i from zero while i is less than n; each time, multiply acc by the element reached with Unsafe's Add, which offsets the reference by i elements without any check.
+
+The rules file names the span version of the same idea, MemoryMarshal's GetReference with Unsafe's Add, and adds that it belongs only in a small, tested method, after you have proved the bound yourself.
+
+The pitfall on this frame: removing checks rarely changes the C P E of a latency-bound loop, because the check is off the chain. Fix the dependency chain first.
+
+The general playbook: the Bentley rules, and CS APP sections 5.4 to 5.6, in C sharp. Six rules.
+
+Hoist loop invariants: a list's Count, property getters, Math dot Sqrt of a constant. Read them once into a local.
+
+Remove redundant memory references: accumulate in locals, not in fields, ref parameters or array slots.
+
+Avoid calls the JIT cannot inline in the inner loop: interface calls, delegates, LINQ lambdas. That was class 03.
+
+Strength reduction: update index arithmetic incrementally, which is what the JIT's walking pointers do; multiply by a reciprocal instead of dividing, if precision allows.
+
+Precompute tables for expensive pure functions, but mind the cache, which is class 06.
+
+Use Span of T, to give the JIT simple, analysable loops.
+
+MIT 6.172 lecture 2 lists these as rules for work. CS APP sections 5.7 to 5.9 add the rules for parallelism.
+
+The rules file gives the full Bentley list, in four families, to be applied before micro-tuning. Data structures: packing, encoding, augmentation, precomputation, caching, and sparsity. Loops: hoisting, sentinels, unrolling, fusion, and eliminating wasted iterations. Logic: constant folding, common-subexpression elimination, algebraic identities, short-circuiting, ordering tests, and combining tests. Functions: inlining, tail-recursion elimination, and coarsening recursion.
+
+Checklist for part eight. You should be able to state when RyuJIT removes a bounds check, name the three shapes that qualify, and explain loop cloning. You should be able to recognise a remaining check in a listing: a compare and an unsigned jump to the range-check-failure helper. You should be able to give the observed dot NET 10 answer for all six methods of question 9: no check, one check outside the loop, or cloned. You should be able to explain why a range on an array copies while a range on a span is free. You should be able to list the four options when a check stays, in order, and the trap of the Unsafe version. And you should be able to name the six playbook rules and the four Bentley families.

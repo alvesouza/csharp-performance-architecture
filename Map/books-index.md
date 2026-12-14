@@ -70,23 +70,25 @@ Sections verified from the publisher TOC. Backbone of CMU 15-213.
 | 4, 8, 12 | AVX; AVX2; AVX-512 | [[rules/10_simd-intrinsics\|10]] |
 | 15 | Optimization Strategies and Techniques | [[rules/10_simd-intrinsics\|10]] |
 
-# Agner Fog, optimization manuals (on-disk versions)
+# Agner Fog, optimization manuals (on-disk versions: OC 2026-09-10, OA 2025-12-18, MA 2026-05-23, IT 2025-09-20, CC 2023)
 #book/fog
 
 | Manual, section | Topic | Units |
 |---|---|---|
-| optimizing_cpp §8 | Optimizations in the compiler | [[rules/03_machine-code-jit\|03]] |
-| optimizing_cpp §9 | Optimizing memory access | [[rules/06_memory-hierarchy\|06]] |
-| optimizing_cpp §10 | Multithreading | [[rules/11_multicore-memory-model\|11]] |
-| optimizing_cpp §11 | Out of order execution | [[rules/04_pipelines-ilp\|04]] |
-| optimizing_cpp §12-13 | Vector operations; versions per instruction set | [[rules/10_simd-intrinsics\|10]] |
-| optimizing_cpp §16 | Testing speed | [[rules/01_measurement\|01]] |
+| optimizing_cpp §9 | Optimizations in the compiler | [[rules/03_machine-code-jit\|03]] |
+| optimizing_cpp §10 | Optimizing memory access | [[rules/06_memory-hierarchy\|06]] |
+| optimizing_cpp §11 | Multithreading | [[rules/11_multicore-memory-model\|11]] |
+| optimizing_cpp §12 | Out of order execution | [[rules/04_pipelines-ilp\|04]] |
+| optimizing_cpp §13-14 | Using vector operations; making critical code in multiple versions for different instruction sets | [[rules/10_simd-intrinsics\|10]] |
+| optimizing_cpp §17 | Testing speed | [[rules/01_measurement\|01]] |
 | optimizing_assembly §4 | ABI standards (calling conventions) | [[rules/03_machine-code-jit\|03]] |
 | optimizing_assembly §11 | Optimizing memory access | [[rules/06_memory-hierarchy\|06]] |
 | optimizing_assembly §13 | Vector programming | [[rules/10_simd-intrinsics\|10]] |
 | optimizing_assembly §18 | Measuring performance | [[rules/01_measurement\|01]] |
 | microarchitecture §2 + core chapter (§11 Skylake, §12 Ice/Tiger Lake, §13 Alder Lake, §22-24 Zen 1-4) | Out-of-order execution; per-core pipelines | [[rules/04_pipelines-ilp\|04]] |
 | microarchitecture §3 | Branch prediction | [[rules/05_branch-prediction\|05]] |
+| instruction_tables (per core family) | Latency, reciprocal throughput and µops per instruction | [[rules/04_pipelines-ilp\|04]] |
+| calling_conventions §6-7 | Register usage; function calling conventions | [[rules/03_machine-code-jit\|03]] |
 
 # Fabian, *Data-Oriented Design* (2018)
 #book/fabian
@@ -185,3 +187,99 @@ No printed page numbers (ebook).
 | 4 (p. 139) | Types | [[rules/02_data-representation\|02]] |
 | 11 (p. 607) | Structs | [[rules/07_data-oriented-layout\|07]] |
 | 18 (p. 709) | Unsafe Code (pointers, `fixed`, fixed-size buffers) | [[rules/10_simd-intrinsics\|10]] |
+
+# Akinshin, *Pro .NET Benchmarking* (2019, EPUB)
+#book/akinshin
+Chapters from the EPUB `toc.ncx`; no fixed page numbers.
+
+| Chapter | Topic | Units |
+|---|---|---|
+| 1 | Introducing Benchmarking | [[rules/01_measurement\|01]] |
+| 2 | Common Benchmarking Pitfalls (cold start, dead code, constant folding, inlining) | [[rules/01_measurement\|01]], [[rules/03_machine-code-jit\|03]] |
+| 3 | How Environment Affects Performance (runtimes, JIT/AOT, OS, hardware) | [[rules/01_measurement\|01]], [[rules/03_machine-code-jit\|03]] |
+| 4 | Statistics for Performance Engineers | [[rules/01_measurement\|01]] |
+| 5 | Performance Analysis and Performance Testing | [[rules/14_aot-profiling-capstone\|14]] |
+| 6 | Diagnostic Tools | [[rules/14_aot-profiling-capstone\|14]] |
+| 7 | CPU-Bound Benchmarks (registers, inlining, ILP, branch prediction, arithmetic, intrinsics) | [[rules/02_data-representation\|02]], [[rules/03_machine-code-jit\|03]], [[rules/04_pipelines-ilp\|04]], [[rules/05_branch-prediction\|05]], [[rules/10_simd-intrinsics\|10]] |
+| 8 | Memory-Bound Benchmarks (CPU cache, memory layout, garbage collector) | [[rules/06_memory-hierarchy\|06]], [[rules/07_data-oriented-layout\|07]], [[rules/09_gc-internals\|09]], [[rules/11_multicore-memory-model\|11]] (false sharing) |
+| 9 | Hardware and Software Timers | [[rules/01_measurement\|01]] |
+
+# Bakhvalov, *Performance Analysis and Tuning on Modern CPUs*, 2e (2024)
+#book/bakhvalov
+Printed page = PDF page.
+
+| Chapter (p.) | Topic | Units |
+|---|---|---|
+| 2 (p. 23) | Measuring Performance | [[rules/01_measurement\|01]] |
+| 3 (p. 38) | CPU Microarchitecture (§3.6 memory hierarchy, §3.7 virtual memory) | [[rules/04_pipelines-ilp\|04]], [[rules/06_memory-hierarchy\|06]], [[rules/08_virtual-memory-allocation\|08]] |
+| 4 (p. 77) | Terminology and Metrics in Performance Analysis | [[rules/14_aot-profiling-capstone\|14]] |
+| 5 (p. 98) | Performance Analysis Approaches | [[rules/14_aot-profiling-capstone\|14]] |
+| 6 (p. 129) | CPU Features for Performance Analysis (TMA, LBR, PEBS) | [[rules/14_aot-profiling-capstone\|14]] |
+| 7 (p. 159) | Overview of Performance Analysis Tools | [[rules/14_aot-profiling-capstone\|14]] |
+| 8 (p. 193) | Optimizing Memory Accesses | [[rules/06_memory-hierarchy\|06]], [[rules/07_data-oriented-layout\|07]] (§8.1), [[rules/08_virtual-memory-allocation\|08]] (§8.2, §8.4) |
+| 9 (p. 210) | Optimizing Computations (§9.1 dependencies, §9.4 vectorization, §9.5 intrinsics) | [[rules/04_pipelines-ilp\|04]], [[rules/10_simd-intrinsics\|10]] |
+| 10 (p. 236) | Optimizing Branch Prediction | [[rules/05_branch-prediction\|05]] |
+| 11 (p. 244) | Machine Code Layout Optimizations | [[rules/14_aot-profiling-capstone\|14]] |
+| 13 (p. 286) | Optimizing Multithreaded Applications | [[rules/11_multicore-memory-model\|11]] |
+
+# Drepper, *What Every Programmer Should Know About Memory* (2007)
+#book/drepper
+
+| Section | Topic | Units |
+|---|---|---|
+| 2 | Commodity Hardware Today (RAM types, memory controllers) | [[rules/06_memory-hierarchy\|06]] |
+| 3 | CPU Caches | [[rules/06_memory-hierarchy\|06]] |
+| 4 | Virtual Memory | [[rules/08_virtual-memory-allocation\|08]] |
+| 5 | NUMA Support | [[rules/11_multicore-memory-model\|11]] |
+| 6 | What Programmers Can Do (§6.2 cache access, §6.3 prefetching, §6.4 multi-thread) | [[rules/06_memory-hierarchy\|06]], [[rules/11_multicore-memory-model\|11]] (§6.4) |
+
+# Duffy, *Concurrent Programming on Windows* (2009)
+#book/duffy
+
+| Chapter (p.) | Topic | Units |
+|---|---|---|
+| 2 (p. 13) | Synchronization and Time | [[rules/11_multicore-memory-model\|11]] |
+| 7 (p. 315) | Thread Pools | [[rules/13_os-io-async\|13]] |
+| 8 (p. 399) | Asynchronous Programming Models | [[rules/13_os-io-async\|13]] |
+| 10 (p. 477) | Memory Models and Lock Freedom | [[rules/11_multicore-memory-model\|11]], [[rules/12_lock-free\|12]] |
+| 11 (p. 545) | Concurrency Hazards | [[rules/12_lock-free\|12]] |
+| 12 (p. 613) | Parallel Containers | [[rules/12_lock-free\|12]] |
+| 15 (p. 785) | Input and Output | [[rules/13_os-io-async\|13]] |
+
+# Herlihy, Shavit, Luchangco, Spear, *The Art of Multiprocessor Programming*, 2e (2021, EPUB)
+#book/herlihy
+
+| Chapter | Topic | Units |
+|---|---|---|
+| 2 | Mutual exclusion | [[rules/12_lock-free\|12]] |
+| 3 | Concurrent objects (linearizability, §3.7 memory consistency models, progress) | [[rules/11_multicore-memory-model\|11]], [[rules/12_lock-free\|12]] |
+| 5 | The relative power of primitive synchronization operations | [[rules/12_lock-free\|12]] |
+| 7 | Spin locks and contention | [[rules/12_lock-free\|12]] |
+| 10-11 | Queues, memory management, and the ABA problem; Stacks and elimination | [[rules/12_lock-free\|12]] |
+| 13 | Concurrent hashing and natural parallelism | [[rules/12_lock-free\|12]] |
+| App. B | Hardware basics | [[rules/11_multicore-memory-model\|11]] |
+
+# Gregg, *Systems Performance*, 2e (2021)
+#book/gregg
+
+| Chapter (p.) | Topic | Units |
+|---|---|---|
+| 2 (p. 21) | Methodologies | [[rules/01_measurement\|01]] |
+| 3 (p. 89) | Operating Systems | [[rules/13_os-io-async\|13]] |
+| 6 (p. 219) | CPUs | [[rules/14_aot-profiling-capstone\|14]] |
+| 7 (p. 303) | Memory | [[rules/08_virtual-memory-allocation\|08]] |
+| 8-10 (pp. 359-578) | File Systems; Disks; Network | [[rules/13_os-io-async\|13]] |
+| 12 (p. 641) | Benchmarking | [[rules/01_measurement\|01]] |
+| 13 (p. 671) | perf | [[rules/14_aot-profiling-capstone\|14]] |
+
+# McKenney (ed.), *Is Parallel Programming Hard, And, If So, What Can You Do About It?* (perfbook, v2025.12.18a)
+#book/mckenney
+
+| Chapter (p.) | Topic | Units |
+|---|---|---|
+| 3 (p. 19) | Hardware and its Habits (§3.2 Overheads: cache misses, atomic operations, memory barriers) | [[rules/11_multicore-memory-model\|11]] |
+| 5 (p. 53) | Counting (§5.2 Statistical Counters: per-thread accumulation instead of a shared atomic) | [[rules/11_multicore-memory-model\|11]] |
+| 9 (p. 133) | Deferred Processing (§9.2 Reference Counting, §9.3 Hazard Pointers, §9.5 RCU) | [[rules/12_lock-free\|12]] |
+| 14 (p. 297) | Advanced Synchronization (§14.2 Non-Blocking Synchronization) | [[rules/12_lock-free\|12]] |
+| 15 (p. 325) | Advanced Synchronization: Memory Ordering | [[rules/11_multicore-memory-model\|11]] |
+| App. C (p. 453) | Why Memory Barriers? (MESI, store buffers, invalidate queues) | [[rules/11_multicore-memory-model\|11]] |

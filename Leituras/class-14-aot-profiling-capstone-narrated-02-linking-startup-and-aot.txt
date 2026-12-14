@@ -1,0 +1,183 @@
+Class 14, Whole-program performance: linking, startup, A O T and profiling, part 2 of 5: linking mechanisms, startup, tiering and Native A O T. A narrated script for listening, one track of the full class narration.
+
+A word on vocabulary before we start. JIT is the just-in-time compiler, said as the word "jit". A O T is ahead-of-time compilation; Native A O T is the dot net deployment mode that compiles the whole program to one native executable. ReadyToRun is the dot net format that stores precompiled code inside an ordinary assembly; the slides abbreviate it R 2 R. P G O is profile-guided optimization; Dynamic P G O is the JIT's version, which gathers the profile while the program runs. O S R is on-stack replacement. I L is the intermediate language that the C sharp compiler emits. C L R is the common language runtime. I L C is the I L compiler that Native A O T uses. P L T is the procedure linkage table and G O T is the global offset table, two structures of dynamic linking. P C is the program counter. P M U is the performance monitoring unit, the hardware counters. I P C is instructions per cycle, and M P K I is misses per thousand instructions. G C is the garbage collector. T L B is the translation lookaside buffer. M S V C is the Microsoft Visual C plus plus toolchain. S D K is the dot net software development kit. A P I is an application programming interface, and H T T P is the web protocol. E T W is Event Tracing for Windows. The book Computer Systems, A Programmer's Perspective, by Bryant and O'Hallaron, third edition, is CS APP. The Book of the Runtime, the design notes of the dot net runtime, is B O T R. MS Learn is Microsoft's documentation site. Watson is Writing High-Performance dot net Code, second edition; Richter is CLR via C sharp, fourth edition. "pp" on a slide means percentage points, and it is said that way here.
+
+Part four. The mechanisms of linking, and the dot net analogue.
+
+Linker rules for duplicate symbols. These are quoted from CS APP section 7.6.1.
+
+"Rule 1. Multiple strong symbols with the same name are not allowed."
+
+"Rule 2. Given a strong symbol and multiple weak symbols with the same name, choose the strong symbol."
+
+"Rule 3. Given multiple weak symbols with the same name, choose any of the weak symbols."
+
+Rule 2 is dangerous. Declare an uninitialized int x in one module, and a double x initialized to 1.0 in another: they link silently, and writes to the int overwrite half of the double.
+
+The compiler flag f-no-common in gcc, the default since GCC 10, makes uninitialized globals behave like strong definitions, turning that case into an error.
+
+C sharp binds each name to one member of one assembly at compile time. Duplicate type names across assemblies are told apart by assembly identity, not by link order.
+
+How the linker scans static libraries. The source is CS APP section 7.6.3, and worked example 3 applies it.
+
+The picture is a row of inputs in command-line order: p dot o, then libx dot a, then liby dot a, and so on. The linker keeps three sets. E is the set of object files to merge. U is the set of unresolved symbols. D is the set of defined symbols.
+
+The algorithm has three cases. When the next input is an object file, add it to E, and update U and D. When the next input is an archive, pull out only the members that define something in U now, repeat over the archive until nothing changes, which is a fixed point, and discard the rest of the archive. At the end, if U is not empty, the link fails with "undefined reference".
+
+Order matters: an archive can only resolve what is already in U when it is scanned. Mutual dependencies need an archive repeated on the command line.
+
+Native A O T ends with this step. I L C emits an object file, and the platform linker, link dot exe on Windows, or ld or lld elsewhere, links it with the runtime's static libraries.
+
+The relocation algorithm. This is CS APP figure 7.10, reformatted on the slide. It is described here, not read.
+
+For each section, and for each relocation entry in it: compute the reference pointer as the section's start in the object file plus the entry's offset. If the entry's type is PC32, compute the reference address as the run-time address of the section plus the offset, and store into the reference the run-time address of the symbol, plus the addend, minus the reference address, truncated to 32 bits. If the type is the absolute 32-bit type, store the run-time address of the symbol plus the addend, truncated to 32 bits.
+
+Why the PC32 formula is right, in three steps.
+
+Step one. At run time the C P U computes the target as the P C plus the stored value, where the P C is the address of the next instruction.
+
+Step two. The 4-byte field ends the instruction, so the P C equals the reference address plus 4. The addend of minus 4 encodes this.
+
+Step three. The stored value must equal the target minus the P C, which is the address of the symbol, minus 4, minus the reference address. That is exactly what the formula stores. Checked.
+
+Dynamic linking: lazy binding through the P L T and the G O T. The source is CS APP section 7.12, Position-Independent Code.
+
+The picture is a cycle of five boxes. The caller does a call to addvec at P L T. The P L T entry is an indirect jump through the G O T slot number n. On the first call, the G O T slot points back into the P L T, and the dynamic linker resolves addvec. It then writes the address of addvec into that G O T slot. Later calls go through one indirect jump straight to addvec.
+
+Position-independent code reaches shared-library functions through a table of addresses, the G O T, and small stubs, the P L T.
+
+Lazy binding: the first call pays for symbol resolution; every later call pays one indirect jump.
+
+The dot net analogue: stubs, back-patching, and fix-ups.
+
+The picture mirrors the previous one. The caller does a call through the entry of method M. The entry is the precode stub. On the first call the JIT compiles M at tier zero. The entry is back-patched to the tier-zero code, and later to the tier-one code. Later calls go straight to the current code.
+
+A table maps native concepts onto the two dot net worlds, in three rows.
+
+Row one, lazy binding through the P L T and G O T. Under the JIT: the precode stub, back-patched. Under ReadyToRun or Native A O T: ReadyToRun indirection cells, fixed up at first use.
+
+Row two, relocation. Under the JIT: the JIT emits final addresses. Under Native A O T: the platform linker relocates.
+
+Row three, static linking. Under the JIT: nothing corresponds. Under Native A O T: the runtime and the app in one executable.
+
+Checklist for part four. You should be able to state the three rules for duplicate symbols and explain why rule 2 is dangerous and what f-no-common changes. You should be able to run the E, U and D scan and say why order matters. You should be able to describe the relocation algorithm and prove the PC32 formula in three steps. You should be able to trace lazy binding through the P L T and G O T, and map stubs, back-patching and indirection cells onto it.
+
+Part five. Startup, tiering, and Native A O T.
+
+Proposition: the decomposition of startup time.
+
+The time to first useful output is a sum of terms. T start equals T os, plus T rt, plus the sum over assemblies a in the set A of T load of a, plus the sum over methods m in the set M of the quantity T type of m plus T jit of m, plus T app. Here A is the set of assemblies, and M the set of methods, touched before the first output.
+
+The terms. T os is process creation and mapping the executable, with its page faults, from a cold or warm page cache. T rt is runtime initialization. T load is loading one assembly. T type is loading the types a method needs, and T jit is compiling it. T app is your own initialization: configuration, the dependency-injection container, caches.
+
+Which terms each mode removes. ReadyToRun removes most of T jit. Native A O T removes all of T jit, most of T load and T type, because they are precomputed at publish, and it shrinks T rt.
+
+No mode removes T app. Lazy initialization, and doing less before the first output, are yours to do.
+
+Tiered compilation as a state machine. The picture has five states. A method starts not compiled, as a stub. On its first call it moves to tier zero, or to ReadyToRun code if there is some. When it becomes hot it moves to tier zero instrumented, for P G O. With the profile gathered it moves to tier one with profile. And from tier zero, a long-running loop can move sideways through O S R to optimized code.
+
+Three consequences. Startup is fast because most methods never leave tier zero. The process runs several versions of hot methods over its life, so measurements taken too early see tier-zero or instrumented code. And Native A O T has one state only: the code compiled at publish time. The sources are the rules file and class 03.
+
+What Dynamic P G O buys: guarded devirtualization. The slide has two code columns, described here.
+
+On the left, the source. An interface IShape declares a method Area returning a double. A sealed class Square, built from a side length s, implements Area as s times s. A static method Sum takes an array of IShape, sets a total to zero, and for each element adds its Area through the interface, then returns the total.
+
+On the right, a conceptual picture of the tier-one code when the profile saw mostly Square. The slide marks it as conceptual C sharp, not real JIT output. Inside the loop: test whether the element's exact type is Square. If it is, add s times s directly, which is the inlined fast path. Otherwise fall back to the interface call.
+
+The profile tells the JIT which concrete type dominates a call site; a cheap type test guards an inlined fast path.
+
+A O T code cannot see run-time types. It either devirtualizes by whole-program analysis, when only one implementation exists, or it keeps the interface call.
+
+Verify on your own code: run the same benchmark with DOTNET TieredPGO set to 0 and with the default, and compare with the disassembly diagnoser.
+
+The Native A O T pipeline. Five stages in a row. First, the app's I L plus the framework's I L. Second, trim, by whole-program reachability. Third, I L C compiles everything reachable. Fourth, a native object file. Fifth, the platform linker plus the runtime libraries produce one executable.
+
+Everything happens at dotnet publish: the build is slower, the start is faster.
+
+On Windows the last step needs the M S V C build tools, and the answer key of list L14 also needed vswhere dot exe on the PATH. That is observed.
+
+One executable per operating system and architecture: the runtime identifier win-x64, linux-x64, and so on.
+
+The output observed for the L14 program: one self-contained JsonSourceGen dot exe of 2,263,552 bytes, about 2.16 mebibytes, plus a separate dot pdb symbol file. Observed on the i7-9750H, Windows 11, dot net 10.0.1.
+
+Trimming as graph reachability. The picture is a small graph. Main points to A and to B, and A points to C; those four are green, kept. D has no incoming edge and is grey, removed. B reaches E only through reflection, drawn as a dashed red edge: E is used, but invisible to the analysis, so it is removed.
+
+The trimmer keeps what is reachable by static references from the entry point.
+
+Edges the analysis cannot see: Type GetType with a string name such as "E", reflection over properties, and serializers that inspect types.
+
+Hence the warnings, I L 2026, RequiresUnreferencedCode, and I L 3050, RequiresDynamicCode, and the DynamicallyAccessedMembers annotations that make such edges visible.
+
+The key idea: every trim or A O T warning is a possible run-time failure. The target is zero warnings, fixed, not suppressed.
+
+What breaks under A O T, and the replacement. Six pairs, each "breaks or warns", then the A O T-friendly replacement.
+
+One. Reflection-based System Text Json is replaced by a source-generated JsonSerializerContext.
+
+Two. A new Regex compiled at run time is replaced by the GeneratedRegex attribute, a source generator.
+
+Three. DllImport with run-time marshalling stubs is replaced by LibraryImport, with source-generated marshalling.
+
+Four. Reflection-based configuration binding is replaced by the configuration binding source generator.
+
+Five. Reflection Emit and dynamic proxies are replaced by source generators, or by a design without runtime code generation.
+
+Six. Assembly LoadFrom plug-ins: not available. Compile the plug-ins in, or keep the JIT.
+
+Set the project property IsAotCompatible to true in libraries to get the analyzers during normal builds. The sources are the rules file, section "Native A O T", and MS Learn, Native AOT deployment.
+
+Deployment modes compared. Three modes, JIT by default, ReadyToRun, and Native A O T, across five dimensions.
+
+First, startup. The JIT does JIT work on first calls. ReadyToRun does less JIT work. Native A O T does no JIT at all.
+
+Second, steady state. The JIT is tiered, with Dynamic P G O. ReadyToRun: the JIT re-compiles hot code. Native A O T: static code, no runtime P G O.
+
+Third, what you deploy. The JIT: I L plus the runtime, shared or self-contained. ReadyToRun: larger I L files. Native A O T: one native file per operating system and C P U.
+
+Fourth, restrictions. The JIT: none. ReadyToRun: none. Native A O T: no runtime code generation, and the trimming rules.
+
+Fifth, the switch. The JIT needs none. ReadyToRun uses PublishReadyToRun. Native A O T uses PublishAot.
+
+Typical fits: A O T for command-line tools, serverless functions, and containers that scale from zero; the JIT for long-running services where peak throughput dominates; ReadyToRun in between.
+
+But "typical" is a hypothesis. The next two frames turn it into a calculation.
+
+Proposition: the break-even between A O T and JIT.
+
+The setup. Let a run do work that takes W seconds in JIT steady state. Let the startup be s J for the JIT and s A for A O T. Let the A O T steady state be slower by a fraction delta, where delta may be zero or negative.
+
+The proposition. T J equals s J plus W, and T A equals s A plus 1 plus delta, times W. A O T is faster if and only if s J minus s A is greater than delta times W. That is: if delta is zero or negative, A O T is always faster, provided s A is less than s J. If delta is positive, A O T is faster exactly when W is less than W star, where W star equals s J minus s A, divided by delta.
+
+The derivation. T A less than T J holds if and only if s A plus W plus delta W is less than s J plus W, which holds if and only if delta W is less than s J minus s A. Divide by delta, which is positive.
+
+The caveat. The JIT reaches "steady state" only after tier-up. The warm-up period acts like extra startup, which favours A O T for medium-length runs. And delta depends on the code: P G O matters most for virtual-heavy and interface-heavy code.
+
+Break-even, with numbers, and which ones are assumptions.
+
+s J minus s A is about 260 minus 60, which is 200 milliseconds. That is observed, in question 11 of list L14, on a small program, rounded, on the i7-9750H with dot net 10.0.1.
+
+Delta of 10 per cent is an assumption for illustration, not a measurement. Measure yours with the same benchmark under both builds.
+
+Then W star equals 0.200 divided by 0.10, which is 2 seconds of work.
+
+Below about 2 seconds of work A O T wins; above it, the JIT's better steady state pays back its slower start.
+
+The chart plots total time T in seconds against work W in seconds. The JIT line is T J equals 0.26 plus W. The A O T line is T A equals 0.06 plus 1.1 W, with the assumed delta. The A O T line starts lower and rises faster; they cross at W equal to 2.
+
+The key idea: the decision variable is how long the process lives, relative to s J minus s A, over delta: two quantities you can measure.
+
+Code size, trimming, and the instruction cache.
+
+Code size matters at run time too. Hot code that does not fit the level-one instruction cache, the micro-op cache, or the instruction T L B stalls the front end, as in class 04, even when each method looks fast alone.
+
+The sources of size: aggressive inlining and unrolling; generic instantiations over many value types, since each gets its own native code while reference types share one canonical copy; and large switch-generated code.
+
+Hot and cold splitting, which P G O does, and keeping rarely taken paths such as throw helpers out of hot methods, help the instruction cache.
+
+Smaller binaries also start faster: fewer pages to map and fault in, which is the T os term.
+
+The diagnosis: the front-end-bound share in a Top-Down analysis. The reference is Bakhvalov, Performance Analysis and Tuning on Modern CPUs, second edition, section 6.1.
+
+The key idea: check code-size effects with the profiler and P M U counters, not by assumption. The source is the rules file, section "Code size and the front end".
+
+Checklist for part five. You should be able to write the startup decomposition, name every term, and say which terms ReadyToRun and Native A O T remove and which none removes. You should be able to draw the tiering state machine and explain why early measurements see the wrong code. You should be able to explain guarded devirtualization and why A O T code cannot do it. You should be able to recite the five stages of the Native A O T pipeline and the observed binary size. You should be able to explain trimming as reachability, the two warning codes, and the six replacements. You should be able to compare the three modes in five dimensions. You should be able to derive the break-even, compute W star of 2 seconds, and say which input was assumed. You should be able to list the sources of code size and how they hurt the front end.

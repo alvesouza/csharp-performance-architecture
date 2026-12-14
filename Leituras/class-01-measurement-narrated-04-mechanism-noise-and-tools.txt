@@ -1,0 +1,491 @@
+Class 01, Measurement and the Performance Model. Part 4 of 6: parts five to seven, the mechanism, noise and BenchmarkDotNet.
+
+Part five. Mechanism: how dot NET runs your method.
+
+This part covers ten frames: tiered compilation, the life of one method, four frames of real compiler output for the Sum method, then dead code, a static readonly field turned into a constant, a constant loop that was not folded, and how to get these listings yourself.
+
+Every listing in this part is real JIT disassembly output, produced with the DOTNET JitDisasm environment variable, from dot NET 10.0.1, on x64, on the Intel Core i7-9750H. The deck shows excerpts with the offset comments trimmed. The listings are not read line by line here; each is described as what its instruction groups do.
+
+Tiered compilation.
+
+The frame draws a flow diagram with five boxes.
+
+First box: the IL, the intermediate language, in the assembly. An arrow leads to the second box.
+
+Second box: Tier 0, a quick JIT with no optimisations, plus the instrumentation for profile-guided optimisation.
+
+From Tier 0, an arrow labelled call count threshold leads to the third box: Tier 1, full optimisations, using the profile data.
+
+From Tier 0 a second arrow leads down to the fourth box: on-stack replacement, OSR, where a hot Tier-0 loop jumps into optimised code in the middle of the loop.
+
+The fifth box is ReadyToRun precompiled code, which ships already compiled; an arrow labelled hot leads from it to Tier 1, because ReadyToRun code that turns out to be hot is also recompiled at Tier 1.
+
+The defaults in current dot NET: tiered compilation is on; OSR is on for methods with loops; and Dynamic PGO is on, since dot NET 8.
+
+The rules file spells out the PGO part: an instrumented tier collects type and branch profiles that Tier 1 then uses, for guarded devirtualisation and for hot and cold code layout. The consequence, in the rules file's words: the first thousands of calls measure a different program.
+
+The first calls you time run Tier-0 code. The code you ship, in steady state, is Tier 1.
+
+There are three knobs for experiments, all environment variables: DOTNET TieredCompilation set to zero turns tiering off; DOTNET TieredPGO set to zero turns Dynamic PGO off; and DOTNET ReadyToRun set to zero ignores the precompiled code.
+
+The life of one method.
+
+The frame draws a time line, where time is measured in calls. Along the top run three phases. First, Instrumented Tier0, which counts how often blocks run and how often calls are made. Second, the call-count threshold is reached, followed by a short delay. Third, Tier 1 is installed, and callers jump to the new code. Below the first phase, a dashed arrow leads to a fourth box: a long loop running in Tier 0, whose counter hits zero, which triggers the OSR version.
+
+Three points.
+
+The Tier-1 compile runs on a background thread. Until it is installed, calls keep using Tier 0.
+
+A method that is called only once but loops for a long time never reaches the call threshold. OSR rescues it in the middle of the loop.
+
+A short program, or a short Stopwatch test, may end before Tier 1 exists at all. The deck's authors saw exactly that: with 300 calls, their test program produced only Tier-0 and OSR listings, on the reference machine under dot NET 10.
+
+Real Tier-0 code for Sum: the loop body.
+
+The listing header names the method, the Sum method of a class called C1, taking an integer array and returning an integer, and names the tier: Instrumented Tier0.
+
+Here is what the loop body does, group by group.
+
+First, it loads the address of a profile counter into a register and calls the helper CORINFO HELP COUNTPROFILE32. This is Dynamic PGO counting how often this block runs. That call is executed once per element.
+
+Second, it loads the array reference from its slot in the stack frame, and loads the index i from its own stack slot.
+
+Third, the bounds check: it compares i with the array length, which is stored eight bytes into the array object, and if i is greater than or equal to the length, treated as unsigned, it jumps to the code that throws the out-of-range exception. That is a compare followed by a jae, jump if above or equal.
+
+Fourth, it computes the address of element i, which is the array address plus four times i plus sixteen, sixteen being the array header, and loads that element.
+
+Fifth, it adds the running sum s, loaded from its stack slot, and stores the new sum back to that stack slot.
+
+Sixth, it loads i from the stack, increments it with an inc, and stores it back to the stack.
+
+So every local variable makes a round trip through memory on every element.
+
+Real Tier-0 code: the OSR patchpoint.
+
+The prologue, in an excerpt, stores the value hex 3 E 8, which is 1000, into a stack slot. That slot is the OSR counter.
+
+At the loop back-edge, the code loads that counter, decrements it with a dec, stores it back, compares it with zero, and if it is still greater than zero, jumps back into the loop, using a jg, jump if greater.
+
+When the counter reaches zero, the code falls through: it passes the address of the counter and the number 16, an identifier of this patchpoint, to the helper CORINFO HELP PATCHPOINT.
+
+The frame's four observations.
+
+Every local lives in the stack frame. The slot 3 C bytes below the frame pointer is s, and the slot 40 hex bytes below it is i. Tier 0 does no register allocation.
+
+The count-profile helper is Dynamic PGO counting how often each block runs.
+
+The counter starts at hex 3 E 8, which is 1000, and is decremented on every back-edge. When it reaches zero, the patchpoint helper may transfer control to an OSR version.
+
+The bounds check, the compare of i against the length stored eight bytes into the array, followed by the jae, runs on every element.
+
+Real Tier1-OSR code: optimised, entered mid-loop.
+
+The listing header says Tier1-OSR, and adds: OSR variant for entry point hex 10, which is the loop position where the patchpoint fired.
+
+The prologue first reserves 40 bytes of stack. Then it reads the Tier-0 frame: it loads the array reference a, the running sum s, and the index i from the stack slots where Tier 0 kept them. Then the loop continues at the same i.
+
+The loop itself is six instructions per element, all in registers. Compare i with the length; jump out with a jae if it is out of range, which is the bounds check. Add the element, addressed as the array plus four times i plus sixteen, directly into the sum register. Increment i. Compare the length with i. Jump back with a jg if the length is still greater.
+
+Why does the bounds check stay? Because the OSR code cannot prove that the i it inherited starts at zero. It entered the loop in the middle, with whatever i Tier 0 left behind.
+
+Real Tier-1 code, with Dynamic PGO: the steady state.
+
+The listing header says Tier1, optimized using Dynamic PGO.
+
+What it does. Zero the sum register eax with an exclusive or of the register with itself. Load the array length into edx. Test the length; if it is less than or equal to zero, jump straight to the return. Otherwise, advance the array pointer by 16 bytes, past the header, to the first element.
+
+The loop is four instructions. Add the element the pointer points to into eax. Advance the pointer by 4 bytes. Decrement the down-counter edx. Jump back if it is not zero, with a jne.
+
+Then return, with the sum in eax.
+
+The frame's five observations.
+
+The whole method is 24 bytes, with no stack frame, and 4 instructions per element.
+
+There is no bounds check. The index runs from zero to the array length, so the JIT proved that every access is legal.
+
+The loop has been turned into a pointer walk, the pointer advancing by four each time, with a down-counter in edx.
+
+There is one dependency chain, through eax. This is the latency-bound loop of class 04.
+
+And this is the code your benchmark must measure.
+
+Dead code: a discarded result, real Tier-1 output.
+
+The C sharp method is called Discard. It takes an integer array, sets s to zero, loops over every element adding it into s, and then returns nothing. The result is never used.
+
+The Tier-1 output: load the array length; test it, and if it is less than or equal to zero, skip to the end; advance the pointer past the 16-byte header; then a loop that advances the pointer by four, decrements the counter, and jumps back if the counter is not zero.
+
+The frame's four observations.
+
+The add of the element into the sum is gone. No element is loaded, and nothing is summed.
+
+An empty counting loop remains. RyuJIT, the dot NET JIT, did not delete the loop itself in this case.
+
+So a Stopwatch around Discard measures a loop that touches no memory: no cache misses, no data dependence. A different program.
+
+The fix: return the result. BenchmarkDotNet consumes return values.
+
+A static readonly field becomes a constant at Tier 1.
+
+The C sharp code declares a static readonly integer called Size, set to 1000. A method SumStaticBound sets s to zero, loops i from zero while i is less than Size, adding a of i into s, and returns s.
+
+The Tier-1 output, the fast path, in an excerpt. Load the array length. Compare it with hex 3 E 8, which is 1000. If the length is less than 1000, jump to a slow path. Otherwise, advance the pointer past the header, set the down-counter to 1000, and run a loop of four instructions: add the element into the sum, advance the pointer by four, decrement the counter, jump back if not zero.
+
+The frame's four observations.
+
+At Tier 1 the class has already been initialised, so Size is read once and baked into the code as the constant 1000.
+
+The JIT cloned the loop. If the array length is at least 1000, a copy with no bounds checks runs. Otherwise, a slow copy with bounds checks runs.
+
+Production code whose bound is a run-time value does not get this treatment; your benchmark might. That is question 9, part d, of list L01.
+
+The fix: use the Params attribute, or an instance field set in the global setup method.
+
+A constant loop that was not folded.
+
+The C sharp method SumConst takes no input. It sets s to zero, loops i from zero to 999 adding i into s, and returns s, which is always 499500.
+
+The Tier-1 output. Zero the sum register. Zero the counter register. Then a loop: add the counter into the sum, increment the counter, compare it with hex 3 E 8, which is 1000, and jump back if it is less, with a jl. Then return.
+
+The frame's three observations.
+
+The result is a compile-time constant, but this JIT still runs the 1000-iteration loop.
+
+A C compiler at optimisation level two often folds such loops into the constant. RyuJIT folds smaller, simpler patterns.
+
+The lesson: whether work is removed depends on the compiler, its version, and the shape of the code. You cannot reason it away. Read the disassembly, or make the inputs opaque to the compiler.
+
+How to get these listings yourself.
+
+The first recipe is for PowerShell, on a Release build. Set the environment variable DOTNET JitDisasm to the method name, C1 colon Sum, or to a wildcard pattern such as star Sum star. A wildcard is needed for local functions, because their names are mangled. Optionally set DOTNET JitStdOutFile to a file path, to send the listings to a file. Then run the Release executable. Setting DOTNET TieredCompilation to zero instead gives one listing compiled with full optimisations, labelled FullOpts, and no tiers.
+
+The second recipe is inside BenchmarkDotNet: put the DisassemblyDiagnoser attribute, with a maximum depth of one, on the benchmark class. It shows the code of the benchmark and of the methods it calls.
+
+Three points.
+
+Each listing header names its tier: Instrumented Tier0, Tier1-OSR, Tier1, or FullOpts.
+
+Run long enough to see Tier 1. The deck's scratch program looped for 3 seconds, with short sleeps.
+
+The DisassemblyDiagnoser shows the code that BenchmarkDotNet actually measured.
+
+Checklist for part five. You should be able to draw the tier diagram: IL to Tier 0, Tier 0 to Tier 1 by call count, Tier 0 to OSR for hot loops, ReadyToRun to Tier 1 when hot. You should be able to name the three environment variables that switch tiering, PGO and ReadyToRun off. You should be able to say why a short test may never see Tier 1. You should be able to describe the Tier-0 loop: locals on the stack, the profiling helper call, the bounds check, and the OSR counter starting at 1000. You should be able to say why the OSR version keeps the bounds check and the Tier-1 version drops it. You should be able to describe the four-instruction Tier-1 loop and its single dependency chain. And you should be able to explain the three ways the compiler changes what you measure: removing loads from a discarded result, baking a static readonly bound into a constant with a cloned loop, and sometimes not folding a constant loop at all.
+
+Going deeper on part five. The mechanism, followed step by step.
+
+A minimal program, described as steps, to see the tiers yourself. An illustration, not from the book, built only from the facts on the deck's frames. Step one: write a method that sums an int array, and a Main that calls it in a loop for a few seconds, sleeping briefly between batches of calls so that the background compiler gets time to work. Step two: build in Release. Step three: set the environment variable DOTNET JitDisasm to the method's name, and run. Step four: read the listing headers in the output. You should see one listing marked Instrumented Tier0, then possibly one marked Tier1-OSR, and, if the program ran long enough, one marked Tier1. Step five: shorten the run to a few hundred calls and run again. The deck's authors did exactly this with 300 calls and saw only the Tier-0 and OSR listings, on the i7-9750H under dot NET 10: Tier 1 never arrived.
+
+Why each step. The sleeps matter because the Tier-1 compile happens on a background thread after a short delay; a program that never pauses and ends quickly may finish before the Tier-1 code is installed. The Release build matters because a Debug build turns optimisation off at every tier. And reading the header matters because the same method name appears in several listings, and only the header says which program you are looking at.
+
+How the OSR counter works, on numbers. The Tier-0 prologue stores 1000 into a counter, and each trip around the loop subtracts one. So for an array of one million elements, the patchpoint helper is reached for the first time after about 1000 iterations, one tenth of one per cent of the loop. From then on the helper decides whether to switch to an OSR version; the deck's wording is that it "may" transfer control, because the runtime can wait for further hits before compiling. Either way, almost all of a long loop can run in optimised code even though the method was called only once. Without OSR, the whole million would run at Tier 0. That is the rescue the deck describes.
+
+Why the OSR version keeps its bounds check. This is a proof question, and it is worth doing slowly. To remove a bounds check, the JIT must prove that every index used is at least zero and less than the array length. In the Tier-1 version the loop variable starts at zero, increases by one, and stops before the length: a simple induction proves every access is legal. The OSR version is entered in the middle of the loop, with whatever value of i the Tier-0 frame held. The JIT compiling the OSR version does not know that value, so the base case of the induction, "i starts at zero", is missing, and the proof fails. The check stays. A missing assumption, not a missing optimisation.
+
+Why dead code and folding are dangerous for benchmarks, on one minimal example. The Discard method of the deck sums an array and returns nothing. The JIT removed the loads and the adds and kept an empty counting loop. Ask: what would a timing of Discard measure? A loop with one decrement and one jump per element, no memory traffic. Its time per element would not grow at the cache knees of worked example 7, because it never touches the array. Someone who timed Discard across sizes would "discover" that the memory hierarchy does not exist. That is a measurement of a different program, and it is why BenchmarkDotNet consumes the return value.
+
+The static readonly constant, as a "what if". The deck shows SumStaticBound, where the bound is a static readonly field of 1000. At Tier 1 the JIT read the field once, saw 1000, and cloned the loop into a fast copy without bounds checks for arrays of at least 1000 elements. What if the bound came from a parameter, or from an instance field set in the global setup? Then the JIT cannot assume a value, and production code with a run-time bound would not get the clone. The benchmark would be faster than the production code it claims to represent. That is list L01 question 9, part d, and it is one of the "external threats" of part seven.
+
+Common confusions in part five. One: "ReadyToRun code is final". No: precompiled code that turns out to be hot is recompiled at Tier 1, as the deck's diagram shows. Two: "switching tiering off gives the optimised code from the start". Switching tiered compilation off compiles every method fully optimised at its first call, but without the Dynamic PGO profile, so it is not the same program as steady-state Tier 1 either. Three: "Dynamic PGO is a one-time effect". It changes the code after warm-up, which is why a benchmark that is too short can measure a mixture.
+
+Where part five returns. Class 03 reads listings like these in detail: calling conventions, inlining, devirtualisation guided by the PGO profile. Class 04 starts from the four-instruction loop and its single chain. Class 14 compares JIT tiers with ahead-of-time compilation, where there is no Tier 0 and no PGO at run time.
+
+Think-aloud checks for part five.
+
+First question. A method is called once and contains a loop of ten million iterations. Without OSR, which code would run the loop, and why? Pause here and answer before you go on.
+
+The answer. Tier 0, all ten million iterations. Tier 1 is triggered by the call count, and one call never reaches the threshold. OSR exists precisely for this case: the back-edge counter fires inside the loop and moves execution into optimised code at the current iteration.
+
+Second question. Why can the Tier-1 Sum loop drop the bounds check while the OSR loop cannot, if they compile the same C sharp? Pause.
+
+The answer. The Tier-1 compile sees the whole loop from its start, so it knows i starts at zero and stays below the length. The OSR compile starts from the middle, with an unknown i inherited from Tier 0. The proof that every access is in range needs the start value; only one of the two compiles has it.
+
+Third question. You see a benchmark result that does not change at all when the array grows from 16 kilobytes to 256 megabytes. Name the first thing you check. Pause.
+
+The answer. The disassembly. A time that ignores the data size suggests that the data is not being touched: dead-code elimination of the loads, as in Discard, or a result that is not returned. Only after the listing shows the loads would you look for other explanations.
+
+Part six. Noise.
+
+This part covers two frames: the sources of noise, and the noise you can control before pressing Run.
+
+Sources of noise, in four groups.
+
+Hardware. Frequency scaling, turbo, and thermal throttling. A simultaneous-multithreading sibling sharing the core. The cache and TLB state left behind by the previous run. Code and data alignment, for example a loop that crosses an instruction-fetch boundary.
+
+Operating system. Interrupts, other processes, the power plan. And thread migration between cores.
+
+Runtime. JIT tiering, where early calls run unoptimised code. Garbage collections triggered by earlier work. And Dynamic PGO changing the code after warm-up.
+
+Mitigations. Many iterations, warm-up, and outlier handling. A high-performance power plan, an idle machine, and AC power. Compare within one run, and repeat the run.
+
+The rules file adds three items to the list: address-space layout randomisation, which together with code alignment changes where things land; page faults on the first touch of memory; and the garbage collector running inside the measured interval.
+
+The sources are the rules file, the paragraph titled Sources of noise, and Agner Fog's manuals: Optimizing software in C plus plus, section 17, and Optimizing subroutines in assembly language, section 18, which list the hardware-side sources.
+
+Noise you can control before pressing Run. Six steps.
+
+One. Release build, no debugger: run with the Release configuration. BenchmarkDotNet refuses unoptimised assemblies by default.
+
+Two. Laptop on AC power, with a high-performance power plan. The reference machine, the i7-9750H, ran with the Balanced plan. If yours does too, say so in the report.
+
+Three. Close browsers, indexers and sync clients; run no other benchmark at the same time.
+
+Four. Let the machine cool between long runs, and watch for a downward drift over the iterations.
+
+Five. Fix the random seeds, for example a Random generator seeded with 42, so every job sees the same data.
+
+Six. Same build and same runtime for the baseline and the candidate: one class, one run.
+
+The key idea: if you cannot get the CV below a few per cent, the machine is too noisy for the effect you are chasing. Fix the machine, or chase a bigger effect.
+
+Checklist for part six. You should be able to name at least two noise sources in each of the hardware, operating-system and runtime groups, and the mitigation for each. You should be able to list the six steps to take before pressing Run. And you should be able to say what to conclude when the CV will not come down.
+
+Going deeper on part six. Noise, as a model you can reason with.
+
+A simple way to think about noise, an illustration, not from the book. Every timing is the true cost, plus interference that only ever adds time, times a factor for the clock and the thermal state. Each noise source in the deck's list falls into one of those three slots. Interrupts, other processes, a garbage collection inside the interval, page faults on first touch: added time, which creates the long right tail of part four. Turbo, throttling, the power plan: the multiplying factor, which drifts slowly and affects every method in the run, which the same-run ratio cancels. Code alignment and address-space randomisation: a change in the true cost itself, because the same source compiles to a program laid out differently in memory, which can show up as two humps in the distribution, the bimodal case.
+
+Why each mitigation works, by slot. Many iterations and the median fight the added time. Same-run ratios and a fixed power plan fight the multiplying factor. Several separate runs, and BenchmarkDotNet launching a fresh process per job, average over layouts and expose the bimodal case instead of hiding it.
+
+A worked illustration, not from the book, of why the coefficient of variation decides what you can measure. Suppose the noise on each method has a coefficient of variation of 3 per cent, the lab's target. Then a difference of 1 per cent between two methods is a third of one standard deviation of a single iteration. With fifteen iterations, the standard error of each mean is about 3 divided by the square root of 15, about 0.77 per cent, and the 99.9 per cent half-width is about 1.069 times 3, about 3.2 per cent. A 1 per cent effect is far inside that. To claim it, you would need much less noise or many more samples. This is the deck's key idea in numbers: if you cannot get the coefficient of variation below a few per cent, chase a bigger effect or fix the machine.
+
+Common confusion. "My machine is quiet, I closed the browser." Background load is one source among many. Turbo and temperature change even on an idle machine, and the first touch of memory always costs page faults. The test of quietness is the measured coefficient of variation, not the feeling.
+
+Where it returns. Every lab's report records the power plan and the background load. Class 08 explains page faults on first touch. Class 09 explains when a garbage collection lands inside a measurement. Class 11 meets turbo again: one busy core can run faster than six busy cores.
+
+Think-aloud checks for part six.
+
+First question. Your benchmark's iterations get slowly slower from the first to the last, by about five per cent over the run. Which slot of the noise model is that, and what do you do? Pause here and answer before you go on.
+
+The answer. A drifting multiplying factor: the chip heating up and lowering its clock. It breaks the "identically distributed" assumption. Let the machine cool, use AC power and a performance plan, and above all compare methods inside the same run, where the drift affects both.
+
+Second question. Two runs of the same benchmark give means 10 per cent apart, and each run's own histogram is narrow. What could explain it? Pause.
+
+The answer. Something fixed for a whole process but different between processes: the memory layout or code alignment of that run, or a different clock state between runs. Narrow histograms with different centres point to a run-level factor, not to iteration noise. Repeat the run several times and report the spread across runs.
+
+Part seven. The empirical side: BenchmarkDotNet, statistics, counters and profiling.
+
+This part covers eleven frames: why Stopwatch loops lie, what BenchmarkDotNet does for you, a first benchmark, the entry point and command lines, controlling the runtime from a benchmark, enough statistics not to fool yourself, hardware performance counters, profiling, profiling pitfalls, threats to validity, and recording the environment.
+
+Why Stopwatch loops lie.
+
+The code on the frame: allocate an array of one million integers; start a Stopwatch; call Sum on the array one hundred times, discarding each result; stop the Stopwatch; print the elapsed time divided by one hundred. Two annotations mark the faults: at the call, result discarded; at the print, one number, no dispersion.
+
+The rules file shows the same anti-pattern with one thousand repetitions instead of one hundred. The point is identical.
+
+Six reasons it lies.
+
+One, dead code. An unused result lets the optimiser drop work. You saw the loads vanish in part five.
+
+Two, one sample. No variance, no confidence interval, no outlier check.
+
+Three, tier mix. The early repetitions run Tier-0 or OSR code, so you are averaging different programs.
+
+Four, a Debug build or an attached debugger. Optimisations are off, and the numbers are meaningless.
+
+Five, cold state. The first touch of the data array pays page faults and cache misses.
+
+Six, no baseline. Twelve milliseconds says nothing until it is compared with an alternative in the same run.
+
+The rules file lists a related fault: a loop with constant inputs may be folded at JIT time, and a garbage collection triggered by earlier code can land inside your interval.
+
+What BenchmarkDotNet does for you.
+
+The frame draws a pipeline of six stages, left to right.
+
+Stage one, build: compile in Release and launch a separate process.
+
+Stage two, pilot: pick the number of invocations per iteration, so that one iteration lasts long enough for the timer resolution.
+
+Stage three, overhead: measure an empty method, to know the cost of the call itself.
+
+Stage four, warm-up: run until the method reaches its steady tier.
+
+Stage five, actual: the workload iterations that are measured.
+
+Stage six, statistics: remove outliers, compute the confidence interval, and print the summary.
+
+Four points.
+
+It runs each benchmark in its own process, runs many iterations, and subtracts the measured call overhead.
+
+It consumes the return value of each benchmark method, so returning the result defeats dead-code elimination.
+
+It prints the environment, the CPU, the operating system, the runtime and the JIT, at the top of the report. Keep that header with your results.
+
+Diagnosers add data. The memory diagnoser reports allocations and garbage collections. The disassembly diagnoser reports machine code. The hardware counters attribute reports hardware performance events; on Windows that needs administrator rights.
+
+A first benchmark.
+
+The frame shows a benchmark class called SumBench, described here as an order of operations.
+
+The class carries the memory diagnoser attribute.
+
+It has a public integer field N, the number of elements, marked with a Params attribute holding two values: 1,024 and 1,048,576.
+
+It has a private integer array field for the data.
+
+A setup method, marked as the global setup, runs once before the timing. It creates a random generator with the fixed seed 42, so the data is the same on every run; allocates an array of N integers; and fills each element with a random number from zero up to, but not including, ten.
+
+The first benchmark method, ForLoop, is marked as the baseline. It sets a sum to zero, loops over the array adding each element, and returns the sum.
+
+The second benchmark method, Linq, returns the result of the LINQ Sum extension over the array. The deck notes that LINQ's Sum uses checked arithmetic inside, meaning it tests for overflow.
+
+Each attribute removes one flaw of the Stopwatch loop: the setup is outside the timing, the data is fixed, and the result is returned.
+
+The rules file's minimal benchmark differs in small ways: it is called SumBenchmarks, its baseline method is called ArrayLoop, and it fills the array with the sequence zero, one, two, and so on, instead of seeded random numbers. The full sample lives in the lab, in Labs, Bench, Lab01, SumBenchmarks.
+
+The entry point and the command lines.
+
+The program's entry point does one thing: it creates a benchmark switcher from the current assembly and runs it with the command-line arguments. The switcher lets the command line choose which benchmarks run.
+
+Four command lines, all running the project with the Release configuration, and passing options after a double dash.
+
+First, run one class, by passing a filter that matches SumBench.
+
+Second, run every class whose name contains Sum, on two runtimes, dot NET 8 and dot NET 10.
+
+Third, list what would run, as a flat list, without running anything.
+
+Fourth, a filter on SumBench with the dry job: a smoke test only.
+
+Three points.
+
+Always use the Release configuration. Results land in the folder BenchmarkDotNet dot Artifacts, results, as Markdown, CSV and HTML.
+
+The dry job runs each case once. It checks that the code runs, not how fast.
+
+Cases multiply: 4 sizes times 3 methods times 2 runtimes is 24 processes' worth of work.
+
+Controlling the runtime from a benchmark.
+
+The frame builds a configuration, as an order of operations. Start from the default configuration. Add a job with the identifier default. Add a second job with the identifier no-PGO, which sets the environment variable DOTNET TieredPGO to zero. Add a third job with the identifier no-tiering, which sets DOTNET TieredCompilation to zero. Then run the benchmark switcher with the command-line arguments and this configuration.
+
+Three points.
+
+Each job is a separate process with its own environment. That gives a clean A B comparison of a runtime setting.
+
+With several jobs, put the baseline on the method and compare the ratios within each job.
+
+Use this in class 03, on PGO and devirtualisation, and whenever you suspect the JIT tier.
+
+Enough statistics not to fool yourself. Six points.
+
+One. The coefficient of variation, CV, equals s divided by x bar. The lab target is a CV below 3 per cent.
+
+Two. Two means differ meaningfully only if their confidence intervals are clearly apart.
+
+Three. RatioSD is the dispersion of the ratio. A ratio of 0.99 plus or minus 0.06 does not show a 1 per cent gain.
+
+Four. Mean versus median: garbage-collection pauses and interrupts create a long right tail, and the median resists it.
+
+Five. Multimodal results usually mean two code versions or two memory placements. Investigate; do not average.
+
+Six. The Allocated column is deterministic for a given code path. A change from 0 bytes to 24 bytes is exact evidence, whereas a 3 per cent change in the Mean may be noise.
+
+The rules file puts point six as its own principle: allocation is a performance number, and because Allocated is not noisy, it is the cleanest regression signal you have. The rules file also names the memory diagnoser's other output: garbage-collection counts per 1,000 operations, the Gen0 column.
+
+The pitfall: comparing a number from today's run with one from last week's run, on a laptop that was on battery. Re-run the baseline every time.
+
+PMU counters: counting cycles and events.
+
+Every x86 core has a performance monitoring unit, the PMU: hardware counters for cycles, instructions retired, cache misses, branch mispredictions and more.
+
+They answer why. Instructions per cycle equals instructions divided by cycles. Misses per element. Mispredictions per element.
+
+Counting cycles directly removes the frequency problem: CPE equals the TotalCycles counter divided by n.
+
+In BenchmarkDotNet, the HardwareCounters attribute takes a list of counters, for example branch mispredictions and cache misses. On Windows it uses ETW, Event Tracing for Windows, and needs an elevated, administrator, shell.
+
+On Linux, the perf stat command, asked for the cycles, instructions and branch-misses events, does the same for any program.
+
+The counters were not run for this deck: the reference session on the i7-9750H was not elevated. Treat counters as the tool you reach for when a ratio surprises you.
+
+The sources are the rules file's list of BenchmarkDotNet attributes; Watson, Writing High-Performance dot NET Code, second edition, chapter 1; and Alls, chapter 5.
+
+Profiling: finding alpha before you optimise.
+
+A sampling profiler interrupts the program periodically and records the call stack. It is cheap and statistical, and it attributes time to functions.
+
+An instrumenting profiler, or tracing, records every call or event. It gives exact counts, but it changes the timing: the observer effect.
+
+The dot NET tools: dotnet-trace, dotnet-counters, PerfView, which reads ETW, and the Visual Studio profiler. On Linux, perf.
+
+The frame draws a schematic flame graph, where the width of a frame is its share of samples. The bottom bar is Main, spanning the whole width. Above it sit Parse, labelled 60 per cent, and a narrower Compute. Above Parse sit Tokenize and a narrow Alloc.
+
+The key idea: the width of a frame in the profile is alpha for Amdahl's law. Compute S infinity, one over one minus alpha, before writing any code. For Parse at 60 per cent, that ceiling is 2.5.
+
+Profiling pitfalls. Six of them.
+
+Inlining. An inlined method has no frame of its own; its cost shows up in the caller.
+
+Tier-0 frames. A short profile of a fresh process is dominated by the JIT and by Tier-0 code.
+
+Sampling error. A function seen in only 20 samples has a large relative error. Profile long enough.
+
+New-time fractions. The profile of the optimised build gives beta, not alpha. Invert it, as shown in part four.
+
+Wait time. A CPU sampler does not see time spent blocked on input and output or on locks. Use a wall-clock or thread-time view.
+
+Microbenchmark versus application. A three times ratio in BenchmarkDotNet is one k i. The profile gives the f i. The generalised Amdahl law gives the whole.
+
+Threats to validity, in two columns.
+
+Internal threats ask: is the measurement right? Wrong tier, dead code, constant folding. Setup inside the timed region. Too few iterations, and ignored warnings. A noisy machine, with the CV above target.
+
+External threats ask: does the result generalise? The data distribution: random versus sorted versus real inputs. The working-set size relative to the cache sizes. Another CPU, with different cache sizes, SIMD width, and branch predictor. Cold caches and contention in the real application.
+
+The key idea: a benchmark answers a narrow question exactly. Write the question down, the input, the size, the CPU and the runtime, and do not quote the answer outside it.
+
+Record the environment. Five items.
+
+The CPU model and the core type, performance core or efficiency core on hybrid chips, and the cache sizes.
+
+The operating system, the power plan or governor, AC power, and the background load.
+
+The dot NET SDK and runtime version, the JIT flags, and the Release configuration.
+
+The BenchmarkDotNet version and the job settings.
+
+And keep the full BenchmarkDotNet report, from the artifacts results folder, with your notes.
+
+The key idea: a result without the hardware it ran on cannot be reproduced, and in this course most results depend on cache sizes, pipeline width, and predictor quality.
+
+Checklist for part seven. You should be able to list the six reasons a Stopwatch loop lies, and the BenchmarkDotNet stage that removes each. You should be able to name the six stages: build, pilot, overhead, warm-up, actual, statistics. You should be able to describe a correct first benchmark: global setup with a fixed seed, a sweep of sizes, a baseline, returned results, and the memory diagnoser. You should be able to say what the dry job and the list option do, and count the cases a sweep produces. You should be able to set up an A B comparison of a runtime setting with jobs. You should be able to read CV, RatioSD and Allocated, and say why Allocated is the cleanest signal. You should be able to say what PMU counters add, and why counting cycles removes the frequency problem. You should be able to read alpha off a flame graph and list the six profiling pitfalls. And you should be able to separate internal from external threats to validity, and list what to record about the environment.
+
+Going deeper on part seven. The tools, tested against small cases.
+
+A foundational example from the list: question 4 of list L01, from Akinshin, Pro dot NET Benchmarking, chapter 4, "Lie with Small Samples". Two methods, A and B, five timings each, in milliseconds. A: 58, 62, 57, 60 and 66. B: 61, 67, 70, 77 and 73. Which is faster?
+
+Step one, what intuition says. Pair them in order: A is below B in all five pairs. The means are 60.6 and 69.6 milliseconds, the medians 60 and 70. The list's key even reports formal tests that agree: Welch's t test gives a t of minus 2.86, and a p value of 0.027.
+
+Step two, the book's answer. Both rows come from the same benchmark: one routine that writes a 64-megabyte temporary file and deletes it, run five times and labelled A, then five more times and labelled B. There is no difference between A and B.
+
+Step three, why intuition and the tests were fooled. Input and output timings are unstable, so each pair is roughly a coin flip. The chance that all five A values come out below their B partners by luck is one half to the fifth power, 3.125 per cent. Among 22 readers who try it, the chance that at least one sees the pattern is one minus the quantity one minus 0.03125, to the power 22, about 50.3 per cent. And the tests assume independent, identically distributed samples, but the ten runs were made in sequence, A first, on a file system whose state drifts: the order is confounded with the label.
+
+Step four, what to do instead. Interleave or randomise the order, take many more iterations after warm-up, look at the distribution before any mean, and compare the ratio in one run. Every one of those is something BenchmarkDotNet does by default: separate processes, warm-up, many iterations, and the Ratio and RatioSD columns.
+
+Discussion. The example is valuable because it is not a statistics failure; the arithmetic is right. The failure is in the design: a confound between time and label. Every assumption of a statistical test is a statement about how the experiment was run, not about the numbers.
+
+The six stages of BenchmarkDotNet, as answers to six questions. The build stage answers "is this the optimised program, isolated from my process?". The pilot stage answers "how many calls make one timing long enough for the timer?". The overhead stage answers "how much of the time is the call itself?". The warm-up answers "has the code reached its steady tier?". The actual stage answers "what does the steady code cost, many times over?". The statistics answer "how sure am I, and is the distribution one hump?". If you can say which question each stage answers, you can tell which stage a broken measurement skipped.
+
+Hardware counters, a worked illustration, not from the book. A loop over one million elements reports 4 million instructions retired and 1.33 million cycles. Its instructions per cycle are 4 divided by 1.33, about 3, and its cycles per element are 1.33. Those two numbers say "this loop is efficient, and it is not limited by the clock": the cycle counter does not care how fast the clock ran. Now suppose a second version reports the same instructions but 5 million cycles and 0.2 cache misses per element. Instructions per cycle fell to 0.8, and the misses explain why. That is the "why" the deck says counters answer. Counters were not run for this deck, since the reference session was not elevated, so these numbers are invented for the illustration.
+
+Profiling, connected to Amdahl. The deck's flame graph gave Parse 60 per cent of the samples, and so a ceiling of 2.5 for any optimisation of Parse. Two warnings, made concrete. First, sampling error: a function with 20 samples out of 1000 is estimated at 2 per cent, but its count has a natural spread of about the square root of 20, about 4.5 samples, so its true share could plausibly be anywhere from about 1 to about 3 per cent. Profile long enough that the functions you care about have hundreds of samples. Second, the profile gives fractions of the time of the program you profiled: run it on the optimised build, and you have beta, not alpha.
+
+Threats to validity, as a habit. For every benchmark, say one internal threat you ruled out and one external threat you did not. For example: "the result is returned, so the loads were not removed; but the data is uniform random, and the real input is sorted". Writing the second sentence keeps the result from being quoted outside its question.
+
+Where part seven returns. Every lab uses the first benchmark's shape. The memory diagnoser is central from class 07 to class 09. The disassembly diagnoser is the tool of classes 03 to 05 and 10. Hardware counters return in class 05, mispredictions, and class 06, misses. Profiling is the method of class 14.
+
+Think-aloud checks for part seven.
+
+First question. In the Akinshin example, why does the probability rise from about 3 per cent to about 50 per cent? Pause here and answer before you go on.
+
+The answer. Three per cent is the chance for one experiment. With 22 independent experimenters, the chance that nobody sees the pattern is 0.96875 to the power 22, about one half, so the chance that somebody does is about one half. Many people, or many benchmarks, looking for a pattern will find one by luck. That is the reason to fix the question before measuring.
+
+Second question. A benchmark shows Allocated going from 0 bytes to 24 bytes per operation, and the Mean going up by 2 per cent, with a RatioSD of 0.05. Which change is evidence? Pause.
+
+The answer. The allocation. Allocated is deterministic for a code path, so 24 bytes is an exact fact: an object of that size is now created on every call. The 2 per cent change in the Mean is well inside a ratio dispersion of 5 per cent, so it is not evidence of anything by itself.
+
+Third question. Which BenchmarkDotNet stage would have caught the colleague's tier mix from part two, and which would have caught the discarded result? Pause.
+
+The answer. The warm-up stage removes the tier mix, because it runs until the method reaches its steady tier before measuring. The discarded result is handled by the benchmark's design, not by a stage: the benchmark method returns its result, and BenchmarkDotNet consumes the return value so the JIT cannot remove the work.
